@@ -1,9 +1,3 @@
----
-name: Scheduling Backend Architecture
-overview: Abstract domain-module schema for an appointment scheduling backend using OOP and SOLID principles.
-isProject: false
----
-
 # Abstract Core Architecture
 
 ```mermaid
