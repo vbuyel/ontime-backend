@@ -8,38 +8,37 @@ isProject: false
 
 ```mermaid
 flowchart TB
-    Organization[Organizations and Access]
-    Catalog[Service Catalog]
+    Organization[Organizations]
+    Catalog[Services]
     Customer[Customers]
-    Resource[Resources]
+    Resource[Personal]
     Availability[Availability]
     Booking[Bookings]
     Notification[Notifications]
     Integration[Integrations]
     Audit[Audit and Reporting]
 
-    Catalog -->|"tenant context"| Organization
-    Customer -->|"tenant context"| Organization
-    Resource -->|"tenant context"| Organization
+    Catalog -->|"services"| Organization
+    Resource -->|"staff"| Organization
 
     Availability -->|"service rules"| Catalog
     Availability -->|"staff and assets"| Resource
 
-    Booking -->|"selected service"| Catalog
     Booking -->|"customer identity"| Customer
+    Booking -->|"selected service"| Catalog
     Booking -->|"valid time slot"| Availability
 
-    Booking -.->|"domain events"| Notification
-    Booking -.->|"domain events"| Integration
-    Booking -.->|"domain events"| Audit
+    Availability -.->|"email"| Notification
+    Availability -.->|"payments"| Integration
+    Availability -.->|"logs"| Audit
 ```
 
 ## Core modules
 
-- **Organizations and Access** — owns tenants, locations, users, roles, and authorization boundaries.
-- **Service Catalog** — owns offered services, durations, buffers, and booking constraints.
+- **Organizations** — owns service-provider organizations, locations, and organization-level settings.
+- **Services** — owns offered services, durations, buffers, and booking constraints.
 - **Customers** — owns client identity, contact information, preferences, and consent.
-- **Resources** — owns staff, rooms, equipment, skills, capacity, and service eligibility.
+- **Personal** — owns staff, rooms, equipment, skills, capacity, and service eligibility.
 - **Availability** — combines schedules, exceptions, service rules, and resources to produce valid slots.
 - **Bookings** — owns the appointment lifecycle: hold, confirmation, rescheduling, cancellation, and completion.
 - **Notifications** — reacts to booking events and coordinates confirmations, reminders, and cancellations.
