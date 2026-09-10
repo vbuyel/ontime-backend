@@ -11,7 +11,7 @@ flowchart TB
     Organization[Organizations]
     Catalog[Catalog]
     Customer[Customers]
-    Resource[Personal]
+    Personnel[Personnel]
     Availability[Availability]
     Booking[Bookings]
     Notification[Notifications]
@@ -19,10 +19,10 @@ flowchart TB
     Audit[Audit and Reporting]
 
     Catalog -->|"services"| Organization
-    Resource -->|"staff"| Organization
+    Personnel -->|"staff"| Organization
 
     Availability -->|"service rules"| Catalog
-    Availability -->|"staff and assets"| Resource
+    Availability -->|"personnel"| Personnel
 
     Booking -->|"customer identity"| Customer
     Booking -->|"selected service"| Catalog
@@ -38,7 +38,7 @@ flowchart TB
 - **Organizations** — owns service-provider organizations, locations, and organization-level settings.
 - **Catalog** — owns offered services, durations, buffers, and booking constraints.
 - **Customers** — owns client identity, contact information, preferences, and consent.
-- **Personal** — owns staff, rooms, equipment, skills, capacity, and service eligibility.
+- **Personnel** — owns staff, rooms, equipment, skills, capacity, and service eligibility.
 - **Availability** — combines schedules, exceptions, service rules, and resources to produce valid slots.
 - **Bookings** — owns the appointment lifecycle: hold, confirmation, rescheduling, cancellation, and completion.
 - **Notifications** — reacts to booking events and coordinates confirmations, reminders, and cancellations.

@@ -32,8 +32,8 @@ def create_app() -> FastAPI:
     events = EventBus()
     organizations = OrganizationService()
     catalog = CatalogService(organizations)
-    customers = CustomerService(organizations)
     personnel = PersonnelService(organizations)
+    customers = CustomerService()
 
     availability: AvailabilityService
 
