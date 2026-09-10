@@ -9,7 +9,7 @@ isProject: false
 ```mermaid
 flowchart TB
     Organization[Organizations]
-    Catalog[Services]
+    Catalog[Catalog]
     Customer[Customers]
     Resource[Personal]
     Availability[Availability]
@@ -36,7 +36,7 @@ flowchart TB
 ## Core modules
 
 - **Organizations** — owns service-provider organizations, locations, and organization-level settings.
-- **Services** — owns offered services, durations, buffers, and booking constraints.
+- **Catalog** — owns offered services, durations, buffers, and booking constraints.
 - **Customers** — owns client identity, contact information, preferences, and consent.
 - **Personal** — owns staff, rooms, equipment, skills, capacity, and service eligibility.
 - **Availability** — combines schedules, exceptions, service rules, and resources to produce valid slots.
