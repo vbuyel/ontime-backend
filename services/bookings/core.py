@@ -6,12 +6,11 @@ from uuid import uuid4
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
-from backend.services import personnel
-from backend.services.availability import Slot
-from backend.services.catalog import CatalogService
-from backend.services.customers import CustomerService
-from backend.services.personnel import PersonnelService
-from backend.services.shared import EventBus, require
+from services.availability import Slot
+from services.catalog import CatalogService
+from services.customers import CustomerService
+from services.personnel import PersonnelService
+from services.shared import EventBus, require
 
 
 class BookingStatus(StrEnum):

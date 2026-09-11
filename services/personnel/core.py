@@ -4,8 +4,8 @@ from uuid import uuid4
 from fastapi import APIRouter
 from pydantic import BaseModel, Field
 
-from backend.services.organizations import OrganizationService
-from backend.services.shared import require
+from services.organizations import OrganizationService
+from services.shared import require
 
 
 class PersonnelCreate(BaseModel):

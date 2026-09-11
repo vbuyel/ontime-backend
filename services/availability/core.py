@@ -4,8 +4,8 @@ from datetime import date, datetime, timedelta, timezone
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel
 
-from backend.services.catalog import CatalogService
-from backend.services.personnel import PersonnelService, Personnel
+from services.catalog import CatalogService
+from services.personnel import Personnel, PersonnelService
 
 
 class Slot(BaseModel):

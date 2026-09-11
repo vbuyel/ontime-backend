@@ -3,7 +3,7 @@ from datetime import datetime
 from fastapi import APIRouter
 from pydantic import BaseModel
 
-from backend.services.shared import DomainEvent
+from services.shared import DomainEvent
 
 
 class CalendarEvent(BaseModel):

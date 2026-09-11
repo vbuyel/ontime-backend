@@ -2,29 +2,29 @@ from datetime import datetime
 
 from fastapi import FastAPI
 
-from backend.services.audit import AuditService, build_router as audit_router
-from backend.services.availability import (
+from services.audit import AuditService, build_router as audit_router
+from services.availability import (
     AvailabilityService,
     Slot,
     build_router as availability_router,
 )
-from backend.services.bookings import BookingService, build_router as booking_router
-from backend.services.catalog import CatalogService, build_router as catalog_router
-from backend.services.customers import CustomerService, build_router as customer_router
-from backend.services.integrations import (
+from services.bookings import BookingService, build_router as booking_router
+from services.catalog import CatalogService, build_router as catalog_router
+from services.customers import CustomerService, build_router as customer_router
+from services.integrations import (
     IntegrationService,
     build_router as integration_router,
 )
-from backend.services.notifications import (
+from services.notifications import (
     NotificationService,
     build_router as notification_router,
 )
-from backend.services.organizations import (
+from services.organizations import (
     OrganizationService,
     build_router as organization_router,
 )
-from backend.services.personnel import PersonnelService, build_router as personnel_router
-from backend.services.shared import EventBus
+from services.personnel import PersonnelService, build_router as personnel_router
+from services.shared import EventBus
 
 
 def create_app() -> FastAPI:

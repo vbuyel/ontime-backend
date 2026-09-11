@@ -3,7 +3,7 @@ from uuid import uuid4
 from fastapi import APIRouter
 from pydantic import BaseModel, Field
 
-from backend.services.shared import require
+from services.shared import require
 
 
 class CustomerCreate(BaseModel):
