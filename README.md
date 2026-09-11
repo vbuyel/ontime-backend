@@ -1,6 +1,8 @@
 # Workflow branches
 'main' - production ONLY (DO NOT merge your branches here)
+
 'dev' - development with workable code (like BETA/DEMO)
+
 'your-branch' - your own branch created from 'dev'
 
 ### Start new task?
