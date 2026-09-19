@@ -1,7 +1,27 @@
+"""
+Bookings service — owns the appointment lifecycle.
+
+ACID design:
+  - create()     → booking row + outbox event inserted in ONE transaction
+                   (via BookingRepository.add); fires EventBus AFTER commit.
+  - transition() → SELECT FOR UPDATE + UPDATE + outbox in ONE transaction
+                   (via BookingRepository.set_status).
+  - reschedule() → validates new slot excluding the current booking, then
+                   atomically updates start/end + outbox.
+  - is_occupied()→ indexed SQL query (O(log n)) replacing O(n) in-memory scan.
+
+Bug fixes vs. original:
+  - data.resource_id → data.personnel_id (field name was wrong)
+  - customer.organization_id removed (customers are global, no org FK)
+"""
+from __future__ import annotations
+
+import uuid
 from collections.abc import Callable
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
+from decimal import Decimal
 from enum import StrEnum
-from uuid import uuid4
+from typing import Protocol
 
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
@@ -10,7 +30,12 @@ from services.availability import Slot
 from services.catalog import CatalogService
 from services.customers import CustomerService
 from services.personnel import PersonnelService
-from services.shared import EventBus, require
+from services.shared import EventBus
+
+
+# ---------------------------------------------------------------------------
+# Domain models
+# ---------------------------------------------------------------------------
 
 
 class BookingStatus(StrEnum):
@@ -29,11 +54,64 @@ class BookingCreate(BaseModel):
 
 class Booking(BookingCreate):
     id: str
+    organization_id: str
     end: datetime
     status: BookingStatus
 
 
 SlotValidator = Callable[[str, str, datetime], Slot]
+
+
+# ---------------------------------------------------------------------------
+# Storage protocol (ISP — only what BookingService needs)
+# ---------------------------------------------------------------------------
+
+
+class BookingStore(Protocol):
+    def add(
+        self,
+        booking_id: uuid.UUID,
+        organization_id: uuid.UUID,
+        customer_id: uuid.UUID,
+        service_id: uuid.UUID,
+        personnel_id: uuid.UUID,
+        starts_at: datetime,
+        ends_at: datetime,
+        price_amount: Decimal,
+        price_currency: str,
+        service_version: int,
+        initial_status: str,
+    ) -> dict: ...
+
+    def get(self, booking_id: uuid.UUID) -> dict | None: ...
+    def list_all(self) -> list[dict]: ...
+
+    def set_status(
+        self,
+        booking_id: uuid.UUID,
+        new_status: str,
+        allowed_from: set[str],
+    ) -> dict: ...
+
+    def reschedule(
+        self,
+        booking_id: uuid.UUID,
+        new_starts_at: datetime,
+        new_ends_at: datetime,
+    ) -> dict: ...
+
+    def is_occupied(
+        self,
+        personnel_id: uuid.UUID,
+        starts_at: datetime,
+        ends_at: datetime,
+        exclude_booking_id: uuid.UUID | None,
+    ) -> bool: ...
+
+
+# ---------------------------------------------------------------------------
+# Service
+# ---------------------------------------------------------------------------
 
 
 class BookingService:
@@ -44,74 +122,179 @@ class BookingService:
         personnel: PersonnelService,
         events: EventBus,
         validate_slot: SlotValidator,
+        store: BookingStore,
     ) -> None:
         self.catalog = catalog
         self.customers = customers
         self.personnel = personnel
         self.events = events
         self.validate_slot = validate_slot
-        self.items: dict[str, Booking] = {}
+        self._store = store
+
+    # ------------------------------------------------------------------
+    # Public API
+    # ------------------------------------------------------------------
 
     def create(self, data: BookingCreate) -> Booking:
-        customer = self.customers.get(data.customer_id)
+        # Read-phase: validate referenced entities exist.
         offered = self.catalog.get(data.service_id)
-        resource = self.personnel.get(data.resource_id)
-        organization_ids = {
-            customer.organization_id,
-            offered.organization_id,
-            resource.organization_id,
-        }
-        if len(organization_ids) != 1:
-            raise HTTPException(422, "Booking entities belong to different organizations")
-        slot = self.validate_slot(data.service_id, data.resource_id, data.start)
-        booking = Booking(
-            id=str(uuid4()),
-            end=slot.end,
-            status=BookingStatus.HELD,
-            **data.model_dump(),
+        self.customers.get(data.customer_id)
+        resource = self.personnel.get(data.personnel_id)
+
+        # Service and personnel must belong to the same org.
+        if offered.organization_id != resource.organization_id:
+            raise HTTPException(
+                422, "Service and personnel belong to different organizations"
+            )
+
+        # Validate that the slot is free (pre-check for a user-friendly error;
+        # the EXCLUDE constraint is the true ACID guarantee).
+        slot = self.validate_slot(data.service_id, data.personnel_id, data.start)
+
+        org_id = uuid.UUID(offered.organization_id)
+        booking_id = uuid.uuid4()
+
+        # ACID write: booking row + outbox event in one transaction.
+        raw = self._store.add(
+            booking_id=booking_id,
+            organization_id=org_id,
+            customer_id=uuid.UUID(data.customer_id),
+            service_id=uuid.UUID(data.service_id),
+            personnel_id=uuid.UUID(data.personnel_id),
+            starts_at=data.start.astimezone(timezone.utc),
+            ends_at=slot.end.astimezone(timezone.utc),
+            price_amount=Decimal(str(offered.cost)),
+            price_currency=offered.currency,
+            service_version=offered.version,
+            initial_status=BookingStatus.HELD,
         )
-        self.items[booking.id] = booking
-        self.events.publish("booking.held", booking_id=booking.id)
-        return booking
+
+        # Fire in-process event handlers AFTER the commit so handlers can
+        # safely open their own transactions without nesting.
+        self.events.publish(
+            "booking.held",
+            booking_id=str(booking_id),
+            organization_id=str(org_id),
+        )
+        return self._to_domain(raw)
 
     def transition(self, booking_id: str, status: BookingStatus) -> Booking:
-        booking = require(self.items, booking_id, "Booking")
-        allowed = {
-            BookingStatus.CONFIRMED: {BookingStatus.HELD},
-            BookingStatus.CANCELLED: {
-                BookingStatus.HELD,
-                BookingStatus.CONFIRMED,
-            },
-            BookingStatus.COMPLETED: {BookingStatus.CONFIRMED},
+        allowed: dict[BookingStatus, set[str]] = {
+            BookingStatus.CONFIRMED: {"held"},
+            BookingStatus.CANCELLED: {"held", "confirmed"},
+            BookingStatus.COMPLETED: {"confirmed"},
         }
-        if booking.status not in allowed.get(status, set()):
-            raise HTTPException(409, f"Cannot change {booking.status} to {status}")
-        booking.status = status
-        self.events.publish(f"booking.{status}", booking_id=booking.id)
-        return booking
+        if status not in allowed:
+            raise HTTPException(422, f"Unknown target status '{status}'")
+
+        try:
+            pk = uuid.UUID(booking_id)
+        except ValueError:
+            raise HTTPException(404, "Booking not found")
+
+        # Atomic check-and-set with SELECT FOR UPDATE.
+        raw = self._store.set_status(pk, status, allowed[status])
+
+        self.events.publish(
+            f"booking.{status}",
+            booking_id=booking_id,
+            organization_id=str(raw["organization_id"]),
+        )
+        return self._to_domain(raw)
 
     def reschedule(self, booking_id: str, start: datetime) -> Booking:
-        booking = require(self.items, booking_id, "Booking")
-        if booking.status not in {BookingStatus.HELD, BookingStatus.CONFIRMED}:
-            raise HTTPException(409, "Only active bookings can be rescheduled")
-        old_status = booking.status
-        booking.status = BookingStatus.CANCELLED
         try:
-            slot = self.validate_slot(booking.service_id, booking.resource_id, start)
-        finally:
-            booking.status = old_status
-        booking.start, booking.end = start, slot.end
-        self.events.publish("booking.rescheduled", booking_id=booking.id)
-        return booking
+            pk = uuid.UUID(booking_id)
+        except ValueError:
+            raise HTTPException(404, "Booking not found")
 
-    def is_occupied(self, resource_id: str, start: datetime, end: datetime) -> bool:
-        return any(
-            item.resource_id == resource_id
-            and item.status in {BookingStatus.HELD, BookingStatus.CONFIRMED}
-            and item.start < end
-            and start < item.end
-            for item in self.items.values()
+        raw = self._store.get(pk)
+        if raw is None:
+            raise HTTPException(404, "Booking not found")
+
+        current_status = BookingStatus(raw["status"])
+        if current_status not in {BookingStatus.HELD, BookingStatus.CONFIRMED}:
+            raise HTTPException(409, "Only active bookings can be rescheduled")
+
+        # Validate new slot, excluding the current booking from the overlap check.
+        new_slot = self._require_slot_for_reschedule(
+            booking_id=pk,
+            service_id=str(raw["service_id"]),
+            personnel_id=str(raw["personnel_id"]),
+            start=start,
         )
+
+        updated = self._store.reschedule(
+            booking_id=pk,
+            new_starts_at=new_slot.start,
+            new_ends_at=new_slot.end,
+        )
+
+        self.events.publish(
+            "booking.rescheduled",
+            booking_id=booking_id,
+            organization_id=str(raw["organization_id"]),
+        )
+        return self._to_domain(updated)
+
+    def is_occupied(
+        self, resource_id: str, start: datetime, end: datetime
+    ) -> bool:
+        """Indexed SQL query — called by AvailabilityService as a callback."""
+        try:
+            pid = uuid.UUID(resource_id)
+        except ValueError:
+            return False
+        return self._store.is_occupied(pid, start, end, exclude_booking_id=None)
+
+    # ------------------------------------------------------------------
+    # Private helpers
+    # ------------------------------------------------------------------
+
+    def _require_slot_for_reschedule(
+        self,
+        booking_id: uuid.UUID,
+        service_id: str,
+        personnel_id: str,
+        start: datetime,
+    ) -> Slot:
+        """Validate a new slot, ignoring the booking being rescheduled."""
+        if start.tzinfo is None:
+            raise HTTPException(422, "start must include a timezone")
+        normalized = start.astimezone(timezone.utc)
+
+        offered = self.catalog.get(service_id)
+        end = normalized + timedelta(minutes=offered.duration_minutes)
+
+        # Check conflicts excluding the current booking.
+        try:
+            pid = uuid.UUID(personnel_id)
+        except ValueError:
+            raise HTTPException(404, "Personnel not found")
+
+        occupied = self._store.is_occupied(pid, normalized, end, exclude_booking_id=booking_id)
+        if occupied:
+            raise HTTPException(409, "Time slot is unavailable")
+
+        return Slot(personnel_id=personnel_id, start=normalized, end=end)
+
+    @staticmethod
+    def _to_domain(raw: dict) -> Booking:
+        return Booking(
+            id=str(raw["id"]),
+            organization_id=str(raw["organization_id"]),
+            customer_id=str(raw["customer_id"]),
+            service_id=str(raw["service_id"]),
+            personnel_id=str(raw["personnel_id"]),
+            start=raw["start"],
+            end=raw["end"],
+            status=BookingStatus(raw["status"]),
+        )
+
+
+# ---------------------------------------------------------------------------
+# Router
+# ---------------------------------------------------------------------------
 
 
 def build_router(service: BookingService) -> APIRouter:
@@ -123,7 +306,7 @@ def build_router(service: BookingService) -> APIRouter:
 
     @router.get("", response_model=list[Booking])
     def list_all() -> list[Booking]:
-        return list(service.items.values())
+        return [BookingService._to_domain(r) for r in service._store.list_all()]
 
     @router.post("/{booking_id}/status/{status}", response_model=Booking)
     def transition(booking_id: str, status: BookingStatus) -> Booking:

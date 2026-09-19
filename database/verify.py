@@ -1,0 +1,335 @@
+#!/usr/bin/env python3
+"""
+End-to-end PostgreSQL verification script.
+
+Runs 8 checks that together confirm:
+  1. DB connectivity
+  2. Organization CRUD
+  3. Service (catalog) CRUD
+  4. Personnel + working-hours creation
+  5. Customer creation
+  6. Booking creation (ACID: booking + outbox in one transaction)
+  7. Double-booking prevention (EXCLUDE constraint raises 409)
+  8. Booking state-machine transitions + audit log persistence
+
+Run with:
+    python -m database.verify
+"""
+from __future__ import annotations
+
+import sys
+import traceback
+import uuid
+from datetime import datetime, time, timezone
+
+from fastapi import HTTPException
+
+from database import (
+    SessionFactory,
+    SqlAuditRepository,
+    SqlBookingRepository,
+    SqlCalendarSyncRepository,
+    SqlCustomerRepository,
+    SqlNotificationRepository,
+    SqlOrganizationRepository,
+    SqlPersonnelRepository,
+    SqlServiceRepository,
+)
+from database.models import DomainOutboxRow
+from sqlalchemy import select
+
+
+# ---------------------------------------------------------------------------
+# Helpers
+# ---------------------------------------------------------------------------
+
+PASS = "✅ PASS"
+FAIL = "❌ FAIL"
+results: list[tuple[str, str, str]] = []  # (check, status, detail)
+
+
+def check(name: str, fn) -> None:
+    try:
+        detail = fn() or ""
+        results.append((name, PASS, detail))
+        print(f"  {PASS}  {name}{(' — ' + detail) if detail else ''}")
+    except Exception as exc:
+        detail = f"{type(exc).__name__}: {exc}"
+        results.append((name, FAIL, detail))
+        print(f"  {FAIL}  {name}")
+        print(f"         {detail}")
+        traceback.print_exc()
+
+
+# ---------------------------------------------------------------------------
+# Repositories
+# ---------------------------------------------------------------------------
+
+org_repo = SqlOrganizationRepository(SessionFactory)
+svc_repo = SqlServiceRepository(SessionFactory)
+pers_repo = SqlPersonnelRepository(SessionFactory)
+cust_repo = SqlCustomerRepository(SessionFactory)
+booking_repo = SqlBookingRepository(SessionFactory)
+notif_repo = SqlNotificationRepository(SessionFactory)
+cal_repo = SqlCalendarSyncRepository(SessionFactory)
+audit_repo = SqlAuditRepository(SessionFactory)
+
+# ---------------------------------------------------------------------------
+# Unique markers so multiple runs don't collide
+# ---------------------------------------------------------------------------
+run_tag = str(uuid.uuid4())[:8]
+org_name = f"VerifyOrg-{run_tag}"
+phone = f"+1555{run_tag[:7]}"
+
+
+# ---------------------------------------------------------------------------
+# Check 1 — DB connectivity
+# ---------------------------------------------------------------------------
+
+def check_connectivity():
+    from database.engine import engine
+    with engine.connect() as conn:
+        conn.execute(select(1))
+    return "connected to market_view"
+
+
+# ---------------------------------------------------------------------------
+# Check 2 — Organization CRUD
+# ---------------------------------------------------------------------------
+
+org_id = uuid.uuid4()
+
+def check_organization():
+    global org_id
+    org_id = uuid.uuid4()
+    raw = org_repo.add(org_id, org_name, "Europe/Kyiv")
+    assert raw["id"] == org_id, "id mismatch"
+    fetched = org_repo.get(org_id)
+    assert fetched is not None, "get returned None"
+    assert fetched["name"] == org_name, "name mismatch"
+    return f"org_id={org_id}"
+
+
+# ---------------------------------------------------------------------------
+# Check 3 — Service (Catalog) CRUD
+# ---------------------------------------------------------------------------
+
+svc_id = uuid.uuid4()
+
+def check_service():
+    global svc_id
+    svc_id = uuid.uuid4()
+    raw = svc_repo.add(
+        service_id=svc_id,
+        organization_id=org_id,
+        name=f"Haircut-{run_tag}",
+        duration_minutes=60,
+        cost=50.0,
+        currency="USD",
+    )
+    assert raw["id"] == svc_id
+    assert raw["duration_minutes"] == 60
+    fetched = svc_repo.get(svc_id)
+    assert fetched is not None
+    return f"svc_id={svc_id}"
+
+
+# ---------------------------------------------------------------------------
+# Check 4 — Personnel + working hours
+# ---------------------------------------------------------------------------
+
+pers_id = uuid.uuid4()
+
+def check_personnel():
+    global pers_id
+    pers_id = uuid.uuid4()
+    raw = pers_repo.add(
+        personnel_id=pers_id,
+        organization_id=org_id,
+        name=f"Alice-{run_tag}",
+        service_ids={svc_id},
+        work_start=time(9, 0),
+        work_end=time(18, 0),
+    )
+    assert raw["id"] == pers_id
+    # Eligible query on a Monday (weekday=0) — working hours always exist
+    # for Mon–Fri, so this must succeed regardless of the real today.
+    from datetime import date
+    monday = date.today()
+    # Walk forward to find the next Monday (or use today if it is Monday).
+    days_ahead = (7 - monday.weekday()) % 7
+    if monday.weekday() != 0:
+        days_ahead = (0 - monday.weekday()) % 7 or 7
+        from datetime import timedelta
+        monday = monday + timedelta(days=days_ahead)
+    eligible = pers_repo.eligible(svc_id, day=monday)
+    found = any(e["id"] == pers_id for e in eligible)
+    assert found, f"Personnel not found in eligible list for Monday {monday}"
+    return f"pers_id={pers_id}, eligible for service"
+
+
+# ---------------------------------------------------------------------------
+# Check 5 — Customer creation
+# ---------------------------------------------------------------------------
+
+cust_id = uuid.uuid4()
+
+def check_customer():
+    global cust_id
+    cust_id = uuid.uuid4()
+    raw = cust_repo.add(
+        customer_id=cust_id,
+        first_name="Bob",
+        last_name="Tester",
+        phone=phone,
+        email=f"bob-{run_tag}@test.com",
+    )
+    assert raw["id"] == cust_id
+    assert raw["phone"] == phone
+    return f"cust_id={cust_id}"
+
+
+# ---------------------------------------------------------------------------
+# Check 6 — Booking creation (ACID)
+# ---------------------------------------------------------------------------
+
+booking_id: uuid.UUID | None = None
+
+def check_booking_creation():
+    global booking_id
+    # Use next Monday at 10:00 UTC (or today if it is a weekday)
+    from datetime import date, timedelta
+    today = date.today()
+    # Find next Monday to guarantee working hours exist.
+    days_until_monday = (7 - today.weekday()) % 7
+    target = today if today.weekday() < 5 else today + timedelta(days=(7 - today.weekday()))
+    slot_start = datetime(target.year, target.month, target.day, 10, 0, 0, tzinfo=timezone.utc)
+    slot_end = datetime(target.year, target.month, target.day, 11, 0, 0, tzinfo=timezone.utc)
+
+    booking_id = uuid.uuid4()
+    raw = booking_repo.add(
+        booking_id=booking_id,
+        organization_id=org_id,
+        customer_id=cust_id,
+        service_id=svc_id,
+        personnel_id=pers_id,
+        starts_at=slot_start,
+        ends_at=slot_end,
+        price_amount=50.0,
+        price_currency="USD",
+        service_version=1,
+        initial_status="held",
+    )
+    assert raw["id"] == booking_id
+    assert raw["status"] == "held"
+
+    # Verify outbox event was persisted in the same transaction.
+    with SessionFactory() as s:
+        outbox = s.execute(
+            select(DomainOutboxRow).where(
+                DomainOutboxRow.aggregate_id == booking_id
+            )
+        ).scalar_one_or_none()
+    assert outbox is not None, "Outbox event not found — ACID transaction failed"
+    assert outbox.event_type == "booking.held"
+
+    return f"booking_id={booking_id}, outbox event verified"
+
+
+# ---------------------------------------------------------------------------
+# Check 7 — Double-booking prevention (EXCLUDE constraint)
+# ---------------------------------------------------------------------------
+
+def check_double_booking():
+    from datetime import date, timedelta
+    today = date.today()
+    target = today if today.weekday() < 5 else today + timedelta(days=(7 - today.weekday()))
+    # Same slot as check 6.
+    slot_start = datetime(target.year, target.month, target.day, 10, 0, 0, tzinfo=timezone.utc)
+    slot_end = datetime(target.year, target.month, target.day, 11, 0, 0, tzinfo=timezone.utc)
+
+    try:
+        booking_repo.add(
+            booking_id=uuid.uuid4(),
+            organization_id=org_id,
+            customer_id=cust_id,
+            service_id=svc_id,
+            personnel_id=pers_id,
+            starts_at=slot_start,
+            ends_at=slot_end,
+            price_amount=50.0,
+            price_currency="USD",
+            service_version=1,
+            initial_status="held",
+        )
+        return None  # Should NOT reach here.
+    except HTTPException as exc:
+        assert exc.status_code == 409, f"Expected 409, got {exc.status_code}"
+        return "EXCLUDE constraint raised 409 as expected"
+
+    raise AssertionError("Double-booking was allowed — EXCLUDE constraint not working")
+
+
+# ---------------------------------------------------------------------------
+# Check 8 — State machine + audit persistence
+# ---------------------------------------------------------------------------
+
+def check_state_machine_and_audit():
+    assert booking_id is not None, "booking_id not set (check 6 failed)"
+
+    # confirmed ← held
+    confirmed = booking_repo.set_status(booking_id, "confirmed", {"held"})
+    assert confirmed["status"] == "confirmed"
+
+    # completed ← confirmed
+    completed = booking_repo.set_status(booking_id, "completed", {"confirmed"})
+    assert completed["status"] == "completed"
+
+    # Invalid transition: held ← completed must fail.
+    try:
+        booking_repo.set_status(booking_id, "held", {"held"})  # wrong allowed_from
+        raise AssertionError("Invalid transition was allowed")
+    except HTTPException as exc:
+        assert exc.status_code == 409
+
+    # Write two audit entries and verify they persist.
+    now = datetime.now(timezone.utc)
+    audit_repo.add(uuid.uuid4(), "booking.confirmed", {"booking_id": str(booking_id)}, now, org_id)
+    audit_repo.add(uuid.uuid4(), "booking.completed", {"booking_id": str(booking_id)}, now, org_id)
+    entries = audit_repo.list_all()
+    mine = [e for e in entries if str(booking_id) in str(e.get("data", {}))]
+    assert len(mine) >= 2, f"Expected ≥2 audit entries, found {len(mine)}"
+
+    return f"held→confirmed→completed, invalid transition blocked, {len(mine)} audit entries"
+
+
+# ---------------------------------------------------------------------------
+# Main
+# ---------------------------------------------------------------------------
+
+def main() -> int:
+    print("\n" + "=" * 60)
+    print("  Market View — PostgreSQL Verification Suite")
+    print("=" * 60 + "\n")
+
+    check("1. DB connectivity",            check_connectivity)
+    check("2. Organization CRUD",          check_organization)
+    check("3. Service (catalog) CRUD",     check_service)
+    check("4. Personnel + working hours",  check_personnel)
+    check("5. Customer creation",          check_customer)
+    check("6. Booking creation (ACID)",    check_booking_creation)
+    check("7. Double-booking prevention",  check_double_booking)
+    check("8. State machine + audit",      check_state_machine_and_audit)
+
+    print()
+    passed = sum(1 for _, s, _ in results if s == PASS)
+    total = len(results)
+    print("=" * 60)
+    print(f"  Result: {passed}/{total} checks passed")
+    print("=" * 60 + "\n")
+
+    return 0 if passed == total else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

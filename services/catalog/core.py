@@ -1,36 +1,108 @@
-from uuid import uuid4
+"""
+Catalog service — owns offered services, durations, pricing, and constraints.
+"""
+from __future__ import annotations
 
-from fastapi import APIRouter
+import uuid
+from typing import Protocol
+
+from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
 from services.organizations import OrganizationService
-from services.shared import require
+
+
+# ---------------------------------------------------------------------------
+# Domain models
+# ---------------------------------------------------------------------------
 
 
 class ServiceCreate(BaseModel):
     organization_id: str
     name: str = Field(min_length=1)
     duration_minutes: int = Field(default=60, gt=0)
-    cost: float = Field(default=0, ge=0)
+    cost: float = Field(default=0.0, ge=0)
+    currency: str = Field(default="USD", min_length=3, max_length=3)
 
 
 class OfferedService(ServiceCreate):
     id: str
+    version: int = 1
+    active: bool = True
+
+
+# ---------------------------------------------------------------------------
+# Storage protocol
+# ---------------------------------------------------------------------------
+
+
+class ServiceStore(Protocol):
+    def add(
+        self,
+        service_id: uuid.UUID,
+        organization_id: uuid.UUID,
+        name: str,
+        duration_minutes: int,
+        cost: float,
+        currency: str,
+    ) -> dict: ...
+    def get(self, item_id: uuid.UUID) -> dict | None: ...
+    def list_all(self) -> list[dict]: ...
+
+
+# ---------------------------------------------------------------------------
+# Service
+# ---------------------------------------------------------------------------
 
 
 class CatalogService:
-    def __init__(self, organizations: OrganizationService) -> None:
-        self.organizations = organizations
-        self.items: dict[str, OfferedService] = {}
+    def __init__(self, organizations: OrganizationService, store: ServiceStore) -> None:
+        self._orgs = organizations
+        self._store = store
 
     def create(self, data: ServiceCreate) -> OfferedService:
-        self.organizations.get(data.organization_id)
-        item = OfferedService(id=str(uuid4()), **data.model_dump())
-        self.items[item.id] = item
-        return item
+        # Validate that the organization exists.
+        self._orgs.get(data.organization_id)
+        raw = self._store.add(
+            service_id=uuid.uuid4(),
+            organization_id=uuid.UUID(data.organization_id),
+            name=data.name,
+            duration_minutes=data.duration_minutes,
+            cost=data.cost,
+            currency=data.currency,
+        )
+        return self._to_domain(raw)
 
     def get(self, item_id: str) -> OfferedService:
-        return require(self.items, item_id, "Service")
+        try:
+            pk = uuid.UUID(item_id)
+        except ValueError:
+            raise HTTPException(404, "Service not found")
+        raw = self._store.get(pk)
+        if raw is None:
+            raise HTTPException(404, "Service not found")
+        return self._to_domain(raw)
+
+    def list_all(self) -> list[OfferedService]:
+        return [self._to_domain(r) for r in self._store.list_all()]
+
+    @staticmethod
+    def _to_domain(raw: dict) -> OfferedService:
+        return OfferedService(
+            id=str(raw["id"]),
+            organization_id=str(raw["organization_id"]),
+            name=raw["name"],
+            duration_minutes=raw["duration_minutes"],
+            cost=raw["cost"],
+            currency=raw.get("currency", "USD"),
+            version=raw.get("version", 1),
+            active=raw.get("active", True),
+        )
+
+
+# ---------------------------------------------------------------------------
+# Router
+# ---------------------------------------------------------------------------
 
 
 def build_router(service: CatalogService) -> APIRouter:
@@ -42,6 +114,6 @@ def build_router(service: CatalogService) -> APIRouter:
 
     @router.get("", response_model=list[OfferedService])
     def list_all() -> list[OfferedService]:
-        return list(service.items.values())
+        return service.list_all()
 
     return router

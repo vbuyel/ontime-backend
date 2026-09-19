@@ -1,3 +1,3 @@
-from .core import CatalogService, OfferedService, ServiceCreate, build_router
+from .core import CatalogService, OfferedService, ServiceCreate, ServiceStore, build_router
 
-__all__ = ["CatalogService", "OfferedService", "ServiceCreate", "build_router"]
+__all__ = ["CatalogService", "OfferedService", "ServiceCreate", "ServiceStore", "build_router"]

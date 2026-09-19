@@ -1,9 +1,23 @@
-from uuid import uuid4
+"""
+Organizations service — owns service-provider organizations.
 
-from fastapi import APIRouter
+OOP: OrganizationService encapsulates all organization state and behaviour
+     behind a clean interface; internal storage is swapped via Protocol.
+DIP: OrganizationService depends on OrganizationStore (an abstract Protocol),
+     not on the concrete SQL repository.
+"""
+from __future__ import annotations
+
+import uuid
+from typing import Protocol, runtime_checkable
+
+from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
-from services.shared import require
+
+# ---------------------------------------------------------------------------
+# Domain models
+# ---------------------------------------------------------------------------
 
 
 class OrganizationCreate(BaseModel):
@@ -15,17 +29,61 @@ class Organization(OrganizationCreate):
     id: str
 
 
+# ---------------------------------------------------------------------------
+# Storage protocol (ISP — only what OrganizationService needs)
+# ---------------------------------------------------------------------------
+
+
+@runtime_checkable
+class OrganizationStore(Protocol):
+    def add(self, organization_id: uuid.UUID, name: str, timezone_: str) -> dict: ...
+    def get(self, item_id: uuid.UUID) -> dict | None: ...
+    def list_all(self) -> list[dict]: ...
+
+
+# ---------------------------------------------------------------------------
+# Service
+# ---------------------------------------------------------------------------
+
+
 class OrganizationService:
-    def __init__(self) -> None:
-        self.items: dict[str, Organization] = {}
+    """
+    Single-responsibility: manages the organization lifecycle.
+    Receives its storage dependency via constructor (DIP).
+    """
+
+    def __init__(self, store: OrganizationStore) -> None:
+        self._store = store
 
     def create(self, data: OrganizationCreate) -> Organization:
-        item = Organization(id=str(uuid4()), **data.model_dump())
-        self.items[item.id] = item
-        return item
+        raw = self._store.add(
+            organization_id=uuid.uuid4(),
+            name=data.name,
+            timezone_=data.timezone,
+        )
+        return self._to_domain(raw)
 
     def get(self, item_id: str) -> Organization:
-        return require(self.items, item_id, "Organization")
+        try:
+            pk = uuid.UUID(item_id)
+        except ValueError:
+            raise HTTPException(404, "Organization not found")
+        raw = self._store.get(pk)
+        if raw is None:
+            raise HTTPException(404, "Organization not found")
+        return self._to_domain(raw)
+
+    def list_all(self) -> list[Organization]:
+        return [self._to_domain(r) for r in self._store.list_all()]
+
+    @staticmethod
+    def _to_domain(raw: dict) -> Organization:
+        return Organization(id=str(raw["id"]), name=raw["name"], timezone=raw["timezone"])
+
+
+# ---------------------------------------------------------------------------
+# Router
+# ---------------------------------------------------------------------------
 
 
 def build_router(service: OrganizationService) -> APIRouter:
@@ -37,6 +95,6 @@ def build_router(service: OrganizationService) -> APIRouter:
 
     @router.get("", response_model=list[Organization])
     def list_all() -> list[Organization]:
-        return list(service.items.values())
+        return service.list_all()
 
     return router

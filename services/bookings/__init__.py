@@ -3,6 +3,7 @@ from .core import (
     BookingCreate,
     BookingService,
     BookingStatus,
+    BookingStore,
     SlotValidator,
     build_router,
 )
@@ -12,6 +13,7 @@ __all__ = [
     "BookingCreate",
     "BookingService",
     "BookingStatus",
+    "BookingStore",
     "SlotValidator",
     "build_router",
 ]
