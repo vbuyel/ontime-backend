@@ -1,3 +1,9 @@
-from .core import Notification, NotificationService, build_router
+from .models import Notification
+from .protocols import NotificationStore
+from .service import NotificationService
 
-__all__ = ["Notification", "NotificationService", "build_router"]
+__all__ = [
+    "Notification",
+    "NotificationService",
+    "NotificationStore",
+]

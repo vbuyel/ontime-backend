@@ -1,10 +1,11 @@
+"""Shared domain event and in-memory event bus primitives."""
+from __future__ import annotations
+
 from collections import defaultdict
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Any, TypeVar
-
-from fastapi import HTTPException
+from typing import Any
 
 
 @dataclass(frozen=True)
@@ -15,7 +16,6 @@ class DomainEvent:
 
 
 EventHandler = Callable[[DomainEvent], None]
-T = TypeVar("T")
 
 
 class EventBus:
@@ -29,10 +29,3 @@ class EventBus:
         event = DomainEvent(name, data, datetime.now(timezone.utc))
         for handler in self._handlers[name]:
             handler(event)
-
-
-def require(items: dict[str, T], item_id: str, name: str) -> T:
-    item = items.get(item_id)
-    if item is None:
-        raise HTTPException(404, f"{name} not found")
-    return item

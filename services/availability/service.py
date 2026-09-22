@@ -1,38 +1,13 @@
-"""
-Availability service — computes valid booking slots.
-
-No storage of its own; derives slots from Catalog, Personnel (with DB working-
-hour schedules), and the Booking overlap check (which is now a SQL query).
-"""
+"""Availability domain service."""
 from __future__ import annotations
 
-from collections.abc import Callable
 from datetime import date, datetime, timedelta, timezone
 
-from fastapi import APIRouter, HTTPException, Query
-from pydantic import BaseModel
-
-from services.catalog import CatalogService
-from services.personnel import Personnel, PersonnelService
-
-
-# ---------------------------------------------------------------------------
-# Domain models
-# ---------------------------------------------------------------------------
-
-
-class Slot(BaseModel):
-    personnel_id: str
-    start: datetime
-    end: datetime
-
-
-IsOccupied = Callable[[str, datetime, datetime], bool]
-
-
-# ---------------------------------------------------------------------------
-# Service
-# ---------------------------------------------------------------------------
+from services.catalog.service import CatalogService
+from services.exceptions import SlotConflictError, ValidationError
+from services.personnel.models import Personnel
+from services.personnel.service import PersonnelService
+from .models import IsOccupied, Slot
 
 
 class AvailabilityService:
@@ -79,24 +54,9 @@ class AvailabilityService:
         self, service_id: str, personnel_id: str, start: datetime
     ) -> Slot:
         if start.tzinfo is None:
-            raise HTTPException(422, "start must include a timezone")
+            raise ValidationError("start must include a timezone")
         normalized = start.astimezone(timezone.utc)
         for slot in self.slots(service_id, normalized.date()):
             if slot.personnel_id == personnel_id and slot.start == normalized:
                 return slot
-        raise HTTPException(409, "Time slot is unavailable")
-
-
-# ---------------------------------------------------------------------------
-# Router
-# ---------------------------------------------------------------------------
-
-
-def build_router(service: AvailabilityService) -> APIRouter:
-    router = APIRouter(prefix="/availability", tags=["availability"])
-
-    @router.get("", response_model=list[Slot])
-    def list_slots(service_id: str, day: date = Query()) -> list[Slot]:
-        return service.slots(service_id, day)
-
-    return router
+        raise SlotConflictError("Time slot is unavailable")

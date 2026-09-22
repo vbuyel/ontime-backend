@@ -81,8 +81,8 @@ flowchart TD
 ## 2. Core Architectural Principles & Design Decisions
 
 ### 2.1 Dependency Inversion (DIP) & Composition Root
-- **Rule**: Domain services (`services/*/core.py`) **never** import concrete SQL repositories, SQLAlchemy models, or database engines.
-- **Contract**: Each domain module defines a storage `Protocol` (e.g. `BookingStore`, `PersonnelStore`) detailing only the data access signatures it requires (Interface Segregation Principle).
+- **Rule**: Domain services (`services/*/service.py`) **never** import concrete SQL repositories, SQLAlchemy models, or database engines.
+- **Contract**: Each domain module defines a storage `Protocol` in `services/*/protocols.py` (e.g. `BookingStore`, `PersonnelStore`) detailing only the data access signatures it requires (Interface Segregation Principle).
 - **Composition Root (`main.py`)**: All concrete dependencies (`SessionFactory`, `Sql*Repository`) are instantiated once and injected into services via constructors:
   ```python
   # main.py
@@ -134,25 +134,26 @@ flowchart TD
 ---
 
 ## 3. Directory Layout & Module Structure
-
+ 
 ```text
 market-view-backend/
-├── api/                       # API routing abstractions
+├── api/                       # API Presentation Layer
+│   ├── v1/                    # Unified API v1 Endpoints
+│   │   ├── router.py          # Aggregator router mounting all domain endpoints
+│   │   ├── dependencies.py    # FastAPI Depends() dependency providers
+│   │   └── <domain>.py        # Domain-specific APIRouters (HTTP handling only)
+│   └── __init__.py
 ├── database/                  # Concrete Persistence Layer
 │   ├── models/                # SQLAlchemy 2.0 ORM Declarative Models
 │   ├── repositories/          # Concrete Sql*Repository implementations
 │   ├── engine.py              # Engine setup & SessionFactory connection pool
 │   └── verify.py              # 8-point automated PostgreSQL verification suite
 ├── services/                  # Pure Domain & Application Services
-│   ├── organizations/         # Organization aggregate lifecycle
-│   ├── catalog/               # Service pricing, duration, and versions
-│   ├── personnel/             # Staff, working hours, and availability
-│   ├── customers/             # Customer profiles and contact identity
-│   ├── availability/          # Slot derivation engine (stateless)
-│   ├── bookings/              # Appointment state machine & ACID outbox
-│   ├── notifications/         # Notification event consumers
-│   ├── integrations/          # External calendar sync event consumers
-│   ├── audit/                 # Immutable audit trail
+│   ├── <domain>/              # Each domain service is decoupled into:
+│   │   ├── models.py          # Pure Pydantic domain models & schemas
+│   │   ├── protocols.py       # Decoupled storage Protocols (DIP / ISP)
+│   │   ├── service.py         # Pure business logic Service class
+│   │   └── __init__.py        # Public domain exports
 │   ├── shared/                # EventBus & DomainEvent abstractions
 │   ├── exceptions.py          # Pure domain exception hierarchy
 │   ├── pagination.py          # Keyset pagination utilities (Page[T])
@@ -172,11 +173,12 @@ market-view-backend/
 ## 4. How to Extend the Backend
 
 1. **Adding a New Domain Service**:
-   - Create `services/<domain>/core.py`.
-   - Define domain models with `pydantic.BaseModel`.
-   - Define a `StorageProtocol(Protocol)` interface.
-   - Implement business logic in `<Domain>Service`.
-   - Implement `build_router(service: <Domain>Service) -> APIRouter`.
+   - Create `services/<domain>/models.py` for domain schemas and DTOs.
+   - Create `services/<domain>/protocols.py` defining the `StorageProtocol(Protocol)` interface.
+   - Create `services/<domain>/service.py` implementing `<Domain>Service`.
+   - Export public models and services in `services/<domain>/__init__.py`.
+   - Create `api/v1/<domain>.py` declaring the `APIRouter` and using `Depends(get_<domain>_service)`.
+   - Mount router in `api/v1/router.py`.
 2. **Implementing Its Persistence**:
    - Create `database/models/<domain>.py` inheriting from `database.base.Base`.
    - Create `database/repositories/<domain>.py` inheriting from `BaseSqlRepository` implementing the service's `Protocol`.
@@ -184,4 +186,4 @@ market-view-backend/
    - Instantiate repository passing `SessionFactory`.
    - Instantiate service passing repository.
    - Subscribe service to domain events if needed (`events.subscribe(...)`).
-   - Include router in `create_app()`.
+   - Store service instance in `app.state.services`.

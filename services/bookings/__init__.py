@@ -1,12 +1,6 @@
-from .core import (
-    Booking,
-    BookingCreate,
-    BookingService,
-    BookingStatus,
-    BookingStore,
-    SlotValidator,
-    build_router,
-)
+from .models import Booking, BookingCreate, BookingStatus
+from .protocols import BookingStore, SlotValidator
+from .service import BookingService
 
 __all__ = [
     "Booking",
@@ -15,5 +9,4 @@ __all__ = [
     "BookingStatus",
     "BookingStore",
     "SlotValidator",
-    "build_router",
 ]

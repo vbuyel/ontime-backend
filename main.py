@@ -7,6 +7,7 @@ from fastapi import FastAPI, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
+from api.v1 import api_v1_router
 from database import (
     SessionFactory,
     SqlAuditRepository,
@@ -18,15 +19,11 @@ from database import (
     SqlPersonnelRepository,
     SqlServiceRepository,
 )
-from services.audit import AuditService, build_router as audit_router
-from services.availability import (
-    AvailabilityService,
-    Slot,
-    build_router as availability_router,
-)
-from services.bookings import BookingService, build_router as booking_router
-from services.catalog import CatalogService, build_router as catalog_router
-from services.customers import CustomerService, build_router as customer_router
+from services.audit import AuditService
+from services.availability import AvailabilityService, Slot
+from services.bookings import BookingService
+from services.catalog import CatalogService
+from services.customers import CustomerService
 from services.exceptions import (
     ConflictError,
     DomainError,
@@ -35,20 +32,11 @@ from services.exceptions import (
     StateTransitionError,
     ValidationError as DomainValidationError,
 )
-from services.integrations import (
-    IntegrationService,
-    build_router as integration_router,
-)
+from services.integrations import IntegrationService
 from services.logging import configure_logging, get_logger
-from services.notifications import (
-    NotificationService,
-    build_router as notification_router,
-)
-from services.organizations import (
-    OrganizationService,
-    build_router as organization_router,
-)
-from services.personnel import PersonnelService, build_router as personnel_router
+from services.notifications import NotificationService
+from services.organizations import OrganizationService
+from services.personnel import PersonnelService
 from services.shared import EventBus
 
 # Configure structured logging before application setup
@@ -163,7 +151,7 @@ def create_app() -> FastAPI:
     audit = AuditService(audit_repo)
 
     # ------------------------------------------------------------------
-    # Event subscriptions (booking events fan out asynchronously to secondary modules).
+    # Event subscriptions (booking events fan out to secondary modules).
     # ------------------------------------------------------------------
     booking_events = (
         "booking.held",
@@ -177,27 +165,7 @@ def create_app() -> FastAPI:
         events.subscribe(event_name, integrations.handle)
         events.subscribe(event_name, audit.handle)
 
-    # ------------------------------------------------------------------
-    # Routers mounted under /api/v1 (and backwards compatible root mount)
-    # ------------------------------------------------------------------
-    routers = (
-        organization_router(organizations),
-        catalog_router(catalog),
-        customer_router(customers),
-        personnel_router(personnel),
-        availability_router(availability),
-        booking_router(bookings),
-        notification_router(notifications),
-        integration_router(integrations),
-        audit_router(audit),
-    )
-
-    for router in routers:
-        # Mount with /api/v1 prefix
-        app.include_router(router, prefix="/api/v1")
-        # Also mount without prefix for backward compatibility
-        app.include_router(router)
-
+    # Store domain services in state for FastAPI Depends() injection in api/v1
     app.state.services = {
         "organizations": organizations,
         "catalog": catalog,
@@ -210,10 +178,11 @@ def create_app() -> FastAPI:
         "audit": audit,
     }
 
-    @app.get("/health")
-    @app.get("/api/v1/health")
-    def health() -> dict[str, str]:
-        return {"status": "ok", "timestamp": datetime.utcnow().isoformat() + "Z"}
+    # ------------------------------------------------------------------
+    # Mount Unified API v1 Router
+    # ------------------------------------------------------------------
+    app.include_router(api_v1_router, prefix="/api/v1")
+    app.include_router(api_v1_router)  # root mount for backward compatibility
 
     log.info("application.initialized", version="0.1.0")
     return app

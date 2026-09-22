@@ -1,0 +1,36 @@
+"""Customer API v1 endpoints."""
+from __future__ import annotations
+
+from fastapi import APIRouter, Depends, Query
+
+from api.v1.dependencies import get_customer_service
+from services.customers.models import Customer, CustomerCreate
+from services.customers.service import CustomerService
+from services.pagination import DEFAULT_LIMIT, MAX_LIMIT, Page
+
+router = APIRouter(prefix="/customers", tags=["customers"])
+
+
+@router.post("", response_model=Customer, status_code=201)
+def create_customer(
+    data: CustomerCreate,
+    service: CustomerService = Depends(get_customer_service),
+) -> Customer:
+    return service.create(data)
+
+
+@router.get("", response_model=Page[Customer])
+def list_customers(
+    cursor: str | None = None,
+    limit: int = Query(default=DEFAULT_LIMIT, ge=1, le=MAX_LIMIT),
+    service: CustomerService = Depends(get_customer_service),
+) -> Page[Customer]:
+    return service.list_all(cursor=cursor, limit=limit)
+
+
+@router.get("/{customer_id}", response_model=Customer)
+def get_customer(
+    customer_id: str,
+    service: CustomerService = Depends(get_customer_service),
+) -> Customer:
+    return service.get(customer_id)

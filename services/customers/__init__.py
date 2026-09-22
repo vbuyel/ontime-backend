@@ -1,3 +1,10 @@
-from .core import Customer, CustomerCreate, CustomerService, CustomerStore, build_router
+from .models import Customer, CustomerCreate
+from .protocols import CustomerStore
+from .service import CustomerService
 
-__all__ = ["Customer", "CustomerCreate", "CustomerService", "CustomerStore", "build_router"]
+__all__ = [
+    "Customer",
+    "CustomerCreate",
+    "CustomerService",
+    "CustomerStore",
+]
