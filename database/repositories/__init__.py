@@ -1,0 +1,23 @@
+"""Repositories subpackage — concrete PostgreSQL storage implementations."""
+from .audit import SqlAuditRepository
+from .base import BaseSqlRepository, SessionMaker
+from .booking import SqlBookingRepository
+from .catalog import SqlServiceRepository
+from .customer import SqlCustomerRepository
+from .integration import SqlCalendarSyncRepository
+from .notification import SqlNotificationRepository
+from .organization import SqlOrganizationRepository
+from .personnel import SqlPersonnelRepository
+
+__all__ = [
+    "BaseSqlRepository",
+    "SessionMaker",
+    "SqlOrganizationRepository",
+    "SqlServiceRepository",
+    "SqlCustomerRepository",
+    "SqlPersonnelRepository",
+    "SqlBookingRepository",
+    "SqlNotificationRepository",
+    "SqlCalendarSyncRepository",
+    "SqlAuditRepository",
+]

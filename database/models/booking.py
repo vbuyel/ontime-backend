@@ -1,0 +1,104 @@
+"""Booking and Domain Outbox ORM models."""
+from __future__ import annotations
+
+import uuid
+from datetime import datetime
+from decimal import Decimal
+from typing import Any, Optional
+
+from sqlalchemy import (
+    CheckConstraint,
+    DateTime,
+    ForeignKey,
+    ForeignKeyConstraint,
+    Index,
+    Integer,
+    Numeric,
+    String,
+    text,
+)
+from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.orm import Mapped, mapped_column
+
+from database.base import Base
+
+
+class BookingRow(Base):
+    __tablename__ = "bookings"
+    __table_args__ = (
+        # Composite FKs ensure service and personnel belong to the same org.
+        ForeignKeyConstraint(
+            ["organization_id", "service_id"],
+            ["services.organization_id", "services.id"],
+            name="bookings_organization_id_service_id_fkey",
+        ),
+        ForeignKeyConstraint(
+            ["organization_id", "personnel_id"],
+            ["personnel.organization_id", "personnel.id"],
+            name="bookings_organization_id_personnel_id_fkey",
+        ),
+        CheckConstraint("starts_at < ends_at", name="ck_bookings_range"),
+        CheckConstraint("price_amount >= 0", name="ck_bookings_price"),
+        CheckConstraint(
+            "status IN ('held','confirmed','cancelled','completed')",
+            name="ck_bookings_status",
+        ),
+        Index("ix_bookings_personnel_start", "personnel_id", "starts_at"),
+        Index("ix_bookings_customer_start", "customer_id", "starts_at"),
+        Index("ix_bookings_org_start", "organization_id", "starts_at"),
+        # The EXCLUDE USING gist constraint enforces non-overlapping active
+        # bookings per personnel at the storage level — the true ACID guarantee.
+        # It is already present in the DB and intentionally not redeclared here
+        # to avoid conflicts on metadata reflection.
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    organization_id: Mapped[uuid.UUID] = mapped_column(nullable=False)
+    customer_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("customer_profiles.id", ondelete="RESTRICT"), nullable=False
+    )
+    service_id: Mapped[uuid.UUID] = mapped_column(nullable=False)
+    personnel_id: Mapped[uuid.UUID] = mapped_column(nullable=False)
+    starts_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    ends_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    status: Mapped[str] = mapped_column(String(20), nullable=False)
+    price_amount: Mapped[Decimal] = mapped_column(Numeric(12, 2), nullable=False)
+    price_currency: Mapped[str] = mapped_column(String(3), nullable=False)
+    service_version: Mapped[int] = mapped_column(Integer, nullable=False)
+    completed_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=text("now()")
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=text("now()")
+    )
+
+
+class DomainOutboxRow(Base):
+    """
+    Events inserted atomically with the booking write.
+
+    Persisting the event alongside the booking in a single transaction is the
+    ACID guarantee that no booking state change is ever silently lost — even if
+    the process crashes before in-memory event handlers fire.
+    """
+
+    __tablename__ = "domain_outbox"
+    __table_args__ = (Index("ix_outbox_pending", "published_at", "occurred_at"),)
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    organization_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        ForeignKey("organizations.id", ondelete="CASCADE"), nullable=True
+    )
+    aggregate_type: Mapped[str] = mapped_column(String(80), nullable=False)
+    aggregate_id: Mapped[Optional[uuid.UUID]] = mapped_column(nullable=True)
+    event_type: Mapped[str] = mapped_column(String(120), nullable=False)
+    payload: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)
+    occurred_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=text("now()")
+    )
+    published_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )

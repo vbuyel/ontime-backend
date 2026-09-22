@@ -1,7 +1,8 @@
 """Database package — public surface."""
+from .base import Base
 from .engine import SessionFactory, engine
-from .models import Base
-from .repository import (
+from .repositories import (
+    BaseSqlRepository,
     SqlAuditRepository,
     SqlBookingRepository,
     SqlCalendarSyncRepository,
@@ -16,6 +17,7 @@ __all__ = [
     "engine",
     "SessionFactory",
     "Base",
+    "BaseSqlRepository",
     "SqlOrganizationRepository",
     "SqlServiceRepository",
     "SqlCustomerRepository",
