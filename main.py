@@ -182,7 +182,6 @@ def create_app() -> FastAPI:
     # Mount Unified API v1 Router
     # ------------------------------------------------------------------
     app.include_router(api_v1_router, prefix="/api/v1")
-    app.include_router(api_v1_router)  # root mount for backward compatibility
 
     log.info("application.initialized", version="0.1.0")
     return app
