@@ -1,142 +1,47 @@
-# Database Architecture & Persistence Layer
+# Database Architecture & Persistence Layer Guide
 
-This document details the PostgreSQL persistence layer implemented for the scheduling backend, detailing its relational design, transactional ACID guarantees, and adherence to Object-Oriented Programming (OOP) and SOLID design principles.
-
-```mermaid
-flowchart TB
-    subgraph ServiceLayer["Domain Services Layer (services/*/core.py)"]
-        OrgService["OrganizationService"]
-        CatService["CatalogService"]
-        CustService["CustomerService"]
-        PersService["PersonnelService"]
-        BookService["BookingService"]
-        NotifService["NotificationService"]
-        IntegService["IntegrationService"]
-        AuditService["AuditService"]
-    end
-
-    subgraph ProtocolLayer["Storage Protocols (DIP / ISP)"]
-        OrgStore["OrganizationStore (Protocol)"]
-        CatStore["ServiceStore (Protocol)"]
-        CustStore["CustomerStore (Protocol)"]
-        PersStore["PersonnelStore (Protocol)"]
-        BookStore["BookingStore (Protocol)"]
-        NotifStore["NotificationStore (Protocol)"]
-        IntegStore["CalendarSyncStore (Protocol)"]
-        AuditStore["AuditStore (Protocol)"]
-    end
-
-    subgraph RepoLayer["Concrete Repositories (database/repositories/)"]
-        BaseRepo["BaseSqlRepository (ABC)"]
-        SqlOrgRepo["SqlOrganizationRepository"]
-        SqlCatRepo["SqlServiceRepository"]
-        SqlCustRepo["SqlCustomerRepository"]
-        SqlPersRepo["SqlPersonnelRepository"]
-        SqlBookRepo["SqlBookingRepository"]
-        SqlNotifRepo["SqlNotificationRepository"]
-        SqlIntegRepo["SqlCalendarSyncRepository"]
-        SqlAuditRepo["SqlAuditRepository"]
-    end
-
-    subgraph ModelLayer["ORM Mapped Entities (database/models/)"]
-        BaseModel["Base (DeclarativeBase)"]
-        OrgModel["OrganizationRow"]
-        CatModel["ServiceRow"]
-        CustModel["CustomerRow"]
-        PersModel["PersonnelRow / WorkingHoursRow / PersonnelServiceRow"]
-        BookModel["BookingRow / DomainOutboxRow"]
-        NotifModel["NotificationRow"]
-        IntegModel["CalendarSyncRow"]
-        AuditModel["AuditLogRow"]
-    end
-
-    subgraph DBLayer["PostgreSQL 17 (market_view)"]
-        Engine["Engine & Connection Pool (database/engine.py)"]
-        DB[("PostgreSQL Storage Engine<br/>EXCLUDE USING gist Double-Booking Guard")]
-    end
-
-    OrgService --> OrgStore
-    CatService --> CatStore
-    CustService --> CustStore
-    PersService --> PersStore
-    BookService --> BookStore
-    NotifService --> NotifStore
-    IntegService --> IntegStore
-    AuditService --> AuditStore
-
-    SqlOrgRepo -.->|implements| OrgStore
-    SqlCatRepo -.->|implements| CatStore
-    SqlCustRepo -.->|implements| CustStore
-    SqlPersRepo -.->|implements| PersStore
-    SqlBookRepo -.->|implements| BookStore
-    SqlNotifRepo -.->|implements| NotifStore
-    SqlIntegRepo -.->|implements| IntegStore
-    SqlAuditRepo -.->|implements| AuditStore
-
-    SqlOrgRepo -->|extends| BaseRepo
-    SqlCatRepo -->|extends| BaseRepo
-    SqlCustRepo -->|extends| BaseRepo
-    SqlPersRepo -->|extends| BaseRepo
-    SqlBookRepo -->|extends| BaseRepo
-    SqlNotifRepo -->|extends| BaseRepo
-    SqlIntegRepo -->|extends| BaseRepo
-    SqlAuditRepo -->|extends| BaseRepo
-
-    SqlOrgRepo --> OrgModel
-    SqlCatRepo --> CatModel
-    SqlCustRepo --> CustModel
-    SqlPersRepo --> PersModel
-    SqlBookRepo --> BookModel
-    SqlNotifRepo --> NotifModel
-    SqlIntegRepo --> IntegModel
-    SqlAuditRepo --> AuditModel
-
-    OrgModel -->|extends| BaseModel
-    CatModel -->|extends| BaseModel
-    CustModel -->|extends| BaseModel
-    PersModel -->|extends| BaseModel
-    BookModel -->|extends| BaseModel
-    NotifModel -->|extends| BaseModel
-    IntegModel -->|extends| BaseModel
-    AuditModel -->|extends| BaseModel
-
-    BaseRepo --> Engine
-    Engine --> DB
-```
+> **Audience**: Data Engineers & Database Administrators (DBAs)  
+> **Storage Engine**: PostgreSQL 16+ (tested on PostgreSQL 18)  
+> **Key Extension**: `btree_gist`  
+> **Access Layer**: SQLAlchemy 2.0 & `psycopg` (v3)
 
 ---
 
-## Relational Entity-Relationship Diagram
+## 1. Minimal Schema of Table Dependencies
 
-The PostgreSQL database enforces relational integrity, non-overlapping appointment bounds, and event outbox tracking directly at the schema level:
+The relational model enforces strict multi-tenant partitioning, referential consistency, and schedule integrity at the database engine level.
 
 ```mermaid
 erDiagram
-    organizations ||--o{ services : "owns"
-    organizations ||--o{ personnel : "employs"
+    organizations ||--o{ services : "owns (CASCADE)"
+    organizations ||--o{ personnel : "employs (CASCADE)"
     organizations ||--o{ bookings : "hosts"
     organizations ||--o{ notifications : "dispatches"
     organizations ||--o{ calendar_syncs : "logs"
     organizations ||--o{ audit_log : "records"
     organizations ||--o{ domain_outbox : "emits"
+    organizations ||--o{ payment_transactions : "audits (RESTRICT)"
 
-    personnel ||--o{ working_hours : "operates by"
-    personnel ||--o{ schedule_exceptions : "overrides"
-    personnel ||--o{ personnel_services : "performs"
-    services ||--o{ personnel_services : "assigned to"
+    personnel ||--o{ working_hours : "operates by (CASCADE)"
+    personnel ||--o{ schedule_exceptions : "overrides (CASCADE)"
+    personnel ||--o{ portfolio_items : "showcases (CASCADE)"
+    personnel ||--o{ personnel_services : "performs (CASCADE)"
+    services ||--o{ personnel_services : "assigned to (CASCADE)"
 
-    customer_profiles ||--o{ bookings : "reserves"
-    services ||--o{ bookings : "booked for"
-    personnel ||--o{ bookings : "fulfilled by"
+    customer_profiles ||--o{ bookings : "reserves (RESTRICT)"
+    customer_profiles ||--o{ payment_transactions : "pays (RESTRICT)"
 
-    bookings ||--o{ notifications : "triggers"
-    bookings ||--o{ calendar_syncs : "syncs"
-    bookings ||--o{ domain_outbox : "records event"
+    services ||--o{ bookings : "composite FK [org_id, svc_id]"
+    personnel ||--o{ bookings : "composite FK [org_id, pers_id]"
+
+    bookings ||--o{ notifications : "triggers (CASCADE)"
+    bookings ||--o{ calendar_syncs : "syncs (CASCADE)"
+    bookings ||--o{ payment_transactions : "billed for (RESTRICT)"
 
     organizations {
         uuid id PK
-        string name
-        string timezone
+        varchar_200 name
+        varchar_100 timezone
         timestamptz created_at
         timestamptz updated_at
     }
@@ -144,19 +49,29 @@ erDiagram
     services {
         uuid id PK
         uuid organization_id FK
-        string name
+        varchar_200 name
         int duration_minutes
-        numeric cost
-        string currency
+        numeric_12_2 cost
+        varchar_3 currency
         int version
         boolean active
+        timestamptz created_at
+        timestamptz updated_at
     }
 
     personnel {
         uuid id PK
         uuid organization_id FK
-        string name
+        varchar_200 name
         text bio
+        timestamptz created_at
+        timestamptz updated_at
+    }
+
+    personnel_services {
+        uuid organization_id PK
+        uuid personnel_id PK
+        uuid service_id PK
     }
 
     working_hours {
@@ -169,10 +84,12 @@ erDiagram
 
     customer_profiles {
         uuid id PK
-        string first_name
-        string last_name
-        string phone UK
-        string email
+        varchar_100 first_name
+        varchar_100 last_name
+        varchar_32 phone UK
+        varchar_320 email
+        timestamptz created_at
+        timestamptz updated_at
     }
 
     bookings {
@@ -183,161 +100,159 @@ erDiagram
         uuid personnel_id FK
         timestamptz starts_at
         timestamptz ends_at
-        string status
-        numeric price_amount
-        string price_currency
+        varchar_20 status
+        numeric_12_2 price_amount
+        varchar_3 price_currency
         int service_version
         timestamptz completed_at
+        timestamptz created_at
+        timestamptz updated_at
     }
 
     domain_outbox {
         uuid id PK
         uuid organization_id FK
-        string aggregate_type
+        varchar_80 aggregate_type
         uuid aggregate_id
-        string event_type
+        varchar_120 event_type
         jsonb payload
         timestamptz occurred_at
         timestamptz published_at
     }
 
+    notifications {
+        uuid id PK
+        uuid organization_id FK
+        uuid booking_id FK
+        varchar_100 kind
+        varchar_50 channel
+        varchar_20 status
+        timestamptz created_at
+    }
+
+    calendar_syncs {
+        uuid id PK
+        uuid booking_id FK
+        uuid organization_id FK
+        varchar_100 action
+        timestamptz synced_at
+    }
+
     audit_log {
         uuid id PK
         uuid organization_id FK
-        uuid actor_user_id
-        string event
+        varchar_100 event
         jsonb data
         timestamptz occurred_at
+    }
+
+    payment_transactions {
+        uuid id PK
+        uuid booking_id FK
+        uuid customer_id FK
+        uuid organization_id FK
+        numeric_12_2 amount
+        varchar_3 currency
+        varchar_20 status
+        varchar_255 idempotency_key UK
+        varchar_255 provider_reference
+        timestamptz created_at
     }
 ```
 
 ---
 
-## Core Modules & Package Layout
+## 2. Core Moments of Database Structure & Design
 
-The database implementation is organized into domain-partitioned modules under `database/`:
+### 2.1 Multi-Tenant Integrity & Composite Foreign Keys
+- **Organization Hierarchy**: `organizations` is the tenant boundary root. All business resources (`services`, `personnel`, `bookings`, `notifications`, `audit_log`, `domain_outbox`) are scoped by `organization_id`.
+- **Composite Foreign Key Enforcement**:
+  Cross-tenant booking corruption is prevented at the schema level by composite foreign keys in `bookings`:
+  ```sql
+  CONSTRAINT bookings_organization_id_service_id_fkey 
+    FOREIGN KEY (organization_id, service_id) 
+    REFERENCES services (organization_id, id),
 
+  CONSTRAINT bookings_organization_id_personnel_id_fkey 
+    FOREIGN KEY (organization_id, personnel_id) 
+    REFERENCES personnel (organization_id, id)
+  ```
+  It is physically impossible for a booking in Tenant A to reference a service or staff member belonging to Tenant B.
+
+### 2.2 Storage-Level Double-Booking Guard (`EXCLUDE USING gist`)
+The database eliminates race conditions for appointment slots using a PostgreSQL exclusion constraint backed by the `btree_gist` extension:
+
+```sql
+ALTER TABLE bookings ADD CONSTRAINT ex_bookings_personnel_active_overlap
+EXCLUDE USING gist (
+    personnel_id WITH =,
+    tstzrange(starts_at, ends_at, '[)') WITH &&
+)
+WHERE (status IN ('held', 'confirmed'));
 ```
-database/
-├── __init__.py                # Clean public surface re-exporting engine and repositories
-├── base.py                    # DeclarativeBase root for ORM entities
-├── engine.py                  # SQLAlchemy engine, connection pooling, and SessionFactory
-├── repository.py              # Backward-compatibility re-export shim
-├── verify.py                  # 8-point automated test suite for persistence & constraints
-├── models/                    # ORM mapped models (persistence concerns only)
-│   ├── __init__.py            # Aggregated model exports
-│   ├── organization.py        # OrganizationRow
-│   ├── catalog.py             # ServiceRow
-│   ├── personnel.py           # PersonnelRow, PersonnelServiceRow, WorkingHoursRow, ScheduleExceptionRow
-│   ├── customer.py            # CustomerRow
-│   ├── booking.py             # BookingRow, DomainOutboxRow
-│   ├── notification.py        # NotificationRow
-│   ├── integration.py         # CalendarSyncRow
-│   ├── audit.py               # AuditLogRow
-│   └── misc.py                # PortfolioItemRow, PaymentTransactionRow
-└── repositories/              # Concrete PostgreSQL repositories
-    ├── __init__.py            # Aggregated repository exports
-    ├── base.py                # BaseSqlRepository (session lifecycle & transaction context managers)
-    ├── organization.py        # SqlOrganizationRepository
-    ├── catalog.py             # SqlServiceRepository
-    ├── personnel.py           # SqlPersonnelRepository
-    ├── customer.py            # SqlCustomerRepository
-    ├── booking.py             # SqlBookingRepository
-    ├── notification.py        # SqlNotificationRepository
-    ├── integration.py         # SqlCalendarSyncRepository
-    └── audit.py               # SqlAuditRepository
+- **Guaranteed Isolation**: Even if two concurrent requests bypass application availability checks simultaneously, PostgreSQL serializes the index check and raises an `ExclusionViolation` on the second transaction, which the repository cleanly translates to `SlotConflictError` (HTTP 409).
+- **Cancelled/Completed Exemption**: Bookings transitioned to `cancelled` or `completed` no longer lock the range interval.
+
+### 2.3 Transactional Outbox Pattern (CDC & Event Streaming Ready)
+To ensure reliable event propagation without dual-write inconsistency:
+- When a booking state changes, the application writes the `BookingRow` and a `DomainOutboxRow` **in the same database transaction**:
+  ```python
+  with self._transaction() as s:
+      s.add(row)
+      s.add(outbox)
+      s.flush()
+  ```
+- **Data Engineering Utility**: `domain_outbox` acts as an event stream table, ready for Change Data Capture (CDC) via Debezium, Kafka Connect, or outbox relay pollers with zero risk of phantom events.
+
+### 2.4 Indexing & Keyset Pagination Strategy
+To guarantee $O(\log n)$ performance and eliminate the $O(n)$ latency of SQL `OFFSET`:
+- **Temporal & Tenant Indexes**:
+  - `ix_bookings_org_start`: `(organization_id, starts_at)`
+  - `ix_bookings_personnel_start`: `(personnel_id, starts_at)`
+  - `ix_bookings_customer_start`: `(customer_id, starts_at)`
+  - `ix_outbox_pending`: `(published_at, occurred_at)`
+- **Keyset Query Predicate**:
+  ```sql
+  SELECT * FROM bookings
+  WHERE organization_id = :org_id
+    AND (created_at > :cursor_ts OR (created_at = :cursor_ts AND id > :cursor_id))
+  ORDER BY created_at ASC, id ASC
+  LIMIT :limit + 1;
+  ```
+
+### 2.5 Table-Level Check Constraints & Invariants
+- `ck_bookings_range`: `starts_at < ends_at`
+- `ck_bookings_price`: `price_amount >= 0`
+- `ck_bookings_status`: `status IN ('held','confirmed','cancelled','completed')`
+- `ck_working_hours_range`: `work_start < work_end`
+- `ck_working_hours_weekday`: `weekday >= 0 AND weekday <= 6`
+- `ck_services_duration`: `duration_minutes > 0`
+- `ck_services_cost`: `cost >= 0`
+
+---
+
+## 3. Migration Pipeline & Schema Operations
+
+Schema migrations are tracked and executed using **Alembic**:
+
+### Core Migration Commands:
+```bash
+# Check current migration status
+alembic current
+
+# Apply all pending migrations to head
+alembic upgrade head
+
+# Rollback one migration
+alembic downgrade -1
+
+# Generate a new autodetected migration
+alembic revision --autogenerate -m "add_table_or_column"
 ```
 
----
-
-## OOP and SOLID Design Principles
-
-### 1. Object-Oriented Programming (OOP)
-- **Encapsulation**: Storage details (SQLAlchemy queries, dialect-specific types, connection pooling) are completely encapsulated within repository classes.
-- **Inheritance & Abstraction**: All repositories inherit from `BaseSqlRepository`, which provides template context managers:
-  - `_session()`: Manages scoped session lifecycles for read queries and resource disposal.
-  - `_transaction()`: Wraps operations in `with session.begin():`, ensuring transactional integrity and automatic rollbacks on error.
-- **Data Hiding**: ORM mapped classes (`*Row`) remain internal to the `database` package and are never leaked directly into domain entities or HTTP routes.
-
-### 2. SOLID Principles
-
-| Principle | Application in Database Architecture |
-|---|---|
-| **SRP** (Single Responsibility) | Each file in `database/models/` maps strictly to one domain aggregate. Each repository class in `database/repositories/` handles data access for exactly one domain aggregate. |
-| **OCP** (Open / Closed) | The `BaseSqlRepository` provides core session and transaction primitives that are closed for modification but open for extension. New repositories can be added without modifying existing repository code. |
-| **LSP** (Liskov Substitution) | Any concrete `Sql*Repository` can be substituted for its corresponding abstract `Store` Protocol defined in `services/*/core.py` without altering service correctness. |
-| **ISP** (Interface Segregation) | Repositories implement lean, service-tailored protocols. For example, `OrganizationStore` only requires `add`, `get`, and `list_all`, avoiding bloated monolithic data interfaces. |
-| **DIP** (Dependency Inversion) | Domain services (`services/*/core.py`) have **zero dependencies** on SQLAlchemy or PostgreSQL. They depend strictly on typing `Protocol`s. Concrete repositories are instantiated and injected at the application root (`main.py`). |
-
----
-
-## ACID Transaction Guarantees
-
-The database layer implements rigorous ACID guarantees across all state mutations:
-
-```mermaid
-sequenceDiagram
-    autonumber
-    actor Client
-    participant Service as BookingService
-    participant Repo as SqlBookingRepository
-    participant PG as PostgreSQL (market_view)
-
-    Client->>Service: create_booking(data)
-    Service->>Repo: is_occupied(personnel_id, starts_at, ends_at)
-    Repo->>PG: SELECT 1 FROM bookings WHERE ... (O(log n) indexed scan)
-    PG-->>Repo: false (slot open)
-    Repo-->>Service: false
-
-    Service->>Repo: add(booking_id, org_id, ..., initial_status="held")
-    activate Repo
-    Repo->>PG: BEGIN TRANSACTION
-    Repo->>PG: INSERT INTO bookings VALUES (...)
-    Repo->>PG: INSERT INTO domain_outbox VALUES (...) [Atomic Outbox Event]
-    Note over Repo,PG: GiST EXCLUDE constraint validates non-overlapping interval
-    PG-->>Repo: COMMIT TRANSACTION
-    deactivate Repo
-    Repo-->>Service: booking_dict
-    Service-->>Client: Booking (HTTP 201)
+### Automated Verification:
+Run the live integration verification suite:
+```bash
+python -m database.verify
 ```
-
-| ACID Pillar | Implementation & Mechanism |
-|---|---|
-| **Atomicity** | All mutating operations run inside `with session.begin():`. In `SqlBookingRepository.add()`, both the `BookingRow` and the `DomainOutboxRow` are inserted within the **same database transaction**. If either fails, both are rolled back, eliminating orphan bookings or unrecorded state events. |
-| **Consistency** | Database constraints enforce valid domain states at the storage level: foreign keys (`CASCADE` / `RESTRICT`), check constraints (`ck_bookings_range`, `ck_services_cost`), composite unique constraints (`uq_working_hours_day`), and PostgreSQL `EXCLUDE USING gist (personnel_id WITH =, tstzrange(starts_at, ends_at) WITH &&)` guaranteeing zero overlapping bookings. |
-| **Isolation** | Repositories operate under PostgreSQL `READ COMMITTED` by default. For state machine transitions (`set_status`, `reschedule`), `SqlBookingRepository` issues `s.get(BookingRow, id, with_for_update=True)` (`SELECT ... FOR UPDATE`), acquiring a pessimistic row lock that prevents concurrent split-brain transitions. |
-| **Durability** | Committed transactions are written to PostgreSQL Write-Ahead Logging (WAL) and flushed before acknowledgment, guaranteeing survival across process restarts. |
-
----
-
-## Modern Query & Scalability Enhancements
-
-### 1. Alembic Version-Controlled Migrations
-The relational database schema is versioned and migrated via **Alembic** (`alembic.ini`, `alembic/env.py`, `alembic/versions/`). All database extensions (such as `btree_gist`), tables, composite foreign keys, and exclusion constraints are versioned deterministically, providing zero-downtime evolution and complete rollback capability.
-
-### 2. High-Performance Keyset (Cursor-Based) Pagination
-To prevent unbounded table scans and $O(n)$ latency degradation inherent in SQL `OFFSET/LIMIT`, all repository list operations implement **keyset pagination**:
-- Uses indexed composite comparisons on `(created_at, id)` (or `occurred_at`/`synced_at` for append-only logs).
-- Cursors are serialized as base64-encoded tokens (`<timestamp_iso>|<uuid>`).
-- Guarantees $O(\log n)$ retrieval times and immunity against offset page-drift.
-
-### 3. N+1 Elimination via Relational Batch Loading
-In `SqlPersonnelRepository`, multi-table relations (weekday working hours and service assignments) are loaded using batched `WHERE personnel_id IN (...)` queries rather than per-row loops. Query overhead is reduced from $O(N)$ to $O(1)$ constant queries (exactly 3 queries for arbitrary page sizes).
-
-### 4. Domain Exception Decoupling (DIP)
-Repositories no longer depend on presentation-layer frameworks (`FastAPI.HTTPException`). Instead, repositories raise pure, infrastructure-agnostic domain exceptions (`SlotConflictError`, `NotFoundError`, `ConflictError`, `StateTransitionError`). A centralized exception translation layer in `main.py` maps domain exceptions to appropriate HTTP status codes and JSON payloads.
-
----
-
-## Verification & Automated Testing
-
-The persistence layer includes an automated verification test suite in `database/verify.py`. It runs 8 end-to-end integration checks against the live PostgreSQL database:
-
-1. **DB Connectivity** — Validates engine connectivity and pool health.
-2. **Organization CRUD** — Validates inserting, fetching, and listing organizations.
-3. **Service (Catalog) CRUD** — Validates service creation with monetary constraints.
-4. **Personnel & Working Hours** — Validates staff creation, composite junction linking to services, batch-loading working hours, and service assignments without N+1 overhead.
-5. **Customer Creation** — Validates unique customer profile registration and duplicate conflict resolution (`ConflictError`).
-6. **Atomic Booking & Outbox** — Confirms atomic creation of a booking and its corresponding `domain_outbox` event in a single transaction.
-7. **Double-Booking Prevention** — Validates that a concurrent overlapping appointment triggers the PostgreSQL `EXCLUDE USING gist` constraint and raises `SlotConflictError` (HTTP 409 Conflict).
-8. **State Machine Transitions & Audit Log** — Validates atomic status progression (`held` → `confirmed` → `completed`), blocking illegal transitions with row-level pessimistic locks (`StateTransitionError`), and persistent audit trail recording with multi-tenant filtering.
+Checks connectivity, multi-table CRUD, atomic outbox persistence, composite FK validity, double-booking exclusion, and pessimistic locking.
