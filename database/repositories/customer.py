@@ -3,12 +3,13 @@ from __future__ import annotations
 
 import uuid
 
-from fastapi import HTTPException
 from psycopg.errors import UniqueViolation
-from sqlalchemy import select
+from sqlalchemy import and_, or_, select
 from sqlalchemy.exc import IntegrityError
 
 from database.models.customer import CustomerRow
+from services.exceptions import ConflictError
+from services.pagination import DEFAULT_LIMIT, clamp_limit, decode_cursor, encode_cursor
 from .base import BaseSqlRepository
 
 
@@ -37,7 +38,7 @@ class SqlCustomerRepository(BaseSqlRepository):
                 return self._to_dict(row)
         except IntegrityError as exc:
             if isinstance(exc.orig, UniqueViolation):
-                raise HTTPException(409, "A customer with this phone already exists")
+                raise ConflictError("A customer with this phone already exists") from exc
             raise
 
     def get(self, item_id: uuid.UUID) -> dict | None:
@@ -47,10 +48,41 @@ class SqlCustomerRepository(BaseSqlRepository):
                 return None
             return self._to_dict(row)
 
-    def list_all(self) -> list[dict]:
+    def list_all(
+        self,
+        cursor: str | None = None,
+        limit: int = DEFAULT_LIMIT,
+    ) -> tuple[list[dict], str | None]:
+        limit_val = clamp_limit(limit)
+        stmt = select(CustomerRow)
+
+        if cursor:
+            cursor_ts, cursor_id = decode_cursor(cursor)
+            stmt = stmt.where(
+                or_(
+                    CustomerRow.created_at > cursor_ts,
+                    and_(
+                        CustomerRow.created_at == cursor_ts,
+                        CustomerRow.id > cursor_id,
+                    ),
+                )
+            )
+
+        stmt = stmt.order_by(CustomerRow.created_at.asc(), CustomerRow.id.asc()).limit(
+            limit_val + 1
+        )
+
         with self._session() as s:
-            rows = s.execute(select(CustomerRow)).scalars().all()
-            return [self._to_dict(r) for r in rows]
+            rows = list(s.execute(stmt).scalars().all())
+
+            next_cursor = None
+            if len(rows) > limit_val:
+                items = rows[:limit_val]
+                next_cursor = encode_cursor(items[-1].created_at, items[-1].id)
+            else:
+                items = rows
+
+            return [self._to_dict(r) for r in items], next_cursor
 
     @staticmethod
     def _to_dict(r: CustomerRow) -> dict:
@@ -60,4 +92,5 @@ class SqlCustomerRepository(BaseSqlRepository):
             "last_name": r.last_name,
             "phone": r.phone,
             "email": r.email,
+            "created_at": r.created_at,
         }

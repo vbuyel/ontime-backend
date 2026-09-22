@@ -5,12 +5,17 @@ import uuid
 from datetime import datetime, timezone
 from decimal import Decimal
 
-from fastapi import HTTPException
 from psycopg.errors import ExclusionViolation
-from sqlalchemy import and_, select
+from sqlalchemy import and_, or_, select
 from sqlalchemy.exc import IntegrityError
 
 from database.models.booking import BookingRow, DomainOutboxRow
+from services.exceptions import (
+    NotFoundError,
+    SlotConflictError,
+    StateTransitionError,
+)
+from services.pagination import DEFAULT_LIMIT, clamp_limit, decode_cursor, encode_cursor
 from .base import BaseSqlRepository
 
 
@@ -21,6 +26,7 @@ class SqlBookingRepository(BaseSqlRepository):
     add()        — inserts booking + outbox event in ONE transaction.
     set_status() — SELECT FOR UPDATE then UPDATE; atomic state-machine step.
     is_occupied()— SQL overlap query (replaces O(n) in-memory scan).
+    list_all()   — multi-tenant scoped + keyset paginated (O(log n)).
     """
 
     def add(
@@ -70,7 +76,7 @@ class SqlBookingRepository(BaseSqlRepository):
                 return self._to_dict(row)
         except IntegrityError as exc:
             if isinstance(exc.orig, ExclusionViolation):
-                raise HTTPException(409, "Time slot is no longer available")
+                raise SlotConflictError("Time slot is no longer available") from exc
             raise
 
     def get(self, booking_id: uuid.UUID) -> dict | None:
@@ -80,10 +86,45 @@ class SqlBookingRepository(BaseSqlRepository):
                 return None
             return self._to_dict(row)
 
-    def list_all(self) -> list[dict]:
+    def list_all(
+        self,
+        organization_id: uuid.UUID | None = None,
+        cursor: str | None = None,
+        limit: int = DEFAULT_LIMIT,
+    ) -> tuple[list[dict], str | None]:
+        limit_val = clamp_limit(limit)
+        stmt = select(BookingRow)
+
+        if organization_id is not None:
+            stmt = stmt.where(BookingRow.organization_id == organization_id)
+
+        if cursor:
+            cursor_ts, cursor_id = decode_cursor(cursor)
+            stmt = stmt.where(
+                or_(
+                    BookingRow.created_at > cursor_ts,
+                    and_(
+                        BookingRow.created_at == cursor_ts,
+                        BookingRow.id > cursor_id,
+                    ),
+                )
+            )
+
+        stmt = stmt.order_by(BookingRow.created_at.asc(), BookingRow.id.asc()).limit(
+            limit_val + 1
+        )
+
         with self._session() as s:
-            rows = s.execute(select(BookingRow)).scalars().all()
-            return [self._to_dict(r) for r in rows]
+            rows = list(s.execute(stmt).scalars().all())
+
+            next_cursor = None
+            if len(rows) > limit_val:
+                items = rows[:limit_val]
+                next_cursor = encode_cursor(items[-1].created_at, items[-1].id)
+            else:
+                items = rows
+
+            return [self._to_dict(r) for r in items], next_cursor
 
     def set_status(
         self,
@@ -101,10 +142,10 @@ class SqlBookingRepository(BaseSqlRepository):
         with self._transaction() as s:
             row = s.get(BookingRow, booking_id, with_for_update=True)
             if row is None:
-                raise HTTPException(404, "Booking not found")
+                raise NotFoundError("Booking not found")
             if row.status not in allowed_from:
-                raise HTTPException(
-                    409, f"Cannot change '{row.status}' to '{new_status}'"
+                raise StateTransitionError(
+                    f"Cannot change '{row.status}' to '{new_status}'"
                 )
             row.status = new_status
             if new_status == "completed":
@@ -134,7 +175,7 @@ class SqlBookingRepository(BaseSqlRepository):
         with self._transaction() as s:
             row = s.get(BookingRow, booking_id, with_for_update=True)
             if row is None:
-                raise HTTPException(404, "Booking not found")
+                raise NotFoundError("Booking not found")
             row.starts_at = new_starts_at
             row.ends_at = new_ends_at
             s.add(
@@ -193,4 +234,5 @@ class SqlBookingRepository(BaseSqlRepository):
             "status": r.status,
             "price_amount": float(r.price_amount),
             "price_currency": r.price_currency,
+            "created_at": r.created_at,
         }

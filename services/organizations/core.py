@@ -11,8 +11,10 @@ from __future__ import annotations
 import uuid
 from typing import Protocol, runtime_checkable
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, Field
+
+from services.pagination import DEFAULT_LIMIT, MAX_LIMIT, Page
 
 
 # ---------------------------------------------------------------------------
@@ -38,7 +40,11 @@ class Organization(OrganizationCreate):
 class OrganizationStore(Protocol):
     def add(self, organization_id: uuid.UUID, name: str, timezone_: str) -> dict: ...
     def get(self, item_id: uuid.UUID) -> dict | None: ...
-    def list_all(self) -> list[dict]: ...
+    def list_all(
+        self,
+        cursor: str | None = None,
+        limit: int = DEFAULT_LIMIT,
+    ) -> tuple[list[dict], str | None]: ...
 
 
 # ---------------------------------------------------------------------------
@@ -73,8 +79,17 @@ class OrganizationService:
             raise HTTPException(404, "Organization not found")
         return self._to_domain(raw)
 
-    def list_all(self) -> list[Organization]:
-        return [self._to_domain(r) for r in self._store.list_all()]
+    def list_all(
+        self,
+        cursor: str | None = None,
+        limit: int = DEFAULT_LIMIT,
+    ) -> Page[Organization]:
+        items, next_cursor = self._store.list_all(cursor=cursor, limit=limit)
+        return Page(
+            items=[self._to_domain(r) for r in items],
+            next_cursor=next_cursor,
+            limit=limit,
+        )
 
     @staticmethod
     def _to_domain(raw: dict) -> Organization:
@@ -93,8 +108,11 @@ def build_router(service: OrganizationService) -> APIRouter:
     def create(data: OrganizationCreate) -> Organization:
         return service.create(data)
 
-    @router.get("", response_model=list[Organization])
-    def list_all() -> list[Organization]:
-        return service.list_all()
+    @router.get("", response_model=Page[Organization])
+    def list_all(
+        cursor: str | None = None,
+        limit: int = Query(default=DEFAULT_LIMIT, ge=1, le=MAX_LIMIT),
+    ) -> Page[Organization]:
+        return service.list_all(cursor=cursor, limit=limit)
 
     return router

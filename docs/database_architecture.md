@@ -310,6 +310,25 @@ sequenceDiagram
 
 ---
 
+## Modern Query & Scalability Enhancements
+
+### 1. Alembic Version-Controlled Migrations
+The relational database schema is versioned and migrated via **Alembic** (`alembic.ini`, `alembic/env.py`, `alembic/versions/`). All database extensions (such as `btree_gist`), tables, composite foreign keys, and exclusion constraints are versioned deterministically, providing zero-downtime evolution and complete rollback capability.
+
+### 2. High-Performance Keyset (Cursor-Based) Pagination
+To prevent unbounded table scans and $O(n)$ latency degradation inherent in SQL `OFFSET/LIMIT`, all repository list operations implement **keyset pagination**:
+- Uses indexed composite comparisons on `(created_at, id)` (or `occurred_at`/`synced_at` for append-only logs).
+- Cursors are serialized as base64-encoded tokens (`<timestamp_iso>|<uuid>`).
+- Guarantees $O(\log n)$ retrieval times and immunity against offset page-drift.
+
+### 3. N+1 Elimination via Relational Batch Loading
+In `SqlPersonnelRepository`, multi-table relations (weekday working hours and service assignments) are loaded using batched `WHERE personnel_id IN (...)` queries rather than per-row loops. Query overhead is reduced from $O(N)$ to $O(1)$ constant queries (exactly 3 queries for arbitrary page sizes).
+
+### 4. Domain Exception Decoupling (DIP)
+Repositories no longer depend on presentation-layer frameworks (`FastAPI.HTTPException`). Instead, repositories raise pure, infrastructure-agnostic domain exceptions (`SlotConflictError`, `NotFoundError`, `ConflictError`, `StateTransitionError`). A centralized exception translation layer in `main.py` maps domain exceptions to appropriate HTTP status codes and JSON payloads.
+
+---
+
 ## Verification & Automated Testing
 
 The persistence layer includes an automated verification test suite in `database/verify.py`. It runs 8 end-to-end integration checks against the live PostgreSQL database:
@@ -317,8 +336,8 @@ The persistence layer includes an automated verification test suite in `database
 1. **DB Connectivity** — Validates engine connectivity and pool health.
 2. **Organization CRUD** — Validates inserting, fetching, and listing organizations.
 3. **Service (Catalog) CRUD** — Validates service creation with monetary constraints.
-4. **Personnel & Working Hours** — Validates staff creation, composite junction linking to services, and Mon–Fri working hour schedule population.
-5. **Customer Creation** — Validates unique customer profile registration and duplicate conflict resolution (HTTP 409).
+4. **Personnel & Working Hours** — Validates staff creation, composite junction linking to services, batch-loading working hours, and service assignments without N+1 overhead.
+5. **Customer Creation** — Validates unique customer profile registration and duplicate conflict resolution (`ConflictError`).
 6. **Atomic Booking & Outbox** — Confirms atomic creation of a booking and its corresponding `domain_outbox` event in a single transaction.
-7. **Double-Booking Prevention** — Validates that a concurrent overlapping appointment triggers the PostgreSQL `EXCLUDE USING gist` constraint and raises an `HTTP 409 Conflict`.
-8. **State Machine Transitions & Audit Log** — Validates atomic status progression (`held` → `confirmed` → `completed`), blocking illegal transitions with row-level pessimistic locks, and persistent audit trail recording.
+7. **Double-Booking Prevention** — Validates that a concurrent overlapping appointment triggers the PostgreSQL `EXCLUDE USING gist` constraint and raises `SlotConflictError` (HTTP 409 Conflict).
+8. **State Machine Transitions & Audit Log** — Validates atomic status progression (`held` → `confirmed` → `completed`), blocking illegal transitions with row-level pessimistic locks (`StateTransitionError`), and persistent audit trail recording with multi-tenant filtering.

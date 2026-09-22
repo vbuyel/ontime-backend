@@ -9,10 +9,6 @@ ACID design:
   - reschedule() → validates new slot excluding the current booking, then
                    atomically updates start/end + outbox.
   - is_occupied()→ indexed SQL query (O(log n)) replacing O(n) in-memory scan.
-
-Bug fixes vs. original:
-  - data.resource_id → data.personnel_id (field name was wrong)
-  - customer.organization_id removed (customers are global, no org FK)
 """
 from __future__ import annotations
 
@@ -23,14 +19,23 @@ from decimal import Decimal
 from enum import StrEnum
 from typing import Protocol
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel
 
 from services.availability import Slot
 from services.catalog import CatalogService
 from services.customers import CustomerService
+from services.exceptions import (
+    NotFoundError,
+    SlotConflictError,
+    StateTransitionError,
+)
+from services.logging import get_logger
+from services.pagination import DEFAULT_LIMIT, MAX_LIMIT, Page
 from services.personnel import PersonnelService
 from services.shared import EventBus
+
+log = get_logger(__name__)
 
 
 # ---------------------------------------------------------------------------
@@ -84,7 +89,13 @@ class BookingStore(Protocol):
     ) -> dict: ...
 
     def get(self, booking_id: uuid.UUID) -> dict | None: ...
-    def list_all(self) -> list[dict]: ...
+
+    def list_all(
+        self,
+        organization_id: uuid.UUID | None = None,
+        cursor: str | None = None,
+        limit: int = DEFAULT_LIMIT,
+    ) -> tuple[list[dict], str | None]: ...
 
     def set_status(
         self,
@@ -155,18 +166,29 @@ class BookingService:
         booking_id = uuid.uuid4()
 
         # ACID write: booking row + outbox event in one transaction.
-        raw = self._store.add(
-            booking_id=booking_id,
-            organization_id=org_id,
-            customer_id=uuid.UUID(data.customer_id),
-            service_id=uuid.UUID(data.service_id),
-            personnel_id=uuid.UUID(data.personnel_id),
-            starts_at=data.start.astimezone(timezone.utc),
-            ends_at=slot.end.astimezone(timezone.utc),
-            price_amount=Decimal(str(offered.cost)),
-            price_currency=offered.currency,
-            service_version=offered.version,
-            initial_status=BookingStatus.HELD,
+        try:
+            raw = self._store.add(
+                booking_id=booking_id,
+                organization_id=org_id,
+                customer_id=uuid.UUID(data.customer_id),
+                service_id=uuid.UUID(data.service_id),
+                personnel_id=uuid.UUID(data.personnel_id),
+                starts_at=data.start.astimezone(timezone.utc),
+                ends_at=slot.end.astimezone(timezone.utc),
+                price_amount=Decimal(str(offered.cost)),
+                price_currency=offered.currency,
+                service_version=offered.version,
+                initial_status=BookingStatus.HELD,
+            )
+        except SlotConflictError as exc:
+            log.warn("booking.create_conflict", reason=str(exc))
+            raise HTTPException(409, str(exc)) from exc
+
+        log.info(
+            "booking.created",
+            booking_id=str(booking_id),
+            organization_id=str(org_id),
+            status=BookingStatus.HELD,
         )
 
         # Fire in-process event handlers AFTER the commit so handlers can
@@ -193,7 +215,20 @@ class BookingService:
             raise HTTPException(404, "Booking not found")
 
         # Atomic check-and-set with SELECT FOR UPDATE.
-        raw = self._store.set_status(pk, status, allowed[status])
+        try:
+            raw = self._store.set_status(pk, status, allowed[status])
+        except NotFoundError as exc:
+            raise HTTPException(404, str(exc)) from exc
+        except StateTransitionError as exc:
+            log.warn("booking.transition_error", booking_id=booking_id, error=str(exc))
+            raise HTTPException(409, str(exc)) from exc
+
+        log.info(
+            "booking.transitioned",
+            booking_id=booking_id,
+            status=status,
+            organization_id=str(raw["organization_id"]),
+        )
 
         self.events.publish(
             f"booking.{status}",
@@ -224,10 +259,21 @@ class BookingService:
             start=start,
         )
 
-        updated = self._store.reschedule(
-            booking_id=pk,
-            new_starts_at=new_slot.start,
-            new_ends_at=new_slot.end,
+        try:
+            updated = self._store.reschedule(
+                booking_id=pk,
+                new_starts_at=new_slot.start,
+                new_ends_at=new_slot.end,
+            )
+        except NotFoundError as exc:
+            raise HTTPException(404, str(exc)) from exc
+
+        log.info(
+            "booking.rescheduled",
+            booking_id=booking_id,
+            new_starts_at=new_slot.start.isoformat(),
+            new_ends_at=new_slot.end.isoformat(),
+            organization_id=str(raw["organization_id"]),
         )
 
         self.events.publish(
@@ -236,6 +282,22 @@ class BookingService:
             organization_id=str(raw["organization_id"]),
         )
         return self._to_domain(updated)
+
+    def list_all(
+        self,
+        organization_id: str | None = None,
+        cursor: str | None = None,
+        limit: int = DEFAULT_LIMIT,
+    ) -> Page[Booking]:
+        org_uuid = uuid.UUID(organization_id) if organization_id else None
+        items, next_cursor = self._store.list_all(
+            organization_id=org_uuid, cursor=cursor, limit=limit
+        )
+        return Page(
+            items=[self._to_domain(r) for r in items],
+            next_cursor=next_cursor,
+            limit=limit,
+        )
 
     def is_occupied(
         self, resource_id: str, start: datetime, end: datetime
@@ -304,9 +366,15 @@ def build_router(service: BookingService) -> APIRouter:
     def create(data: BookingCreate) -> Booking:
         return service.create(data)
 
-    @router.get("", response_model=list[Booking])
-    def list_all() -> list[Booking]:
-        return [BookingService._to_domain(r) for r in service._store.list_all()]
+    @router.get("", response_model=Page[Booking])
+    def list_all(
+        organization_id: str | None = None,
+        cursor: str | None = None,
+        limit: int = Query(default=DEFAULT_LIMIT, ge=1, le=MAX_LIMIT),
+    ) -> Page[Booking]:
+        return service.list_all(
+            organization_id=organization_id, cursor=cursor, limit=limit
+        )
 
     @router.post("/{booking_id}/status/{status}", response_model=Booking)
     def transition(booking_id: str, status: BookingStatus) -> Booking:

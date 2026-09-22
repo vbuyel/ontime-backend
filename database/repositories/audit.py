@@ -4,9 +4,10 @@ from __future__ import annotations
 import uuid
 from datetime import datetime
 
-from sqlalchemy import select
+from sqlalchemy import and_, or_, select
 
 from database.models.audit import AuditLogRow
+from services.pagination import DEFAULT_LIMIT, clamp_limit, decode_cursor, encode_cursor
 from .base import BaseSqlRepository
 
 
@@ -36,19 +37,54 @@ class SqlAuditRepository(BaseSqlRepository):
                 "event": row.event,
                 "data": row.data,
                 "occurred_at": row.occurred_at,
+                "organization_id": row.organization_id,
             }
 
-    def list_all(self) -> list[dict]:
+    def list_all(
+        self,
+        organization_id: uuid.UUID | None = None,
+        cursor: str | None = None,
+        limit: int = DEFAULT_LIMIT,
+    ) -> tuple[list[dict], str | None]:
+        limit_val = clamp_limit(limit)
+        stmt = select(AuditLogRow)
+
+        if organization_id is not None:
+            stmt = stmt.where(AuditLogRow.organization_id == organization_id)
+
+        if cursor:
+            cursor_ts, cursor_id = decode_cursor(cursor)
+            stmt = stmt.where(
+                or_(
+                    AuditLogRow.occurred_at > cursor_ts,
+                    and_(
+                        AuditLogRow.occurred_at == cursor_ts,
+                        AuditLogRow.id > cursor_id,
+                    ),
+                )
+            )
+
+        stmt = stmt.order_by(
+            AuditLogRow.occurred_at.asc(), AuditLogRow.id.asc()
+        ).limit(limit_val + 1)
+
         with self._session() as s:
-            rows = s.execute(
-                select(AuditLogRow).order_by(AuditLogRow.occurred_at)
-            ).scalars().all()
+            rows = list(s.execute(stmt).scalars().all())
+
+            next_cursor = None
+            if len(rows) > limit_val:
+                items = rows[:limit_val]
+                next_cursor = encode_cursor(items[-1].occurred_at, items[-1].id)
+            else:
+                items = rows
+
             return [
                 {
                     "id": r.id,
                     "event": r.event,
                     "data": r.data,
                     "occurred_at": r.occurred_at,
+                    "organization_id": r.organization_id,
                 }
-                for r in rows
-            ]
+                for r in items
+            ], next_cursor

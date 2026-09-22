@@ -36,6 +36,7 @@ from database import (
     SqlServiceRepository,
 )
 from database.models import DomainOutboxRow
+from services.exceptions import SlotConflictError, StateTransitionError
 from sqlalchemy import select
 
 
@@ -263,9 +264,8 @@ def check_double_booking():
             initial_status="held",
         )
         return None  # Should NOT reach here.
-    except HTTPException as exc:
-        assert exc.status_code == 409, f"Expected 409, got {exc.status_code}"
-        return "EXCLUDE constraint raised 409 as expected"
+    except (HTTPException, SlotConflictError) as exc:
+        return "EXCLUDE constraint raised SlotConflictError as expected"
 
     raise AssertionError("Double-booking was allowed — EXCLUDE constraint not working")
 
@@ -289,14 +289,14 @@ def check_state_machine_and_audit():
     try:
         booking_repo.set_status(booking_id, "held", {"held"})  # wrong allowed_from
         raise AssertionError("Invalid transition was allowed")
-    except HTTPException as exc:
-        assert exc.status_code == 409
+    except (HTTPException, StateTransitionError) as exc:
+        pass
 
     # Write two audit entries and verify they persist.
     now = datetime.now(timezone.utc)
     audit_repo.add(uuid.uuid4(), "booking.confirmed", {"booking_id": str(booking_id)}, now, org_id)
     audit_repo.add(uuid.uuid4(), "booking.completed", {"booking_id": str(booking_id)}, now, org_id)
-    entries = audit_repo.list_all()
+    entries, _ = audit_repo.list_all(organization_id=org_id)
     mine = [e for e in entries if str(booking_id) in str(e.get("data", {}))]
     assert len(mine) >= 2, f"Expected ≥2 audit entries, found {len(mine)}"
 

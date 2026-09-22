@@ -11,9 +11,10 @@ import uuid
 from datetime import datetime
 from typing import Any, Protocol
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Query
 from pydantic import BaseModel
 
+from services.pagination import DEFAULT_LIMIT, MAX_LIMIT, Page
 from services.shared import DomainEvent
 
 
@@ -23,9 +24,11 @@ from services.shared import DomainEvent
 
 
 class AuditEntry(BaseModel):
+    id: str
     event: str
     data: dict[str, Any]
     occurred_at: datetime
+    organization_id: str | None
 
 
 # ---------------------------------------------------------------------------
@@ -43,7 +46,12 @@ class AuditStore(Protocol):
         organization_id: uuid.UUID | None,
     ) -> dict: ...
 
-    def list_all(self) -> list[dict]: ...
+    def list_all(
+        self,
+        organization_id: uuid.UUID | None = None,
+        cursor: str | None = None,
+        limit: int = DEFAULT_LIMIT,
+    ) -> tuple[list[dict], str | None]: ...
 
 
 # ---------------------------------------------------------------------------
@@ -67,15 +75,30 @@ class AuditService:
             organization_id=org_id,
         )
 
-    def list_all(self) -> list[AuditEntry]:
-        return [
-            AuditEntry(
-                event=r["event"],
-                data=r["data"],
-                occurred_at=r["occurred_at"],
-            )
-            for r in self._store.list_all()
-        ]
+    def list_all(
+        self,
+        organization_id: str | None = None,
+        cursor: str | None = None,
+        limit: int = DEFAULT_LIMIT,
+    ) -> Page[AuditEntry]:
+        org_uuid = uuid.UUID(organization_id) if organization_id else None
+        items, next_cursor = self._store.list_all(
+            organization_id=org_uuid, cursor=cursor, limit=limit
+        )
+        return Page(
+            items=[
+                AuditEntry(
+                    id=str(r["id"]),
+                    event=r["event"],
+                    data=r["data"],
+                    occurred_at=r["occurred_at"],
+                    organization_id=str(r["organization_id"]) if r.get("organization_id") else None,
+                )
+                for r in items
+            ],
+            next_cursor=next_cursor,
+            limit=limit,
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -86,8 +109,14 @@ class AuditService:
 def build_router(service: AuditService) -> APIRouter:
     router = APIRouter(prefix="/audit", tags=["audit"])
 
-    @router.get("", response_model=list[AuditEntry])
-    def list_all() -> list[AuditEntry]:
-        return service.list_all()
+    @router.get("", response_model=Page[AuditEntry])
+    def list_all(
+        organization_id: str | None = None,
+        cursor: str | None = None,
+        limit: int = Query(default=DEFAULT_LIMIT, ge=1, le=MAX_LIMIT),
+    ) -> Page[AuditEntry]:
+        return service.list_all(
+            organization_id=organization_id, cursor=cursor, limit=limit
+        )
 
     return router

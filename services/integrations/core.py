@@ -10,9 +10,10 @@ import uuid
 from datetime import datetime
 from typing import Protocol
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Query
 from pydantic import BaseModel
 
+from services.pagination import DEFAULT_LIMIT, MAX_LIMIT, Page
 from services.shared import DomainEvent
 
 
@@ -22,7 +23,9 @@ from services.shared import DomainEvent
 
 
 class CalendarEvent(BaseModel):
+    id: str
     booking_id: str
+    organization_id: str | None
     action: str
     synced_at: datetime
 
@@ -42,7 +45,12 @@ class CalendarSyncStore(Protocol):
         synced_at: datetime,
     ) -> dict: ...
 
-    def list_all(self) -> list[dict]: ...
+    def list_all(
+        self,
+        organization_id: uuid.UUID | None = None,
+        cursor: str | None = None,
+        limit: int = DEFAULT_LIMIT,
+    ) -> tuple[list[dict], str | None]: ...
 
 
 # ---------------------------------------------------------------------------
@@ -69,15 +77,30 @@ class IntegrationService:
             synced_at=event.occurred_at,
         )
 
-    def list_calendar_events(self) -> list[CalendarEvent]:
-        return [
-            CalendarEvent(
-                booking_id=str(r["booking_id"]),
-                action=r["action"],
-                synced_at=r["synced_at"],
-            )
-            for r in self._store.list_all()
-        ]
+    def list_calendar_events(
+        self,
+        organization_id: str | None = None,
+        cursor: str | None = None,
+        limit: int = DEFAULT_LIMIT,
+    ) -> Page[CalendarEvent]:
+        org_uuid = uuid.UUID(organization_id) if organization_id else None
+        items, next_cursor = self._store.list_all(
+            organization_id=org_uuid, cursor=cursor, limit=limit
+        )
+        return Page(
+            items=[
+                CalendarEvent(
+                    id=str(r["id"]),
+                    booking_id=str(r["booking_id"]),
+                    organization_id=str(r["organization_id"]) if r.get("organization_id") else None,
+                    action=r["action"],
+                    synced_at=r["synced_at"],
+                )
+                for r in items
+            ],
+            next_cursor=next_cursor,
+            limit=limit,
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -88,8 +111,14 @@ class IntegrationService:
 def build_router(service: IntegrationService) -> APIRouter:
     router = APIRouter(prefix="/integrations", tags=["integrations"])
 
-    @router.get("/calendar-events", response_model=list[CalendarEvent])
-    def list_calendar_events() -> list[CalendarEvent]:
-        return service.list_calendar_events()
+    @router.get("/calendar-events", response_model=Page[CalendarEvent])
+    def list_calendar_events(
+        organization_id: str | None = None,
+        cursor: str | None = None,
+        limit: int = Query(default=DEFAULT_LIMIT, ge=1, le=MAX_LIMIT),
+    ) -> Page[CalendarEvent]:
+        return service.list_calendar_events(
+            organization_id=organization_id, cursor=cursor, limit=limit
+        )
 
     return router
