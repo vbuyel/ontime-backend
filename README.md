@@ -41,16 +41,29 @@ source .venv/bin/activate
 
 ### 3. Install Dependencies
 
-Install the package in editable mode with development dependencies:
+Upgrade pip and install the project dependencies:
 
 ```bash
 pip install --upgrade pip
+
+# Option A: Install from requirements.txt (standard)
+pip install -r requirements.txt
+# (Optional: install test & linting tools)
+pip install -r requirements-dev.txt
+
+# Option B: Install in editable development mode
 pip install -e ".[dev]"
 ```
 
 ### 4. Configure Environment Variables
 
-Create a `.env` file in the project root:
+Copy the example environment configuration to `.env` in the project root:
+
+```bash
+cp .env.example .env
+```
+
+Default configuration in `.env`:
 
 ```env
 # Database Connection (PostgreSQL with psycopg3 driver)
@@ -62,6 +75,8 @@ APP_ENV=development
 # CORS Allowed Origins (comma-separated or * for development)
 CORS_ORIGINS=*
 ```
+
+> See [Database Connection & Access](#database-connection--access) below for credential formats, Docker setup, and GUI client configurations.
 
 ### 5. Setup PostgreSQL Database
 
@@ -94,6 +109,144 @@ Verify migration status:
 ```bash
 alembic current
 ```
+
+---
+
+## Database Connection & Access
+
+### 1. Connection String (`DATABASE_URL`) Format
+
+The application uses **SQLAlchemy 2.0** with the **Psycopg 3** driver. The URL format is:
+
+```text
+postgresql+psycopg://[username]:[password]@[host]:[port]/[database][?parameters]
+```
+
+> [!IMPORTANT]
+> Always specify `postgresql+psycopg://` as the dialect prefix. Omitting `+psycopg` causes SQLAlchemy to default to `psycopg2`, which will fail if psycopg2 is not installed.
+
+#### Common Connection URL Examples
+
+| Setup / Environment | `DATABASE_URL` Example | Notes |
+|---|---|---|
+| **Local Peer / Socket (macOS Homebrew)** | `postgresql+psycopg://localhost/market_view` | Connects via current OS user, no password needed |
+| **Local with Password / Port 5432** | `postgresql+psycopg://postgres:postgres@localhost:5432/market_view` | Standard Postgres credentials on default port |
+| **Docker Container** | `postgresql+psycopg://postgres:postgres@127.0.0.1:5432/market_view` | Port 5432 exposed to host |
+| **Cloud / Managed PostgreSQL (SSL)** | `postgresql+psycopg://user:password@host.example.com:5432/market_view?sslmode=require` | Encrypted SSL connection (e.g., RDS, Neon, Supabase) |
+
+---
+
+### 2. Connecting via CLI (`psql`)
+
+Connect directly to the database via terminal:
+
+- **Local socket / peer authentication (macOS default):**
+  ```bash
+  psql -d market_view
+  ```
+
+- **Using host, port, and username:**
+  ```bash
+  psql -h localhost -p 5432 -U postgres -d market_view
+  ```
+
+- **Using full connection URI:**
+  ```bash
+  # Local peer
+  psql "postgresql://localhost/market_view"
+
+  # With credentials
+  psql "postgresql://postgres:postgres@localhost:5432/market_view"
+  ```
+
+- **Inside Docker container:**
+  ```bash
+  docker exec -it market-view-postgres psql -U postgres -d market_view
+  ```
+
+---
+
+### 3. Connecting via Database GUI Tools
+
+You can inspect tables, composite foreign keys, constraints, and outbox events using tools like **TablePlus**, **DBeaver**, **DataGrip**, or **pgAdmin**:
+
+| Parameter | Recommended Value | Notes |
+|---|---|---|
+| **Host** | `localhost` or `127.0.0.1` | Remote hostname if using cloud database |
+| **Port** | `5432` | Default PostgreSQL port |
+| **Database** | `market_view` | Target database name |
+| **User** | `postgres` *(or your macOS username)* | PostgreSQL role with access to `market_view` |
+| **Password** | *(your postgres password)* | Leave blank if using peer/socket authentication |
+| **SSL Mode** | `disable` or `prefer` | Use `require` or `verify-full` for cloud instances |
+
+> [!TIP]
+> When importing or connecting via URL in GUI tools, use the standard PostgreSQL URI: `postgresql://postgres:postgres@localhost:5432/market_view` (without the `+psycopg` SQLAlchemy dialect prefix).
+
+---
+
+### 4. Application Connection & Pool Management
+
+The backend manages database connections through SQLAlchemy's engine and session factory defined in [`database/engine.py`](database/engine.py):
+
+```python
+from database.engine import SessionFactory, engine
+
+# Execute within an ACID-compliant session context
+with SessionFactory() as session:
+    # Operations are automatically scoped to this session
+    # session.commit() or session.rollback()
+    pass
+```
+
+#### Pool Configuration Details:
+- **`pool_size=5`**: Maintains 5 persistent connections per worker.
+- **`max_overflow=10`**: Permits up to 10 additional burst connections under load.
+- **`pool_pre_ping=True`**: Transparently tests connection liveness before checkout to prevent stale socket errors.
+- **`isolation_level="READ COMMITTED"`**: Default PostgreSQL isolation level, leveraged alongside exclusion constraints (`EXCLUDE USING gist`) and pessimistic row-level locks (`SELECT FOR UPDATE`).
+
+---
+
+### 5. Verifying Database Connectivity
+
+Test that the database is reachable and operational:
+
+1. **Quick Python connectivity check:**
+   ```bash
+   python -c "from database.engine import engine; conn = engine.connect(); print('Connected to PostgreSQL successfully!'); conn.close()"
+   ```
+
+2. **Run full automated verification suite:**
+   ```bash
+   python -m database.verify
+   ```
+   Runs the 8-point automated test suite verifying connectivity, CRUD, foreign key integrity, double-booking exclusion constraints, and transactional outbox persistence.
+
+---
+
+### 6. Alternative: Running PostgreSQL via Docker
+
+If you prefer running PostgreSQL in a Docker container instead of a local native service:
+
+1. **Start PostgreSQL 16 container:**
+   ```bash
+   docker run -d \
+     --name market-view-postgres \
+     -e POSTGRES_DB=market_view \
+     -e POSTGRES_USER=postgres \
+     -e POSTGRES_PASSWORD=postgres \
+     -p 5432:5432 \
+     postgres:16-alpine
+   ```
+
+2. **Enable the required `btree_gist` extension:**
+   ```bash
+   docker exec -it market-view-postgres psql -U postgres -d market_view -c "CREATE EXTENSION IF NOT EXISTS btree_gist;"
+   ```
+
+3. **Set your `.env` connection string:**
+   ```env
+   DATABASE_URL=postgresql+psycopg://postgres:postgres@localhost:5432/market_view
+   ```
 
 ---
 
