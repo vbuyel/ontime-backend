@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from fastapi import APIRouter, Depends, Query
 
-from api.v1.dependencies import get_personnel_service
+from api.dependencies import get_personnel_service
 from services.pagination import DEFAULT_LIMIT, MAX_LIMIT, Page
 from services.personnel.models import Personnel, PersonnelCreate
 from services.personnel.service import PersonnelService

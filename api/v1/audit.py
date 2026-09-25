@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from fastapi import APIRouter, Depends, Query
 
-from api.v1.dependencies import get_audit_service
+from api.dependencies import get_audit_service
 from services.audit.models import AuditEntry
 from services.audit.service import AuditService
 from services.pagination import DEFAULT_LIMIT, MAX_LIMIT, Page

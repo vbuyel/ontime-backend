@@ -5,7 +5,7 @@ from datetime import date
 
 from fastapi import APIRouter, Depends, Query
 
-from api.v1.dependencies import get_availability_service
+from api.dependencies import get_availability_service
 from services.availability.models import Slot
 from services.availability.service import AvailabilityService
 

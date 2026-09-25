@@ -21,6 +21,10 @@ erDiagram
     organizations ||--o{ audit_log : "records"
     organizations ||--o{ domain_outbox : "emits"
     organizations ||--o{ payment_transactions : "audits (RESTRICT)"
+    organizations ||--o{ users : "authenticates (CASCADE)"
+
+    users ||--o{ refresh_tokens : "owns (CASCADE)"
+    users ||--o{ password_reset_tokens : "requests (CASCADE)"
 
     personnel ||--o{ working_hours : "operates by (CASCADE)"
     personnel ||--o{ schedule_exceptions : "overrides (CASCADE)"
@@ -158,6 +162,36 @@ erDiagram
         varchar_255 provider_reference
         timestamptz created_at
     }
+
+    users {
+        uuid id PK
+        uuid organization_id FK
+        varchar_320 email UK
+        varchar_200 hashed_password
+        varchar_20 role
+        boolean is_active
+        timestamptz last_login_at
+        timestamptz created_at
+        timestamptz updated_at
+    }
+
+    refresh_tokens {
+        uuid id PK
+        uuid user_id FK
+        varchar_200 token_hash
+        timestamptz expires_at
+        boolean revoked
+        timestamptz created_at
+    }
+
+    password_reset_tokens {
+        uuid id PK
+        uuid user_id FK
+        varchar_200 token_hash
+        timestamptz expires_at
+        boolean used
+        timestamptz created_at
+    }
 ```
 
 ---
@@ -255,4 +289,4 @@ Run the live integration verification suite:
 ```bash
 python -m database.verify
 ```
-Checks connectivity, multi-table CRUD, atomic outbox persistence, composite FK validity, double-booking exclusion, and pessimistic locking.
+Runs the 9-point verification suite checking connectivity, multi-table CRUD, atomic outbox persistence, composite FK validity, double-booking exclusion, pessimistic locking, and user authentication with bcrypt password hashing.

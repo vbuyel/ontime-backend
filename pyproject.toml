@@ -21,6 +21,9 @@ dependencies = [
     "structlog>=24.4.0",
     # Validation
     "pydantic>=2.9.0",
+    # Authentication & Security
+    "bcrypt>=4.2.0",
+    "python-jose[cryptography]>=3.3.0",
 ]
 
 [project.optional-dependencies]
@@ -38,7 +41,7 @@ target-version = "py313"
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B", "SIM"]
-ignore = ["E501"]
+ignore = ["E501", "B008"]
 
 [tool.mypy]
 python_version = "3.13"

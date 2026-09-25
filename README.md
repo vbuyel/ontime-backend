@@ -98,7 +98,7 @@ CORS_ORIGINS=*
 
 ### 6. Apply Database Migrations
 
-Run all Alembic migrations to construct the 19-table schema and constraints:
+Run all Alembic migrations to construct the 17-table schema and constraints:
 
 ```bash
 alembic upgrade head
@@ -219,7 +219,7 @@ Test that the database is reachable and operational:
    ```bash
    python -m database.verify
    ```
-   Runs the 8-point automated test suite verifying connectivity, CRUD, foreign key integrity, double-booking exclusion constraints, and transactional outbox persistence.
+   Runs the 9-point automated test suite verifying connectivity, CRUD, foreign key integrity, double-booking exclusion constraints, transactional outbox persistence, and user authentication with bcrypt password hashing.
 
 ---
 
@@ -271,7 +271,7 @@ Once running, access the following endpoints:
 
 ## Testing & Verification
 
-Run the automated 8-point PostgreSQL verification suite (tests database connectivity, CRUD, ACID outbox events, double-booking exclusion constraints, and pessimistic state transitions):
+Run the automated 9-point PostgreSQL verification suite (tests database connectivity, CRUD, ACID outbox events, double-booking exclusion constraints, pessimistic state transitions, and user auth with bcrypt hashing):
 
 ```bash
 python -m database.verify
@@ -290,16 +290,16 @@ python -m compileall -q .
 ```text
 market-view-backend/
 ├── api/                       # Presentation Layer (HTTP)
-│   ├── v1/                    # Unified API v1 Routers & Dependencies
-│   │   ├── router.py          # Aggregator mounting all domain routes
-│   │   ├── dependencies.py    # FastAPI Depends() providers
+│   ├── router.py              # Aggregator mounting all domain routes
+│   ├── dependencies.py        # FastAPI Depends() providers
+│   ├── v1/                    # Unified API v1 Endpoints
 │   │   └── *.py               # Domain-specific endpoint handlers
 │   └── __init__.py
 ├── database/                  # Concrete Persistence Layer
 │   ├── models/                # SQLAlchemy 2.0 ORM Declarative Models
 │   ├── repositories/          # Concrete Sql*Repository implementations
 │   ├── engine.py              # Engine setup & SessionFactory connection pool
-│   └── verify.py              # 8-point automated PostgreSQL test suite
+│   └── verify.py              # 9-point automated PostgreSQL test suite
 ├── services/                  # Pure Domain & Application Services
 │   ├── <domain>/              # Modular domain packages (no monolithic core.py):
 │   │   ├── models.py          # Pure Pydantic domain models & schemas
@@ -314,7 +314,7 @@ market-view-backend/
 │   └── versions/              # Version-controlled schema revisions
 ├── docs/                      # Technical documentation
 │   ├── backend_architecture.md# Backend Developer Guide (DIP, layers, extension guide)
-│   ├── database_architecture.md# Data Engineer Guide (19-table ERD, composite keys)
+│   ├── database_architecture.md# Data Engineer Guide (17-table ERD, composite keys)
 │   └── api.md                 # Frontend Integration Guide (sequence flows, endpoints)
 ├── main.py                    # Composition Root & FastAPI Application factory
 ├── pyproject.toml             # Project build configuration & dependencies

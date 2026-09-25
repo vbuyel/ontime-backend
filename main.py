@@ -7,7 +7,7 @@ from fastapi import FastAPI, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
-from api.v1 import api_v1_router
+from api.router import api_v1_router
 from database import (
     SessionFactory,
     SqlAuditRepository,
@@ -18,12 +18,16 @@ from database import (
     SqlOrganizationRepository,
     SqlPersonnelRepository,
     SqlServiceRepository,
+    SqlUserRepository,
 )
 from services.audit import AuditService
+from services.auth import AuthService
 from services.availability import AvailabilityService, Slot
 from services.bookings import BookingService
 from services.catalog import CatalogService
 from services.customers import CustomerService
+from services.email import EmailService
+from services.email.smtp import SmtpEmailSender
 from services.exceptions import (
     ConflictError,
     DomainError,
@@ -122,6 +126,7 @@ def create_app() -> FastAPI:
     notif_repo = SqlNotificationRepository(SessionFactory)
     cal_repo = SqlCalendarSyncRepository(SessionFactory)
     audit_repo = SqlAuditRepository(SessionFactory)
+    user_repo = SqlUserRepository(SessionFactory)
 
     # ------------------------------------------------------------------
     # Services — receive repositories via constructor (DIP / SRP).
@@ -131,6 +136,9 @@ def create_app() -> FastAPI:
     catalog = CatalogService(organizations, svc_repo)
     personnel = PersonnelService(organizations, pers_repo)
     customers = CustomerService(cust_repo)
+    auth = AuthService(user_repo)
+    email_sender = SmtpEmailSender()
+    email = EmailService(email_sender)
 
     availability: AvailabilityService
 
@@ -146,7 +154,12 @@ def create_app() -> FastAPI:
         store=booking_repo,
     )
     availability = AvailabilityService(catalog, personnel, bookings.is_occupied)
-    notifications = NotificationService(notif_repo)
+    notifications = NotificationService(
+        notif_repo,
+        email_service=email,
+        bookings=bookings,
+        customers=customers,
+    )
     integrations = IntegrationService(cal_repo)
     audit = AuditService(audit_repo)
 
@@ -176,6 +189,8 @@ def create_app() -> FastAPI:
         "notifications": notifications,
         "integrations": integrations,
         "audit": audit,
+        "auth": auth,
+        "email": email,
     }
 
     # ------------------------------------------------------------------

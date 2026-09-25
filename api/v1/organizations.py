@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from fastapi import APIRouter, Depends, Query
 
-from api.v1.dependencies import get_organization_service
+from api.dependencies import get_organization_service
 from services.organizations.models import Organization, OrganizationCreate
 from services.organizations.service import OrganizationService
 from services.pagination import DEFAULT_LIMIT, MAX_LIMIT, Page

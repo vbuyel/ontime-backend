@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from fastapi import APIRouter, Depends, Query
 
-from api.v1.dependencies import get_notification_service
+from api.dependencies import get_notification_service
 from services.notifications.models import Notification
 from services.notifications.service import NotificationService
 from services.pagination import DEFAULT_LIMIT, MAX_LIMIT, Page

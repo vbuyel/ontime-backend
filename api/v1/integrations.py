@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from fastapi import APIRouter, Depends, Query
 
-from api.v1.dependencies import get_integration_service
+from api.dependencies import get_integration_service
 from services.integrations.models import CalendarEvent
 from services.integrations.service import IntegrationService
 from services.pagination import DEFAULT_LIMIT, MAX_LIMIT, Page

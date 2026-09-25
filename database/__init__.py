@@ -11,6 +11,7 @@ from .repositories import (
     SqlOrganizationRepository,
     SqlPersonnelRepository,
     SqlServiceRepository,
+    SqlUserRepository,
 )
 
 __all__ = [
@@ -26,4 +27,6 @@ __all__ = [
     "SqlNotificationRepository",
     "SqlCalendarSyncRepository",
     "SqlAuditRepository",
+    "SqlUserRepository",
 ]
+

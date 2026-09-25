@@ -5,7 +5,7 @@ from datetime import datetime
 
 from fastapi import APIRouter, Depends, Query
 
-from api.v1.dependencies import get_booking_service
+from api.dependencies import get_booking_service
 from services.bookings.models import Booking, BookingCreate, BookingStatus
 from services.bookings.service import BookingService
 from services.pagination import DEFAULT_LIMIT, MAX_LIMIT, Page

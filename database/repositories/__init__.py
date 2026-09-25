@@ -8,6 +8,7 @@ from .integration import SqlCalendarSyncRepository
 from .notification import SqlNotificationRepository
 from .organization import SqlOrganizationRepository
 from .personnel import SqlPersonnelRepository
+from .user import SqlUserRepository
 
 __all__ = [
     "BaseSqlRepository",
@@ -20,4 +21,6 @@ __all__ = [
     "SqlNotificationRepository",
     "SqlCalendarSyncRepository",
     "SqlAuditRepository",
+    "SqlUserRepository",
 ]
+

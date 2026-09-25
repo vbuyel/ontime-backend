@@ -129,6 +129,10 @@ X-Request-ID: 7b9b9c10-3473-4b13-a554-d015270a2892
   - **Query Params**: `limit=50`, `cursor={token}`
   - **Response (200)**: `Page[Organization]`
 
+- **`GET /api/v1/organizations/{organization_id}`** — Get Organization by ID
+  - **Response (200)**: `Organization`
+  - **Error (404)**: If organization is not found.
+
 ---
 
 ### 3.3 Services (Catalog)
@@ -161,6 +165,10 @@ X-Request-ID: 7b9b9c10-3473-4b13-a554-d015270a2892
   - **Query Params**: `organization_id={org_id}`, `limit=50`, `cursor={token}`
   - **Response (200)**: `Page[OfferedService]`
 
+- **`GET /api/v1/services/{service_id}`** — Get Service by ID
+  - **Response (200)**: `OfferedService`
+  - **Error (404)**: If service is not found.
+
 ---
 
 ### 3.4 Personnel
@@ -181,6 +189,10 @@ X-Request-ID: 7b9b9c10-3473-4b13-a554-d015270a2892
   - **Query Params**: `organization_id={org_id}`, `limit=50`, `cursor={token}`
   - **Response (200)**: `Page[Personnel]`
 
+- **`GET /api/v1/personnel/{personnel_id}`** — Get Personnel by ID
+  - **Response (200)**: `Personnel`
+  - **Error (404)**: If personnel is not found.
+
 ---
 
 ### 3.5 Customers
@@ -200,6 +212,10 @@ X-Request-ID: 7b9b9c10-3473-4b13-a554-d015270a2892
 - **`GET /api/v1/customers`** — List Customers (Paginated)
   - **Query Params**: `limit=50`, `cursor={token}`
   - **Response (200)**: `Page[Customer]`
+
+- **`GET /api/v1/customers/{customer_id}`** — Get Customer by ID
+  - **Response (200)**: `Customer`
+  - **Error (404)**: If customer is not found.
 
 ---
 
@@ -261,6 +277,10 @@ X-Request-ID: 7b9b9c10-3473-4b13-a554-d015270a2892
   - **Query Params**: `organization_id={org_id}`, `limit=50`, `cursor={token}`
   - **Response (200)**: `Page[Booking]`
 
+- **`GET /api/v1/bookings/{booking_id}`** — Get Booking by ID
+  - **Response (200)**: `Booking`
+  - **Error (404)**: If booking is not found.
+
 - **`POST /api/v1/bookings/{booking_id}/status/{status}`** — State Machine Transition
   - **Allowed Statuses**:
     - `confirmed`: Transition from `held`
@@ -272,3 +292,89 @@ X-Request-ID: 7b9b9c10-3473-4b13-a554-d015270a2892
 - **`POST /api/v1/bookings/{booking_id}/reschedule`** — Reschedule Booking
   - **Query Param / JSON**: `start=2026-10-01T14:00:00Z`
   - **Response (200)**: Updated `Booking` object with new start/end times.
+
+---
+
+### 3.8 Notifications
+- **`GET /api/v1/notifications`** — List Notifications
+  - **Query Params**: `organization_id={org_id}`, `limit=50`, `cursor={token}`
+  - **Response (200)**: `Page[Notification]`
+  - *Note*: Triggered automatically by domain events on appointment status transitions.
+
+---
+
+### 3.9 Integrations (Calendar Sync)
+- **`GET /api/v1/integrations/calendar-events`** — List Calendar Events
+  - **Query Params**: `organization_id={org_id}`, `limit=50`, `cursor={token}`
+  - **Response (200)**: `Page[CalendarEvent]`
+
+---
+
+### 3.10 Audit Trail
+- **`GET /api/v1/audit`** — List Audit Log Entries
+  - **Query Params**: `organization_id={org_id}`, `limit=50`, `cursor={token}`
+  - **Response (200)**: `Page[AuditEntry]`
+
+---
+
+## 4. Authentication Endpoints (`/api/v1/auth`)
+
+### 4.1 Register User
+- **`POST /api/v1/auth/register`** (Status `201 Created`)
+  - **Request Body**:
+    ```json
+    {
+      "email": "user@example.com",
+      "password": "SecurePassword123!",
+      "organization_id": "3234dcb7-2fbf-4460-9169-b58a564f8f4a",
+      "role": "staff"
+    }
+    ```
+  - **Response (201)**:
+    ```json
+    {
+      "id": "7b9b9c10-3473-4b13-a554-d015270a2892",
+      "email": "user@example.com",
+      "organization_id": "3234dcb7-2fbf-4460-9169-b58a564f8f4a",
+      "role": "staff",
+      "is_active": true,
+      "created_at": "2026-09-25T16:00:00Z"
+    }
+    ```
+  - *Note*: Passwords are encrypted using `bcrypt` and compared securely on login. A welcome email is dispatched to the user.
+
+### 4.2 Login
+- **`POST /api/v1/auth/login`** (Status `200 OK`)
+  - **Request Body**:
+    ```json
+    {
+      "email": "user@example.com",
+      "password": "SecurePassword123!"
+    }
+    ```
+  - **Response (200)**:
+    ```json
+    {
+      "access_token": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ...",
+      "refresh_token": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ...",
+      "token_type": "bearer"
+    }
+    ```
+
+### 4.3 Refresh Tokens
+- **`POST /api/v1/auth/refresh`** (Status `200 OK`)
+  - **Request Body**: `{"refresh_token": "..."}`
+  - **Response (200)**: `TokenPair` (new access & refresh tokens; old tokens revoked).
+
+### 4.4 Current User Profile
+- **`GET /api/v1/auth/me`** (Status `200 OK`)
+  - **Headers**: `Authorization: Bearer <access_token>`
+  - **Response (200)**: `UserResponse`
+
+### 4.5 Forgot & Reset Password Flow
+- **`POST /api/v1/auth/forgot-password`** (Status `202 Accepted`)
+  - **Request Body**: `{"email": "user@example.com"}`
+  - Dispatches password reset link with cryptographically signed token via email.
+- **`POST /api/v1/auth/reset-password`** (Status `200 OK`)
+  - **Request Body**: `{"token": "...", "new_password": "NewSecurePassword456!"}`
+

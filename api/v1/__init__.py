@@ -1,3 +1,1 @@
-from .router import api_v1_router
-
-__all__ = ["api_v1_router"]
+"""API v1 subpackage containing domain endpoint routers."""

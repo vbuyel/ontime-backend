@@ -20,9 +20,10 @@ from __future__ import annotations
 import sys
 import traceback
 import uuid
-from datetime import datetime, time, timezone
+from datetime import UTC, datetime, time
 
 from fastapi import HTTPException
+from sqlalchemy import select
 
 from database import (
     SessionFactory,
@@ -34,11 +35,10 @@ from database import (
     SqlOrganizationRepository,
     SqlPersonnelRepository,
     SqlServiceRepository,
+    SqlUserRepository,
 )
 from database.models import DomainOutboxRow
 from services.exceptions import SlotConflictError, StateTransitionError
-from sqlalchemy import select
-
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -201,11 +201,9 @@ def check_booking_creation():
     # Use next Monday at 10:00 UTC (or today if it is a weekday)
     from datetime import date, timedelta
     today = date.today()
-    # Find next Monday to guarantee working hours exist.
-    days_until_monday = (7 - today.weekday()) % 7
     target = today if today.weekday() < 5 else today + timedelta(days=(7 - today.weekday()))
-    slot_start = datetime(target.year, target.month, target.day, 10, 0, 0, tzinfo=timezone.utc)
-    slot_end = datetime(target.year, target.month, target.day, 11, 0, 0, tzinfo=timezone.utc)
+    slot_start = datetime(target.year, target.month, target.day, 10, 0, 0, tzinfo=UTC)
+    slot_end = datetime(target.year, target.month, target.day, 11, 0, 0, tzinfo=UTC)
 
     booking_id = uuid.uuid4()
     raw = booking_repo.add(
@@ -246,8 +244,8 @@ def check_double_booking():
     today = date.today()
     target = today if today.weekday() < 5 else today + timedelta(days=(7 - today.weekday()))
     # Same slot as check 6.
-    slot_start = datetime(target.year, target.month, target.day, 10, 0, 0, tzinfo=timezone.utc)
-    slot_end = datetime(target.year, target.month, target.day, 11, 0, 0, tzinfo=timezone.utc)
+    slot_start = datetime(target.year, target.month, target.day, 10, 0, 0, tzinfo=UTC)
+    slot_end = datetime(target.year, target.month, target.day, 11, 0, 0, tzinfo=UTC)
 
     try:
         booking_repo.add(
@@ -264,7 +262,7 @@ def check_double_booking():
             initial_status="held",
         )
         return None  # Should NOT reach here.
-    except (HTTPException, SlotConflictError) as exc:
+    except (HTTPException, SlotConflictError):
         return "EXCLUDE constraint raised SlotConflictError as expected"
 
     raise AssertionError("Double-booking was allowed — EXCLUDE constraint not working")
@@ -289,11 +287,11 @@ def check_state_machine_and_audit():
     try:
         booking_repo.set_status(booking_id, "held", {"held"})  # wrong allowed_from
         raise AssertionError("Invalid transition was allowed")
-    except (HTTPException, StateTransitionError) as exc:
+    except (HTTPException, StateTransitionError):
         pass
 
     # Write two audit entries and verify they persist.
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     audit_repo.add(uuid.uuid4(), "booking.confirmed", {"booking_id": str(booking_id)}, now, org_id)
     audit_repo.add(uuid.uuid4(), "booking.completed", {"booking_id": str(booking_id)}, now, org_id)
     entries, _ = audit_repo.list_all(organization_id=org_id)
@@ -301,6 +299,54 @@ def check_state_machine_and_audit():
     assert len(mine) >= 2, f"Expected ≥2 audit entries, found {len(mine)}"
 
     return f"held→confirmed→completed, invalid transition blocked, {len(mine)} audit entries"
+
+
+def check_user_auth_and_hashing() -> str:
+    from services.auth.models import UserCreate, UserLogin
+    from services.auth.security import verify_password
+    from services.auth.service import AuthService
+    from services.exceptions import ValidationError
+
+    org_repo = SqlOrganizationRepository(SessionFactory)
+    user_repo = SqlUserRepository(SessionFactory)
+    auth_service = AuthService(user_repo)
+
+    org_id = uuid.uuid4()
+    org_repo.add(org_id, "Auth Verification Clinic", "Europe/London")
+
+    test_email = f"verified_user_{uuid.uuid4().hex[:6]}@example.com"
+    plain_password = "SecretPassword2026!"
+
+    # 1. Register: stores hashed password in database
+    _ = auth_service.register(
+        UserCreate(
+            email=test_email,
+            password=plain_password,
+            organization_id=str(org_id),
+            role="staff",
+        )
+    )
+
+    # Directly inspect database row to verify password is NOT stored in plain text
+    raw_user = user_repo.get_by_email(test_email)
+    assert raw_user is not None
+    assert raw_user["hashed_password"] != plain_password
+    assert raw_user["hashed_password"].startswith("$2b$") or raw_user["hashed_password"].startswith("$2a$")
+    assert verify_password(plain_password, raw_user["hashed_password"]) is True
+
+    # 2. Login: compares hashed password and issues JWT tokens
+    tokens = auth_service.login(UserLogin(email=test_email, password=plain_password))
+    assert tokens.access_token is not None
+    assert tokens.refresh_token is not None
+
+    # 3. Login with invalid password: rejected
+    try:
+        auth_service.login(UserLogin(email=test_email, password="WrongPassword!"))
+        raise AssertionError("Login with invalid password succeeded unexpectedly")
+    except ValidationError:
+        pass
+
+    return f"bcrypt hashed in DB, compared on login, JWT issued for {test_email}"
 
 
 # ---------------------------------------------------------------------------
@@ -320,6 +366,7 @@ def main() -> int:
     check("6. Booking creation (ACID)",    check_booking_creation)
     check("7. Double-booking prevention",  check_double_booking)
     check("8. State machine + audit",      check_state_machine_and_audit)
+    check("9. User Auth + Bcrypt Hashing", check_user_auth_and_hashing)
 
     print()
     passed = sum(1 for _, s, _ in results if s == PASS)

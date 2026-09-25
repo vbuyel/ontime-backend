@@ -1,6 +1,6 @@
 # Backend Architecture & Engineering Guide
 
-> **Audience**: Backend Developers  
+> **Audience**: Software Engineers
 > **System**: Market View Scheduling Backend  
 > **Tech Stack**: Python 3.13+, FastAPI, SQLAlchemy 2.0 (Core & ORM), Pydantic v2, Structlog
 
@@ -29,9 +29,11 @@ flowchart TD
         NotifSvc["NotificationService"]
         IntegSvc["IntegrationService"]
         AuditSvc["AuditService"]
+        AuthSvc["AuthService"]
+        EmailSvc["EmailService"]
     end
 
-    subgraph Abstraction["3. Storage Protocols (ISP / DIP)"]
+    subgraph Abstraction["3. Storage & Integration Protocols (ISP / DIP)"]
         OrgStore["OrganizationStore"]
         CatStore["ServiceStore"]
         CustStore["CustomerStore"]
@@ -40,11 +42,14 @@ flowchart TD
         NotifStore["NotificationStore"]
         IntegStore["CalendarSyncStore"]
         AuditStore["AuditStore"]
+        UserStore["UserStore"]
+        EmailSender["EmailSender"]
     end
 
     subgraph Persistence["4. Persistence Layer (database/repositories)"]
         SQLRepos["Sql*Repository Implementations"]
         DBEngine["PostgreSQL Engine & SessionFactory"]
+        SMTPAdapter["SmtpEmailSender Adapter"]
     end
 
     Router --> Domain
@@ -63,6 +68,9 @@ flowchart TD
     EventBus -.->|"booking.* events"| IntegSvc
     EventBus -.->|"booking.* events"| AuditSvc
 
+    NotifSvc --> EmailSvc
+    AuthSvc --> EmailSvc
+
     OrgSvc --> OrgStore
     CatSvc --> CatStore
     CustSvc --> CustStore
@@ -71,9 +79,12 @@ flowchart TD
     NotifSvc --> NotifStore
     IntegSvc --> IntegStore
     AuditSvc --> AuditStore
+    AuthSvc --> UserStore
+    EmailSvc --> EmailSender
 
     SQLRepos -.->|implements| Abstraction
     SQLRepos --> DBEngine
+    SMTPAdapter -.->|implements| EmailSender
 ```
 
 ---
@@ -100,6 +111,7 @@ flowchart TD
 ### 2.2 Event-Driven Decoupling (`EventBus`)
 - The booking lifecycle emits domain events (`booking.held`, `booking.confirmed`, `booking.rescheduled`, `booking.cancelled`, `booking.completed`).
 - Secondary concerns (**notifications**, **calendar sync**, and **audit trails**) are registered as subscribers on the `EventBus`.
+- When appointment events fire, `NotificationService` records the notification in the database and dispatches customer emails via `EmailService` using responsive HTML templates.
 - Events are published **after** the primary database transaction has safely committed, preventing nested transaction deadlocks.
 
 ### 2.3 Domain Exception Hierarchy & Centralized Translation
@@ -138,16 +150,16 @@ flowchart TD
 ```text
 market-view-backend/
 ├── api/                       # API Presentation Layer
+│   ├── router.py              # Aggregator router mounting all domain endpoints
+│   ├── dependencies.py        # FastAPI Depends() dependency providers
 │   ├── v1/                    # Unified API v1 Endpoints
-│   │   ├── router.py          # Aggregator router mounting all domain endpoints
-│   │   ├── dependencies.py    # FastAPI Depends() dependency providers
 │   │   └── <domain>.py        # Domain-specific APIRouters (HTTP handling only)
 │   └── __init__.py
 ├── database/                  # Concrete Persistence Layer
 │   ├── models/                # SQLAlchemy 2.0 ORM Declarative Models
 │   ├── repositories/          # Concrete Sql*Repository implementations
 │   ├── engine.py              # Engine setup & SessionFactory connection pool
-│   └── verify.py              # 8-point automated PostgreSQL verification suite
+│   └── verify.py              # 9-point automated PostgreSQL verification suite
 ├── services/                  # Pure Domain & Application Services
 │   ├── <domain>/              # Each domain service is decoupled into:
 │   │   ├── models.py          # Pure Pydantic domain models & schemas
@@ -177,8 +189,9 @@ market-view-backend/
    - Create `services/<domain>/protocols.py` defining the `StorageProtocol(Protocol)` interface.
    - Create `services/<domain>/service.py` implementing `<Domain>Service`.
    - Export public models and services in `services/<domain>/__init__.py`.
+   - Add a dependency provider `get_<domain>_service()` in `api/dependencies.py`.
    - Create `api/v1/<domain>.py` declaring the `APIRouter` and using `Depends(get_<domain>_service)`.
-   - Mount router in `api/v1/router.py`.
+   - Mount router in `api/router.py`.
 2. **Implementing Its Persistence**:
    - Create `database/models/<domain>.py` inheriting from `database.base.Base`.
    - Create `database/repositories/<domain>.py` inheriting from `BaseSqlRepository` implementing the service's `Protocol`.

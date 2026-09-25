@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from fastapi import APIRouter, Depends, Query
 
-from api.v1.dependencies import get_catalog_service
+from api.dependencies import get_catalog_service
 from services.catalog.models import OfferedService, ServiceCreate
 from services.catalog.service import CatalogService
 from services.pagination import DEFAULT_LIMIT, MAX_LIMIT, Page
