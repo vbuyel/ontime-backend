@@ -59,3 +59,10 @@ class BookingStore(Protocol):
         ends_at: datetime,
         exclude_booking_id: uuid.UUID | None,
     ) -> bool: ...
+
+    def get_occupied_intervals(
+        self,
+        personnel_ids: list[uuid.UUID],
+        starts_at: datetime,
+        ends_at: datetime,
+    ) -> dict[uuid.UUID, list[tuple[datetime, datetime]]]: ...

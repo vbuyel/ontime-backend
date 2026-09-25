@@ -47,6 +47,14 @@ class BookingRow(Base):
         Index("ix_bookings_personnel_start", "personnel_id", "starts_at"),
         Index("ix_bookings_customer_start", "customer_id", "starts_at"),
         Index("ix_bookings_org_start", "organization_id", "starts_at"),
+        Index("ix_bookings_org_created_id", "organization_id", "created_at", "id"),
+        Index(
+            "ix_bookings_active_personnel_window",
+            "personnel_id",
+            "starts_at",
+            "ends_at",
+            postgresql_where=text("status IN ('held', 'confirmed')"),
+        ),
         # The EXCLUDE USING gist constraint enforces non-overlapping active
         # bookings per personnel at the storage level — the true ACID guarantee.
         # It is already present in the DB and intentionally not redeclared here

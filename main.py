@@ -153,7 +153,12 @@ def create_app() -> FastAPI:
         validate_slot=validate_slot,
         store=booking_repo,
     )
-    availability = AvailabilityService(catalog, personnel, bookings.is_occupied)
+    availability = AvailabilityService(
+        catalog,
+        personnel,
+        bookings.is_occupied,
+        bookings.get_occupied_intervals,
+    )
     notifications = NotificationService(
         notif_repo,
         email_service=email,

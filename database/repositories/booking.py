@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import uuid
+from collections import defaultdict
 from datetime import datetime, timezone
 from decimal import Decimal
 
@@ -220,6 +221,39 @@ class SqlBookingRepository(BaseSqlRepository):
                 select(BookingRow.id).where(and_(*conditions)).limit(1)
             ).scalar_one_or_none()
             return result is not None
+
+    def get_occupied_intervals(
+        self,
+        personnel_ids: list[uuid.UUID],
+        starts_at: datetime,
+        ends_at: datetime,
+    ) -> dict[uuid.UUID, list[tuple[datetime, datetime]]]:
+        """
+        Batch query to retrieve all active (held/confirmed) booking windows
+        for multiple personnel within a given time range in a single DB round trip.
+        Uses ix_bookings_active_personnel_window for an Index Only Scan.
+        """
+        if not personnel_ids:
+            return {}
+        with self._session() as s:
+            stmt = (
+                select(
+                    BookingRow.personnel_id,
+                    BookingRow.starts_at,
+                    BookingRow.ends_at,
+                )
+                .where(
+                    BookingRow.personnel_id.in_(personnel_ids),
+                    BookingRow.status.in_(["held", "confirmed"]),
+                    BookingRow.starts_at < ends_at,
+                    BookingRow.ends_at > starts_at,
+                )
+            )
+            rows = s.execute(stmt).all()
+            intervals: dict[uuid.UUID, list[tuple[datetime, datetime]]] = defaultdict(list)
+            for pid, b_start, b_end in rows:
+                intervals[pid].append((b_start, b_end))
+            return dict(intervals)
 
     @staticmethod
     def _to_dict(r: BookingRow) -> dict:

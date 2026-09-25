@@ -62,7 +62,10 @@ class RefreshTokenRow(Base):
         DateTime(timezone=True), server_default=text("now()")
     )
 
-    __table_args__ = (Index("ix_refresh_tokens_user", "user_id"),)
+    __table_args__ = (
+        Index("ix_refresh_tokens_user", "user_id"),
+        Index("ix_refresh_tokens_hash", "token_hash", unique=True),
+    )
 
 
 class PasswordResetTokenRow(Base):
@@ -79,4 +82,7 @@ class PasswordResetTokenRow(Base):
         DateTime(timezone=True), server_default=text("now()")
     )
 
-    __table_args__ = (Index("ix_password_reset_tokens_user", "user_id"),)
+    __table_args__ = (
+        Index("ix_password_reset_tokens_user", "user_id"),
+        Index("ix_password_reset_tokens_hash", "token_hash", unique=True),
+    )

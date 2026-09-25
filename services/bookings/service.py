@@ -206,6 +206,24 @@ class BookingService:
             return False
         return self._store.is_occupied(pid, start, end, exclude_booking_id=None)
 
+    def get_occupied_intervals(
+        self,
+        resource_ids: list[str],
+        start: datetime,
+        end: datetime,
+    ) -> dict[str, list[tuple[datetime, datetime]]]:
+        """Batch-retrieves occupied booking windows for multiple personnel in 1 SQL query."""
+        p_uuids = []
+        for rid in resource_ids:
+            try:
+                p_uuids.append(uuid.UUID(rid))
+            except ValueError:
+                pass
+        if not p_uuids:
+            return {}
+        raw = self._store.get_occupied_intervals(p_uuids, start, end)
+        return {str(pid): intervals for pid, intervals in raw.items()}
+
     # ------------------------------------------------------------------
     # Private helpers
     # ------------------------------------------------------------------

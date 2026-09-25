@@ -31,6 +31,7 @@ class PersonnelRow(Base):
     __table_args__ = (
         UniqueConstraint("organization_id", "id", name="uq_personnel_org_id"),
         Index("ix_personnel_organization", "organization_id"),
+        Index("ix_personnel_org_created_id", "organization_id", "created_at", "id"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
@@ -65,6 +66,8 @@ class PersonnelServiceRow(Base):
             name="personnel_services_organization_id_service_id_fkey",
         ),
         Index("ix_personnel_services_service", "organization_id", "service_id"),
+        Index("ix_personnel_services_service_id", "service_id"),
+        Index("ix_personnel_services_service_personnel", "service_id", "personnel_id"),
     )
 
     organization_id: Mapped[uuid.UUID] = mapped_column(primary_key=True)

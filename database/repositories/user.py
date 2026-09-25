@@ -4,7 +4,7 @@ from __future__ import annotations
 import uuid
 from datetime import UTC, datetime
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 
 from database.models.user import PasswordResetTokenRow, RefreshTokenRow, UserRow
 
@@ -121,10 +121,15 @@ class SqlUserRepository(BaseSqlRepository):
 
     def revoke_user_tokens(self, user_id: uuid.UUID) -> None:
         with self._transaction() as s:
-            stmt = select(RefreshTokenRow).where(RefreshTokenRow.user_id == user_id)
-            rows = s.execute(stmt).scalars().all()
-            for row in rows:
-                row.revoked = True
+            stmt = (
+                update(RefreshTokenRow)
+                .where(
+                    RefreshTokenRow.user_id == user_id,
+                    RefreshTokenRow.revoked.is_(False),
+                )
+                .values(revoked=True)
+            )
+            s.execute(stmt)
 
     def add_password_reset_token(
         self, token_id: uuid.UUID, user_id: uuid.UUID, token_hash: str, expires_at: datetime

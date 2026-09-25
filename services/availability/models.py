@@ -14,3 +14,7 @@ class Slot(BaseModel):
 
 
 IsOccupied = Callable[[str, datetime, datetime], bool]
+GetOccupiedIntervals = Callable[
+    [list[str], datetime, datetime],
+    dict[str, list[tuple[datetime, datetime]]],
+]

@@ -30,6 +30,7 @@ class ServiceRow(Base):
         CheckConstraint("cost >= 0", name="ck_services_cost"),
         CheckConstraint("duration_minutes > 0", name="ck_services_duration"),
         Index("ix_services_organization_active", "organization_id", "active"),
+        Index("ix_services_org_created_id", "organization_id", "created_at", "id"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)

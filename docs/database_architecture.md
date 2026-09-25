@@ -245,6 +245,16 @@ To guarantee $O(\log n)$ performance and eliminate the $O(n)$ latency of SQL `OF
   - `ix_bookings_personnel_start`: `(personnel_id, starts_at)`
   - `ix_bookings_customer_start`: `(customer_id, starts_at)`
   - `ix_outbox_pending`: `(published_at, occurred_at)`
+  - `ix_notifications_org_created`: `(organization_id, created_at)`
+  - `ix_audit_org_occurred`: `(organization_id, occurred_at)`
+- **Covering & Query Optimization Indexes**:
+  - `ix_bookings_active_personnel_window`: `(personnel_id, starts_at, ends_at) WHERE status IN ('held', 'confirmed')` (Index Only Scan for availability checks)
+  - `ix_bookings_org_created_id`: `(organization_id, created_at, id)` (Sort elimination for booking pagination)
+  - `ix_personnel_org_created_id`: `(organization_id, created_at, id)` (Sort elimination for personnel pagination)
+  - `ix_services_org_created_id`: `(organization_id, created_at, id)` (Sort elimination for catalog pagination)
+  - `ix_personnel_services_service_id`: `(service_id)` and `(service_id, personnel_id)` (Eligible personnel lookup)
+  - `ix_refresh_tokens_hash`: `(token_hash)` UNIQUE (O(1) auth refresh verification)
+  - `ix_password_reset_tokens_hash`: `(token_hash)` UNIQUE (O(1) password reset lookup)
 - **Keyset Query Predicate**:
   ```sql
   SELECT * FROM bookings
