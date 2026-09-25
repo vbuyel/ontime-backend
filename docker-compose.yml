@@ -1,0 +1,69 @@
+services:
+  db:
+    image: postgres:16-alpine
+    container_name: market_view_db
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-market_view}
+      POSTGRES_USER: ${POSTGRES_USER:-market_view_user}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-market_view_password}
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./docker/init-db:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-market_view_user} -d ${POSTGRES_DB:-market_view}"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    # Storage limit: 200 MB container writable layer
+    storage_opt:
+      size: "200M"
+    # RAM limit: 8 GB (8 gm)
+    mem_limit: 8g
+    deploy:
+      resources:
+        limits:
+          memory: 8G
+        reservations:
+          memory: 256M
+
+  backend:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: market_view_backend
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-market_view_user}:${POSTGRES_PASSWORD:-market_view_password}@db:5432/${POSTGRES_DB:-market_view}
+      APP_ENV: ${APP_ENV:-production}
+      CORS_ORIGINS: ${CORS_ORIGINS:-*}
+      SECRET_KEY: ${SECRET_KEY:-market-view-production-secret-change-in-env}
+    ports:
+      - "${BACKEND_PORT:-8000}:8000"
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/api/v1/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+    # Storage limit: 200 MB container writable layer
+    storage_opt:
+      size: "200M"
+    # RAM limit: 8 GB (8 gm)
+    mem_limit: 8g
+    deploy:
+      resources:
+        limits:
+          memory: 8G
+        reservations:
+          memory: 256M
+
+volumes:
+  postgres_data:
+    driver: local

@@ -17,7 +17,8 @@ depends_on: str | Sequence[str] | None = None
 
 
 def upgrade() -> None:
-    # 1. users table
+    # 1. users table (replace legacy table if exists)
+    op.execute("DROP TABLE IF EXISTS users CASCADE")
     op.create_table(
         "users",
         sa.Column("id", sa.UUID(), nullable=False),

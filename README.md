@@ -78,7 +78,29 @@ CORS_ORIGINS=*
 
 > See [Database Connection & Access](#database-connection--access) below for credential formats, Docker setup, and GUI client configurations.
 
-### 5. Setup PostgreSQL Database
+### 5. Running with Docker Compose (Recommended)
+
+Run the backend and database containers with resource limits (RAM: **8 GB**, Storage: **200 MB**):
+
+```bash
+# Build and start services in the background
+docker compose up -d
+
+# Check service health and status
+docker compose ps
+
+# View live container logs
+docker compose logs -f
+
+# Verify resource limits
+docker stats --no-stream
+```
+
+The API will be available at `http://localhost:8000` with automated Alembic migrations and PostgreSQL healthchecks.
+
+---
+
+### 6. Manual Setup (Alternative)
 
 1. Ensure your PostgreSQL service is running:
    ```bash
