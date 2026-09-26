@@ -1,7 +1,7 @@
 # Backend Architecture & Engineering Guide
 
 > **Audience**: Software Engineers
-> **System**: Market View Scheduling Backend  
+> **System**: On Time Scheduling Backend  
 > **Tech Stack**: Python 3.13+, FastAPI, SQLAlchemy 2.0 (Core & ORM), Pydantic v2, Structlog
 
 ---
@@ -148,7 +148,7 @@ flowchart TD
 ## 3. Directory Layout & Module Structure
  
 ```text
-market-view-backend/
+on-time-backend/
 ├── api/                       # API Presentation Layer
 │   ├── router.py              # Aggregator router mounting all domain endpoints
 │   ├── dependencies.py        # FastAPI Depends() dependency providers

@@ -16,7 +16,7 @@ sequenceDiagram
     autonumber
     actor User as Client / User
     participant App as Frontend Web/Mobile
-    participant API as Market View Backend (/api/v1)
+    participant API as On Time Backend (/api/v1)
 
     User->>App: 1. Selects Organization
     App->>API: GET /organizations

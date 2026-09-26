@@ -1,4 +1,4 @@
-# Market View Backend
+# On Time Backend
 
 High-performance, scalable appointment scheduling engine built with Python 3.13+, FastAPI, SQLAlchemy 2.0, PostgreSQL, and Pydantic v2. Built adhering to OOP, SOLID, and ACID principles.
 
@@ -29,7 +29,7 @@ High-performance, scalable appointment scheduling engine built with Python 3.13+
 
 ```bash
 git clone <repo-url>
-cd market-view-backend
+cd on-time-backend
 ```
 
 ### 2. Create and Activate Virtual Environment
@@ -67,7 +67,7 @@ Default configuration in `.env`:
 
 ```env
 # Database Connection (PostgreSQL with psycopg3 driver)
-DATABASE_URL=postgresql+psycopg://localhost/market_view
+DATABASE_URL=postgresql+psycopg://localhost/on_time
 
 # Environment: "development" (pretty logs) or "production" (JSON logs)
 APP_ENV=development
@@ -110,12 +110,12 @@ The API will be available at `http://localhost:8000` with automated Alembic migr
 
 2. Create the database:
    ```bash
-   createdb market_view
+   createdb on_time
    ```
 
 3. Enable the required `btree_gist` extension (if not already enabled):
    ```bash
-   psql -d market_view -c "CREATE EXTENSION IF NOT EXISTS btree_gist;"
+   psql -d on_time -c "CREATE EXTENSION IF NOT EXISTS btree_gist;"
    ```
 
 ### 6. Apply Database Migrations
@@ -151,10 +151,10 @@ postgresql+psycopg://[username]:[password]@[host]:[port]/[database][?parameters]
 
 | Setup / Environment | `DATABASE_URL` Example | Notes |
 |---|---|---|
-| **Local Peer / Socket (macOS Homebrew)** | `postgresql+psycopg://localhost/market_view` | Connects via current OS user, no password needed |
-| **Local with Password / Port 5432** | `postgresql+psycopg://postgres:postgres@localhost:5432/market_view` | Standard Postgres credentials on default port |
-| **Docker Container** | `postgresql+psycopg://postgres:postgres@127.0.0.1:5432/market_view` | Port 5432 exposed to host |
-| **Cloud / Managed PostgreSQL (SSL)** | `postgresql+psycopg://user:password@host.example.com:5432/market_view?sslmode=require` | Encrypted SSL connection (e.g., RDS, Neon, Supabase) |
+| **Local Peer / Socket (macOS Homebrew)** | `postgresql+psycopg://localhost/on_time` | Connects via current OS user, no password needed |
+| **Local with Password / Port 5432** | `postgresql+psycopg://postgres:postgres@localhost:5432/on_time` | Standard Postgres credentials on default port |
+| **Docker Container** | `postgresql+psycopg://postgres:postgres@127.0.0.1:5432/on_time` | Port 5432 exposed to host |
+| **Cloud / Managed PostgreSQL (SSL)** | `postgresql+psycopg://user:password@host.example.com:5432/on_time?sslmode=require` | Encrypted SSL connection (e.g., RDS, Neon, Supabase) |
 
 ---
 
@@ -164,26 +164,26 @@ Connect directly to the database via terminal:
 
 - **Local socket / peer authentication (macOS default):**
   ```bash
-  psql -d market_view
+  psql -d on_time
   ```
 
 - **Using host, port, and username:**
   ```bash
-  psql -h localhost -p 5432 -U postgres -d market_view
+  psql -h localhost -p 5432 -U postgres -d on_time
   ```
 
 - **Using full connection URI:**
   ```bash
   # Local peer
-  psql "postgresql://localhost/market_view"
+  psql "postgresql://localhost/on_time"
 
   # With credentials
-  psql "postgresql://postgres:postgres@localhost:5432/market_view"
+  psql "postgresql://postgres:postgres@localhost:5432/on_time"
   ```
 
 - **Inside Docker container:**
   ```bash
-  docker exec -it market-view-postgres psql -U postgres -d market_view
+  docker exec -it on-time-postgres psql -U postgres -d on_time
   ```
 
 ---
@@ -196,13 +196,13 @@ You can inspect tables, composite foreign keys, constraints, and outbox events u
 |---|---|---|
 | **Host** | `localhost` or `127.0.0.1` | Remote hostname if using cloud database |
 | **Port** | `5432` | Default PostgreSQL port |
-| **Database** | `market_view` | Target database name |
-| **User** | `postgres` *(or your macOS username)* | PostgreSQL role with access to `market_view` |
+| **Database** | `on_time` | Target database name |
+| **User** | `postgres` *(or your macOS username)* | PostgreSQL role with access to `on_time` |
 | **Password** | *(your postgres password)* | Leave blank if using peer/socket authentication |
 | **SSL Mode** | `disable` or `prefer` | Use `require` or `verify-full` for cloud instances |
 
 > [!TIP]
-> When importing or connecting via URL in GUI tools, use the standard PostgreSQL URI: `postgresql://postgres:postgres@localhost:5432/market_view` (without the `+psycopg` SQLAlchemy dialect prefix).
+> When importing or connecting via URL in GUI tools, use the standard PostgreSQL URI: `postgresql://postgres:postgres@localhost:5432/on_time` (without the `+psycopg` SQLAlchemy dialect prefix).
 
 ---
 
@@ -252,8 +252,8 @@ If you prefer running PostgreSQL in a Docker container instead of a local native
 1. **Start PostgreSQL 16 container:**
    ```bash
    docker run -d \
-     --name market-view-postgres \
-     -e POSTGRES_DB=market_view \
+     --name on-time-postgres \
+     -e POSTGRES_DB=on_time \
      -e POSTGRES_USER=postgres \
      -e POSTGRES_PASSWORD=postgres \
      -p 5432:5432 \
@@ -262,12 +262,12 @@ If you prefer running PostgreSQL in a Docker container instead of a local native
 
 2. **Enable the required `btree_gist` extension:**
    ```bash
-   docker exec -it market-view-postgres psql -U postgres -d market_view -c "CREATE EXTENSION IF NOT EXISTS btree_gist;"
+   docker exec -it on-time-postgres psql -U postgres -d on_time -c "CREATE EXTENSION IF NOT EXISTS btree_gist;"
    ```
 
 3. **Set your `.env` connection string:**
    ```env
-   DATABASE_URL=postgresql+psycopg://postgres:postgres@localhost:5432/market_view
+   DATABASE_URL=postgresql+psycopg://postgres:postgres@localhost:5432/on_time
    ```
 
 ---
@@ -310,7 +310,7 @@ python -m compileall -q .
 ## Project Structure
 
 ```text
-market-view-backend/
+on-time-backend/
 ├── api/                       # Presentation Layer (HTTP)
 │   ├── router.py              # Aggregator mounting all domain routes
 │   ├── dependencies.py        # FastAPI Depends() providers

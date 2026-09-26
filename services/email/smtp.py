@@ -18,7 +18,7 @@ class SmtpEmailSender:
         self.port = int(os.environ.get("SMTP_PORT", "587"))
         self.username = os.environ.get("SMTP_USERNAME", "")
         self.password = os.environ.get("SMTP_PASSWORD", "")
-        self.from_email = os.environ.get("SMTP_FROM_EMAIL", "noreply@marketview.app")
+        self.from_email = os.environ.get("SMTP_FROM_EMAIL", "noreply@ontime.app")
         self.use_tls = os.environ.get("SMTP_USE_TLS", "true").lower() in ("true", "1", "yes")
 
     def send(self, message: EmailMessage) -> bool:

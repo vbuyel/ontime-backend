@@ -1,19 +1,19 @@
 services:
   db:
     image: postgres:16-alpine
-    container_name: market_view_db
+    container_name: on_time_db
     restart: unless-stopped
     environment:
-      POSTGRES_DB: ${POSTGRES_DB:-market_view}
-      POSTGRES_USER: ${POSTGRES_USER:-market_view_user}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-market_view_password}
+      POSTGRES_DB: ${POSTGRES_DB:-on_time}
+      POSTGRES_USER: ${POSTGRES_USER:-on_time_user}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-on_time_password}
     ports:
       - "${POSTGRES_PORT:-5432}:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
       - ./docker/init-db:/docker-entrypoint-initdb.d:ro
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-market_view_user} -d ${POSTGRES_DB:-market_view}"]
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-on_time_user} -d ${POSTGRES_DB:-on_time}"]
       interval: 5s
       timeout: 5s
       retries: 5
@@ -34,16 +34,16 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
-    container_name: market_view_backend
+    container_name: on_time_backend
     restart: unless-stopped
     depends_on:
       db:
         condition: service_healthy
     environment:
-      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-market_view_user}:${POSTGRES_PASSWORD:-market_view_password}@db:5432/${POSTGRES_DB:-market_view}
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-on_time_user}:${POSTGRES_PASSWORD:-on_time_password}@db:5432/${POSTGRES_DB:-on_time}
       APP_ENV: ${APP_ENV:-production}
       CORS_ORIGINS: ${CORS_ORIGINS:-*}
-      SECRET_KEY: ${SECRET_KEY:-market-view-production-secret-change-in-env}
+      SECRET_KEY: ${SECRET_KEY:-on-time-production-secret-change-in-env}
     ports:
       - "${BACKEND_PORT:-8000}:8000"
     healthcheck:

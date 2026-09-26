@@ -59,7 +59,7 @@ class EmailService:
         
         message = EmailMessage(
             to_email=to_email,
-            subject="Welcome to Market View!",
+            subject="Welcome to On Time!",
             html_body=html
         )
         

@@ -332,12 +332,12 @@ def test_email_service_templates_and_dispatch():
 
     # 4. Password reset email
     email_service.send_password_reset_email(
-        "alice@example.com", "https://marketview.app/reset?token=xyz", 15
+        "alice@example.com", "https://ontime.app/reset?token=xyz", 15
     )
     assert len(sender.sent_messages) == 4
     msg4 = sender.sent_messages[-1]
     assert "Password Reset" in msg4.subject
-    assert "https://marketview.app/reset?token=xyz" in msg4.html_body
+    assert "https://ontime.app/reset?token=xyz" in msg4.html_body
 
 
 # ==============================================================================

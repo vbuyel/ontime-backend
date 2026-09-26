@@ -50,7 +50,7 @@ log = get_logger(__name__)
 
 def create_app() -> FastAPI:
     app = FastAPI(
-        title="Market View Scheduling Backend",
+        title="On Time Scheduling Backend",
         version="0.1.0",
         description="Scalable appointment scheduling engine adhering to OOP, SOLID, and ACID principles.",
         docs_url="/docs",

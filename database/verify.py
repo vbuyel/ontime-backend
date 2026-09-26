@@ -91,7 +91,7 @@ def check_connectivity():
     from database.engine import engine
     with engine.connect() as conn:
         conn.execute(select(1))
-    return "connected to market_view"
+    return "connected to on_time"
 
 
 # ---------------------------------------------------------------------------
@@ -355,7 +355,7 @@ def check_user_auth_and_hashing() -> str:
 
 def main() -> int:
     print("\n" + "=" * 60)
-    print("  Market View — PostgreSQL Verification Suite")
+    print("  On Time — PostgreSQL Verification Suite")
     print("=" * 60 + "\n")
 
     check("1. DB connectivity",            check_connectivity)

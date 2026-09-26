@@ -20,7 +20,7 @@ load_dotenv()
 def _build_engine() -> Engine:
     url = os.environ.get(
         "DATABASE_URL",
-        "postgresql+psycopg://localhost/market_view",
+        "postgresql+psycopg://localhost/on_time",
     )
     return create_engine(
         url,
