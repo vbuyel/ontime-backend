@@ -30,6 +30,17 @@ services:
         reservations:
           memory: 256M
 
+  mailpit:
+    image: axllent/mailpit:latest
+    container_name: on_time_mailpit
+    restart: unless-stopped
+    ports:
+      - "${SMTP_UI_PORT:-8025}:8025"
+      - "${SMTP_PORT:-1025}:1025"
+    environment:
+      MP_MAX_MESSAGES: 500
+      MP_DATABASE: ""
+
   backend:
     build:
       context: .
@@ -39,11 +50,20 @@ services:
     depends_on:
       db:
         condition: service_healthy
+      mailpit:
+        condition: service_started
     environment:
       DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-on_time_user}:${POSTGRES_PASSWORD:-on_time_password}@db:5432/${POSTGRES_DB:-on_time}
       APP_ENV: ${APP_ENV:-production}
       CORS_ORIGINS: ${CORS_ORIGINS:-*}
       SECRET_KEY: ${SECRET_KEY:-on-time-production-secret-change-in-env}
+      SMTP_HOST: ${SMTP_HOST:-mailpit}
+      SMTP_PORT: ${SMTP_PORT:-1025}
+      SMTP_USERNAME: ${SMTP_USERNAME:-}
+      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+      SMTP_FROM_EMAIL: ${SMTP_FROM_EMAIL:-noreply@ontime.app}
+      SMTP_USE_TLS: ${SMTP_USE_TLS:-false}
+      SMTP_USE_SSL: ${SMTP_USE_SSL:-false}
     ports:
       - "${BACKEND_PORT:-8000}:8000"
     healthcheck:
