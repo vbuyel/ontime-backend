@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
 
 from api.dependencies import get_booking_service
 from services.bookings.models import Booking, BookingCreate, BookingStatus
@@ -57,3 +57,14 @@ def reschedule_booking(
     service: BookingService = Depends(get_booking_service),
 ) -> Booking:
     return service.reschedule(booking_id, start)
+
+
+@router.delete("/{booking_id}", status_code=204)
+def delete_booking(booking_id: str) -> None:
+    """
+    Cancel / delete a booking.
+
+    NOTE: This endpoint has no realization yet.
+    """
+    raise HTTPException(status_code=501, detail="Endpoint has no realization yet")
+

@@ -1,7 +1,7 @@
 """Personnel API v1 endpoints."""
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
 
 from api.dependencies import get_personnel_service
 from services.pagination import DEFAULT_LIMIT, MAX_LIMIT, Page
@@ -35,3 +35,44 @@ def get_personnel(
     service: PersonnelService = Depends(get_personnel_service),
 ) -> Personnel:
     return service.get(personnel_id)
+
+
+@router.delete("/{personnel_id}", status_code=204)
+def delete_personnel(personnel_id: str) -> None:
+    """
+    Delete / deactivate a personnel member (soft delete).
+
+    NOTE: This endpoint has no realization yet.
+    """
+    raise HTTPException(status_code=501, detail="Endpoint has no realization yet")
+
+
+@router.delete("/{personnel_id}/working-hours/{working_hour_id}", status_code=204)
+def delete_working_hours(personnel_id: str, working_hour_id: str) -> None:
+    """
+    Delete a working hours schedule entry for personnel.
+
+    NOTE: This endpoint has no realization yet.
+    """
+    raise HTTPException(status_code=501, detail="Endpoint has no realization yet")
+
+
+@router.delete("/{personnel_id}/schedule-exceptions/{exception_id}", status_code=204)
+def delete_schedule_exception(personnel_id: str, exception_id: str) -> None:
+    """
+    Delete a schedule exception (vacation / day-off override) for personnel.
+
+    NOTE: This endpoint has no realization yet.
+    """
+    raise HTTPException(status_code=501, detail="Endpoint has no realization yet")
+
+
+@router.delete("/{personnel_id}/services/{service_id}", status_code=204)
+def unassign_service_from_personnel(personnel_id: str, service_id: str) -> None:
+    """
+    Unassign an offered service from personnel.
+
+    NOTE: This endpoint has no realization yet.
+    """
+    raise HTTPException(status_code=501, detail="Endpoint has no realization yet")
+

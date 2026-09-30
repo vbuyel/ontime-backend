@@ -3,9 +3,11 @@ from __future__ import annotations
 
 from fastapi import APIRouter
 
+from .v1.analytics import router as analytics_router
 from .v1.audit import router as audit_router
 from .v1.auth import router as auth_router
 from .v1.availability import router as availability_router
+from .v1.billing import router as billing_router
 from .v1.bookings import router as booking_router
 from .v1.catalog import router as catalog_router
 from .v1.customers import router as customer_router
@@ -28,6 +30,8 @@ api_v1_router.include_router(booking_router)
 api_v1_router.include_router(notification_router)
 api_v1_router.include_router(integration_router)
 api_v1_router.include_router(audit_router)
+api_v1_router.include_router(analytics_router)
+api_v1_router.include_router(billing_router)
 
 # Root API router
 api_router = APIRouter()

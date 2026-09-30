@@ -1,7 +1,7 @@
 """Catalog (Services) API v1 endpoints."""
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
 
 from api.dependencies import get_catalog_service
 from services.catalog.models import OfferedService, ServiceCreate
@@ -35,3 +35,14 @@ def get_service(
     service: CatalogService = Depends(get_catalog_service),
 ) -> OfferedService:
     return service.get(service_id)
+
+
+@router.delete("/{service_id}", status_code=204)
+def delete_service(service_id: str) -> None:
+    """
+    Delete / deactivate an offered service (soft delete).
+
+    NOTE: This endpoint has no realization yet.
+    """
+    raise HTTPException(status_code=501, detail="Endpoint has no realization yet")
+

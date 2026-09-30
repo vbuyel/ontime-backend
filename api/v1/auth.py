@@ -89,3 +89,28 @@ def get_current_user(
     if not user_id:
         raise HTTPException(status_code=401, detail="Invalid token payload")
     return service.get_current_user(user_id)
+
+
+@router.delete("/sessions/current", status_code=204)
+def revoke_current_session(
+    credentials: HTTPAuthorizationCredentials = Depends(security),
+) -> None:
+    """
+    Revoke current user session / refresh token (logout).
+
+    NOTE: This endpoint has no realization yet.
+    """
+    raise HTTPException(status_code=501, detail="Endpoint has no realization yet")
+
+
+@router.delete("/me", status_code=204)
+def delete_current_user_account(
+    credentials: HTTPAuthorizationCredentials = Depends(security),
+) -> None:
+    """
+    Delete the current user account.
+
+    NOTE: This endpoint has no realization yet.
+    """
+    raise HTTPException(status_code=501, detail="Endpoint has no realization yet")
+

@@ -1,7 +1,7 @@
 """Customer API v1 endpoints."""
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
 
 from api.dependencies import get_customer_service
 from services.customers.models import Customer, CustomerCreate
@@ -34,3 +34,14 @@ def get_customer(
     service: CustomerService = Depends(get_customer_service),
 ) -> Customer:
     return service.get(customer_id)
+
+
+@router.delete("/{customer_id}", status_code=204)
+def delete_customer(customer_id: str) -> None:
+    """
+    Delete customer profile (GDPR-compliant deletion or anonymization).
+
+    NOTE: This endpoint has no realization yet.
+    """
+    raise HTTPException(status_code=501, detail="Endpoint has no realization yet")
+

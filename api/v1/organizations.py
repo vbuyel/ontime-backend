@@ -1,7 +1,7 @@
 """Organization API v1 endpoints."""
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
 
 from api.dependencies import get_organization_service
 from services.organizations.models import Organization, OrganizationCreate
@@ -34,3 +34,14 @@ def get_organization(
     service: OrganizationService = Depends(get_organization_service),
 ) -> Organization:
     return service.get(organization_id)
+
+
+@router.delete("/{organization_id}", status_code=204)
+def delete_organization(organization_id: str) -> None:
+    """
+    Delete an organization and cascade delete all its associated data (personnel, services, bookings).
+
+    NOTE: This endpoint has no realization yet.
+    """
+    raise HTTPException(status_code=501, detail="Endpoint has no realization yet")
+
