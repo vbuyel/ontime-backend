@@ -2,7 +2,7 @@
 
 Данный документ описывает пошаговый план внедрения недостающих элементов для достижения стадии MVP. В плане учтены текущая архитектура базы данных (PostgreSQL, SQLAlchemy 2.0) и кодовая база (FastAPI). Выбор технологий (на основе `skills` и `mcp` best-practices) сделан с упором на асинхронную экосистему Python.
 
-> **Аудит от 2026-10-03**: план расширен с 6 до 18 пунктов по результатам полного анализа кодовой базы. Пункты 1–6 — оригинальные бизнес-фичи. Пункты 7–18 — пропущенные технические и функциональные недоработки, без которых MVP нежизнеспособен.
+> **Аудит от 2026-10-03**: план расширен с 6 до 29 пунктов по результатам полного анализа кодовой базы. Пункты 1–6 — оригинальные бизнес-фичи. Пункты 7–18 — пропущенные технические и функциональные недоработки. Пункты 19–29 — QA-находки (баги в текущем коде, edge cases, процессные пробелы).
 
 ---
 
@@ -53,6 +53,7 @@
 > **⚠️ Зависимости (добавлены при аудите):**
 > - Шаг 5 невозможен без реализации `DELETE /bookings/{id}` — сейчас 501. См. **п.10 (DELETE-операции)**.
 > - Для `payment_transactions` нет ни сервиса (`PaymentService`), ни репозитория. Таблица в БД есть, но слой бизнес-логики отсутствует.
+> - 🐛 QA: статус `held` не имеет TTL — слот заблокирован навсегда, если клиент не подтвердит. См. **п.22 (TTL для held)**.
 
 ---
 
@@ -113,6 +114,8 @@
     *   В `IntegrationService` переписать метод `handle` так, чтобы при событии `booking.confirmed` шел реальный POST-запрос в Google Calendar API (вставка события) через клиент `google-api-python-client`.
 
 > **⚠️ Зависимость (добавлена при аудите):** Для хранения Google OAuth tokens нужна новая миграция (таблица `google_oauth_tokens`: `id`, `organization_id`, `access_token_encrypted`, `refresh_token_encrypted`, `expires_at`, `scopes`). Это не указано в текущем шаге 3.
+
+> **🐛 QA (добавлено при аудите):** Текущий Email-канал содержит баги — UUID вместо имён в уведомлениях (п.19) и неправильный шаблон для `held` (п.20). Исправить **до** добавления Viber-канала, иначе баги распространятся и туда.
 
 ---
 
@@ -390,3 +393,194 @@
     ```
 2.  **Multi-stage build (опционально):** Разделить на `builder` (компиляция зависимостей) и `runtime` (только wheel-пакеты) для уменьшения размера образа.
 3.  **`.dockerignore`:** Создать файл, исключающий `.venv/`, `.git/`, `tests/`, `docs/`, `__pycache__/`.
+
+---
+
+# Часть III — QA-находки (аудит от 2026-10-03, ревью Senior QA Engineer)
+
+> Пункты ниже — это баги в текущем работающем коде, пропущенные бизнес-сценарии, и процессные пробелы. Отсортированы: 🐛 Баги → ⚡ Edge Cases → 📋 Процесс.
+
+---
+
+## 19. 🐛 BUG — Email-уведомления отправляют UUID вместо имён
+**Файл:** `services/notifications/service.py`, строки 79–80.
+**Суть бага:** В `_dispatch_email()` поля `service_name` и `personnel_name` заполняются значениями `booking.service_id` и `booking.personnel_id`, которые являются UUID. Клиент получает email с текстом: *«Ваша услуга: `1578b0e4-3789-4945-...` у мастера `0f58a39d-b9c6-...`»*.
+**Severity:** High (видно каждому клиенту при каждом бронировании).
+
+**Исправление:**
+```python
+# Было:
+"service_name": booking.service_id,
+"personnel_name": booking.personnel_id,
+
+# Нужно:
+offered = self._catalog.get(booking.service_id)    # Резолв UUID → имя
+resource = self._personnel.get(booking.personnel_id)
+...
+"service_name": offered.name,
+"personnel_name": resource.name,
+```
+Зависимость: `NotificationService.__init__()` должен принимать `CatalogService` и `PersonnelService` (или данные нужно передавать через `DomainEvent.data`).
+
+---
+
+## 20. 🐛 BUG — Событие `booking.held` отправляет шаблон `BOOKING_CONFIRMED`
+**Файл:** `services/notifications/service.py`, строка 61.
+**Суть бага:** Маппинг `"booking.held": EmailTemplate.BOOKING_CONFIRMED` отправляет клиенту email «Ваше бронирование подтверждено» при создании бронирования со статусом `held` (ещё до реального подтверждения). Это вводит клиента в заблуждение.
+**Severity:** Medium (некорректный статус в уведомлении).
+
+**Исправление:**
+*   Создать отдельный шаблон `EmailTemplate.BOOKING_HELD` с текстом «Бронирование создано, ожидает подтверждения».
+*   Или: убрать `"booking.held"` из маппинга — не отправлять email на этапе `held`, только при `confirmed`.
+
+---
+
+## 21. 🐛 BUG — PII (персональные данные) в структурированных логах
+**Файлы:** `services/auth/service.py` (строка 62), `services/email/service.py` (строки 50, 52, 68, 70, 87, 89), `services/email/smtp.py` (строка 53).
+**Суть:** `email` пользователя логируется как поле structured-лога в 8+ местах (`log.info("user.registered", email=data.email)`, `log.info("Email sent", to_email=...)` и т.д.). При использовании JSON-логов (продакшен) эти данные индексируются поисковыми системами (ELK, Loki) и могут нарушать GDPR / принцип минимизации PII.
+**Severity:** Medium (compliance risk).
+
+**Исправление:**
+*   Заменить `email=data.email` на `email_hash=hashlib.sha256(data.email.encode()).hexdigest()[:12]` для корреляции без раскрытия PII.
+*   Или: логировать только `user_id`, без email.
+
+---
+
+## 22. ⚡ EDGE CASE — Нет TTL для статуса `held` (протухшие бронирования)
+**Проблема:** Когда клиент создаёт бронирование (`POST /bookings`), оно переходит в статус `held` и блокирует слот через `EXCLUDE USING gist`. Если клиент **никогда не подтвердит** — слот заблокирован **навсегда**. Другие клиенты получат 409 Conflict на этот слот.
+**Severity:** Critical (блокирует доступность в продакшене).
+
+**Пошаговое внедрение:**
+1.  **БД:** Добавить колонку `held_until` (`TIMESTAMPTZ`, nullable) в таблицу `bookings`.
+2.  **BookingService.create():** При создании задавать `held_until = now() + 15 минут`.
+3.  **Cron Task:** Каждую минуту выбирать записи `WHERE status = 'held' AND held_until < now()` и переводить в `cancelled`. Можно реализовать совместно с APScheduler из п.1.
+4.  **AvailabilityService:** Убедиться, что `held` бронирования с истёкшим TTL не блокируют слоты.
+5.  **API-ответ:** При создании бронирования возвращать `held_until` клиенту, чтобы фронтенд показывал таймер.
+
+---
+
+## 23. ⚡ EDGE CASE — Отсутствует статус `no_show` в state machine
+**Проблема:** `BookingStatus` (`services/bookings/models.py`) содержит только `held`, `confirmed`, `cancelled`, `completed`. Нет статуса `no_show` (клиент не явился). Это критично для:
+*   Аналитики (конверсия записей в визиты).
+*   Финансов (штрафы за неявку, возвраты бизнесу).
+*   Повторных бронирований (пометка ненадёжных клиентов).
+
+**Пошаговое внедрение:**
+1.  **Модель:** Добавить `NO_SHOW = "no_show"` в `BookingStatus`.
+2.  **State Machine:** Разрешить переход `confirmed → no_show`.
+3.  **БД:** Обновить `ck_bookings_status` CHECK constraint: `status IN ('held','confirmed','cancelled','completed','no_show')`.
+4.  **EXCLUDE constraint:** Добавить `no_show` в список статусов, которые **не** блокируют слот (аналогично `cancelled` и `completed`).
+5.  **Аналитика (п.11):** Учитывать `no_show` в `BookingsAnalyticsResponse.no_show_bookings`.
+
+---
+
+## 24. ⚡ EDGE CASE — Хардкод шага слотов 30 минут
+**Файл:** `services/availability/service.py`, строки 78 и 93.
+**Проблема:** `current += timedelta(minutes=30)` — шаг генерации слотов зашит хардкодом. Если услуга длится 15 минут, между слотами всё равно 30-минутный интервал. Для услуги на 20 минут — теряется 33% потенциальных слотов.
+**Severity:** Medium (потеря потенциальных бронирований).
+
+**Исправление:**
+*   Вычислять шаг как `min(service.duration_minutes, 30)` или сделать шаг настраиваемым на уровне организации.
+*   Передавать `slot_step` в `_resource_slots_batched()` вместо хардкода.
+
+---
+
+## 25. ⚡ EDGE CASE — Timezone организации не используется в Availability
+**Файл:** `services/availability/service.py`, строки 65–66.
+**Проблема:** `datetime.combine(day, personnel.work_start, timezone.utc)` — рабочие часы мастера всегда интерпретируются как UTC, хотя организация хранит `timezone` (например, `"Europe/Kyiv"`). Если мастер работает с 09:00 до 17:00 по Киеву (UTC+3), слоты будут генерироваться с 09:00 до 17:00 UTC — то есть с 12:00 до 20:00 по Киеву.
+**Severity:** High (неправильные слоты для не-UTC организаций).
+
+**Исправление:**
+1.  В `AvailabilityService.slots()` получить timezone организации: `org = self.catalog.get(service_id)` → `org_tz = ZoneInfo(org.timezone)`.
+2.  Заменить `timezone.utc` на `org_tz` при `datetime.combine()`.
+3.  Добавить `zoneinfo` (стандартная библиотека Python 3.9+).
+4.  **Тесты:** Написать тест-кейс с организацией в `America/New_York` — проверить, что слоты соответствуют локальному времени.
+
+---
+
+## 26. ⚡ EDGE CASE — Валидация паролей: только min_length=8
+**Файл:** `services/auth/models.py`, строка 11.
+**Проблема:** `password: str = Field(..., min_length=8)` — единственное ограничение. Пароль `"aaaaaaaa"` или `"12345678"` будет принят. Нет проверки на цифры, спецсимволы, заглавные буквы.
+**Severity:** Medium (security weakness).
+
+**Исправление:**
+```python
+from pydantic import field_validator
+import re
+
+class UserCreate(BaseModel):
+    password: str = Field(..., min_length=8)
+    
+    @field_validator("password")
+    @classmethod
+    def validate_password_strength(cls, v: str) -> str:
+        if not re.search(r"[A-Z]", v):
+            raise ValueError("Password must contain at least one uppercase letter")
+        if not re.search(r"[a-z]", v):
+            raise ValueError("Password must contain at least one lowercase letter")
+        if not re.search(r"\d", v):
+            raise ValueError("Password must contain at least one digit")
+        return v
+```
+
+---
+
+## 27. ⚡ EDGE CASE — Expired tokens никогда не удаляются (memory leak)
+**Таблицы:** `refresh_tokens`, `password_reset_tokens`.
+**Проблема:** Токены с `expires_at < now()` и `revoked = true` / `used = true` **никогда не чистятся**. Эти таблицы будут расти бесконечно. При активном использовании (1000 логинов/день × 7 дней жизни токена) через год — 365K мёртвых записей.
+**Severity:** Low (пока), Medium (через 6+ месяцев).
+
+**Пошаговое внедрение:**
+1.  **Cron Task:** Добавить задачу `cleanup_expired_tokens` (можно объединить с APScheduler из п.1):
+    ```python
+    DELETE FROM refresh_tokens 
+    WHERE revoked = true OR expires_at < now() - interval '1 day';
+    
+    DELETE FROM password_reset_tokens 
+    WHERE used = true OR expires_at < now() - interval '1 day';
+    ```
+2.  **Частота:** Раз в сутки (ночью).
+
+---
+
+## 28. ⚡ EDGE CASE — Health Check не проверяет зависимости
+**Файл:** `api/v1/health.py`.
+**Проблема:** Эндпоинт `GET /health` возвращает `{"status": "ok"}` всегда, даже если PostgreSQL упал или SMTP недоступен. `docker-compose.yml` использует этот эндпоинт для healthcheck контейнера — при падении БД контейнер будет считаться здоровым.
+**Severity:** Medium (мониторинг не работает).
+
+**Исправление:**
+```python
+@router.get("/health")
+def health(request: Request) -> dict:
+    # Deep health check
+    try:
+        # Проверка БД — выполнить SELECT 1
+        db_ok = request.app.state.services["organizations"] is not None
+    except Exception:
+        db_ok = False
+    
+    status = "ok" if db_ok else "degraded"
+    return {
+        "status": status,
+        "timestamp": datetime.now(UTC).isoformat(),
+        "checks": {"database": "ok" if db_ok else "unreachable"},
+    }
+```
+Добавить SQL-проверку через `SessionFactory` (`SELECT 1`) для реальной валидации соединения.
+
+---
+
+## 29. 📋 ПРОЦЕСС — Критерии приёмки (Definition of Done) для каждого пункта
+**Проблема:** Все 28 пунктов плана описывают **что делать**, но ни один не описывает **как проверить, что сделано правильно**. Без чётких acceptance criteria невозможно: (а) определить, когда фича «готова», (б) писать тесты, (в) проводить code review.
+
+**Пошаговое внедрение:**
+Для каждого пункта плана добавить блок `Критерии приёмки` (DoD). Пример для п.22 (TTL для held):
+
+> **Критерии приёмки (п.22 — TTL для held):**
+> - [ ] Бронирование со статусом `held` автоматически отменяется через 15 минут.
+> - [ ] Отменённое held-бронирование не блокирует слот — другой клиент может забронировать это время.
+> - [ ] API-ответ на `POST /bookings` содержит поле `held_until` с ISO 8601 timestamp.
+> - [ ] Unit-тест: создать held-бронирование, подождать > TTL, убедиться что статус = `cancelled`.
+> - [ ] Integration-тест: создать held, дождаться отмены, забронировать тот же слот другим клиентом — 201 OK.
+
+**Рекомендация:** Добавить аналогичные чеклисты ко всем пунктам Части I и II при начале работы над каждым пунктом (не обязательно все сразу).
