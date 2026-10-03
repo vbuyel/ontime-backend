@@ -23,9 +23,9 @@ class AuditLogRow(Base):
     organization_id: Mapped[uuid.UUID | None] = mapped_column(
         ForeignKey("organizations.id", ondelete="SET NULL"), nullable=True
     )
-    # actor_user_id is nullable FK to users; defined as raw UUID column here to
-    # avoid pulling in UserRow which is not needed by any active service.
-    actor_user_id: Mapped[uuid.UUID | None] = mapped_column(nullable=True)
+    actor_user_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
     event: Mapped[str] = mapped_column(String(120), nullable=False)
     data: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)
     occurred_at: Mapped[datetime] = mapped_column(

@@ -1,10 +1,10 @@
-from .models import TokenPair, UserCreate, UserLogin, UserResponse
+from .models import CurrentUser, TokenPair, UserLogin, UserResponse
 from .protocols import UserStore
 from .security import create_access_token, create_refresh_token, hash_password, verify_password
 from .service import AuthService
 
 __all__ = [
-    "UserCreate",
+    "CurrentUser",
     "UserLogin",
     "UserResponse",
     "TokenPair",

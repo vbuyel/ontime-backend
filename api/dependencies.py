@@ -1,18 +1,18 @@
 """FastAPI dependency providers for domain services."""
 from __future__ import annotations
 
-from fastapi import Depends, HTTPException, Request
+from fastapi import Depends, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 from services.audit.service import AuditService
-from services.auth.models import UserResponse
-from services.auth.security import decode_token
+from services.auth.models import CurrentUser
 from services.auth.service import AuthService
 from services.availability.service import AvailabilityService
 from services.bookings.service import BookingService
 from services.catalog.service import CatalogService
 from services.customers.service import CustomerService
 from services.email.service import EmailService
+from services.exceptions import AuthenticationError
 from services.integrations.service import IntegrationService
 from services.notifications.service import NotificationService
 from services.organizations.service import OrganizationService
@@ -30,17 +30,26 @@ def get_email_service(request: Request) -> EmailService:
 
 
 def get_current_user(
-    credentials: HTTPAuthorizationCredentials = Depends(_bearer_scheme),
+    credentials: HTTPAuthorizationCredentials | None = Depends(_bearer_scheme),
     auth: AuthService = Depends(get_auth_service),
-) -> UserResponse:
-    """Extracts and validates the current authenticated user from the Bearer token."""
-    if not credentials:
-        raise HTTPException(status_code=401, detail="Not authenticated")
-    payload = decode_token(credentials.credentials)
-    user_id = payload.get("sub")
-    if not user_id:
-        raise HTTPException(status_code=401, detail="Invalid token payload")
-    return auth.get_current_user(user_id)
+) -> CurrentUser:
+    """Resolve the Bearer access token to an active user (401 otherwise)."""
+    if credentials is None:
+        raise AuthenticationError("Not authenticated")
+    return auth.authenticate(credentials.credentials)
+
+
+def get_optional_user(
+    credentials: HTTPAuthorizationCredentials | None = Depends(_bearer_scheme),
+    auth: AuthService = Depends(get_auth_service),
+) -> CurrentUser | None:
+    """Like ``get_current_user`` but anonymous requests yield ``None``.
+
+    A token that is present but invalid is still a 401 (never silently anonymous).
+    """
+    if credentials is None:
+        return None
+    return auth.authenticate(credentials.credentials)
 
 
 def get_organization_service(request: Request) -> OrganizationService:

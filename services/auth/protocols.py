@@ -8,14 +8,73 @@ from typing import Protocol, runtime_checkable
 
 @runtime_checkable
 class UserStore(Protocol):
-    def add(self, user_id: uuid.UUID, organization_id: uuid.UUID, email: str, hashed_password: str, role: str = "staff") -> dict: ...
+    # --- users -----------------------------------------------------------
+    def add(
+        self,
+        user_id: uuid.UUID,
+        organization_id: uuid.UUID | None,
+        email: str,
+        hashed_password: str,
+        role: str = "staff",
+        customer_id: uuid.UUID | None = None,
+        personnel_id: uuid.UUID | None = None,
+    ) -> dict: ...
+    def create_business_account(
+        self,
+        user_id: uuid.UUID,
+        organization_id: uuid.UUID,
+        organization_name: str,
+        timezone: str,
+        email: str,
+        hashed_password: str,
+    ) -> dict:
+        """Create organization + admin user in ONE transaction."""
+        ...
+    def create_customer_account(
+        self,
+        user_id: uuid.UUID,
+        customer_id: uuid.UUID,
+        first_name: str,
+        last_name: str,
+        phone: str,
+        email: str,
+        hashed_password: str,
+    ) -> dict:
+        """Create customer profile + customer user in ONE transaction."""
+        ...
     def get_by_id(self, user_id: uuid.UUID) -> dict | None: ...
     def get_by_email(self, email: str) -> dict | None: ...
     def update_last_login(self, user_id: uuid.UUID) -> None: ...
+    def update_password(self, user_id: uuid.UUID, hashed_password: str) -> None: ...
+
+    # --- refresh tokens --------------------------------------------------
     def add_refresh_token(self, token_id: uuid.UUID, user_id: uuid.UUID, token_hash: str, expires_at: datetime) -> dict: ...
-    def get_refresh_token(self, token_hash: str) -> dict | None: ...
+    def get_refresh_token(self, token_hash: str) -> dict | None:
+        """Return the token row even if revoked/expired (needed for reuse detection)."""
+        ...
+    def revoke_refresh_token(self, token_id: uuid.UUID) -> bool:
+        """Atomically revoke one token. Returns False if it was already revoked."""
+        ...
     def revoke_user_tokens(self, user_id: uuid.UUID) -> None: ...
+
+    # --- password reset --------------------------------------------------
     def add_password_reset_token(self, token_id: uuid.UUID, user_id: uuid.UUID, token_hash: str, expires_at: datetime) -> dict: ...
     def get_password_reset_token(self, token_hash: str) -> dict | None: ...
     def mark_reset_token_used(self, token_id: uuid.UUID) -> None: ...
-    def update_password(self, user_id: uuid.UUID, hashed_password: str) -> None: ...
+
+    # --- invitations -----------------------------------------------------
+    def add_invitation(
+        self,
+        invitation_id: uuid.UUID,
+        organization_id: uuid.UUID,
+        email: str,
+        personnel_id: uuid.UUID,
+        token_hash: str,
+        expires_at: datetime,
+    ) -> dict: ...
+    def get_invitation(self, token_hash: str) -> dict | None: ...
+    def accept_invitation(
+        self, invitation_id: uuid.UUID, user_id: uuid.UUID, hashed_password: str
+    ) -> dict:
+        """Atomically mark the invitation accepted and create the staff user."""
+        ...

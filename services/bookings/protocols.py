@@ -36,6 +36,8 @@ class BookingStore(Protocol):
         organization_id: uuid.UUID | None = None,
         cursor: str | None = None,
         limit: int = DEFAULT_LIMIT,
+        customer_id: uuid.UUID | None = None,
+        personnel_id: uuid.UUID | None = None,
     ) -> tuple[list[dict], str | None]: ...
 
     def set_status(

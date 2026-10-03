@@ -37,5 +37,8 @@ USER appuser
 
 EXPOSE 8000
 
-# Run pending migrations then launch uvicorn ASGI production server
-CMD ["sh", "-c", "alembic upgrade head && uvicorn main:app --host 0.0.0.0 --port 8000"]
+# Run pending migrations then launch uvicorn ASGI production server.
+# --proxy-headers honours X-Forwarded-For only from FORWARDED_ALLOW_IPS (the trusted
+# reverse proxy; defaults to 127.0.0.1) so rate limiting sees real client IPs.
+# Keep a single worker while RATE_LIMIT_STORAGE_URI is the in-memory default.
+CMD ["sh", "-c", "alembic upgrade head && uvicorn main:app --host 0.0.0.0 --port 8000 --proxy-headers"]

@@ -4,7 +4,7 @@ from database.base import Base
 from .audit import AuditLogRow
 from .booking import BookingRow, DomainOutboxRow
 from .catalog import ServiceRow
-from .customer import CustomerRow
+from .customer import CustomerRow, OrganizationCustomerRow
 from .integration import CalendarSyncRow
 from .misc import PaymentTransactionRow, PortfolioItemRow
 from .notification import NotificationRow
@@ -15,7 +15,7 @@ from .personnel import (
     ScheduleExceptionRow,
     WorkingHoursRow,
 )
-from .user import PasswordResetTokenRow, RefreshTokenRow, UserRow
+from .user import InvitationRow, PasswordResetTokenRow, RefreshTokenRow, UserRow
 
 __all__ = [
     "Base",
@@ -26,6 +26,8 @@ __all__ = [
     "WorkingHoursRow",
     "ScheduleExceptionRow",
     "CustomerRow",
+    "OrganizationCustomerRow",
+    "InvitationRow",
     "BookingRow",
     "DomainOutboxRow",
     "NotificationRow",

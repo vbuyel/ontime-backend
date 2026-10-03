@@ -5,9 +5,10 @@ import uuid
 
 from psycopg.errors import UniqueViolation
 from sqlalchemy import and_, or_, select
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import IntegrityError
 
-from database.models.customer import CustomerRow
+from database.models.customer import CustomerRow, OrganizationCustomerRow
 from services.exceptions import ConflictError
 from services.pagination import DEFAULT_LIMIT, clamp_limit, decode_cursor, encode_cursor
 
@@ -49,13 +50,43 @@ class SqlCustomerRepository(BaseSqlRepository):
                 return None
             return self._to_dict(row)
 
-    def list_all(
+    def get_by_phone(self, phone: str) -> dict | None:
+        with self._session() as s:
+            row = s.execute(select(CustomerRow).where(CustomerRow.phone == phone)).scalars().first()
+            return self._to_dict(row) if row is not None else None
+
+    def link_to_organization(self, organization_id: uuid.UUID, customer_id: uuid.UUID) -> bool:
+        """Add the customer to the organization's client base. False if already linked."""
+        stmt = (
+            pg_insert(OrganizationCustomerRow)
+            .values(organization_id=organization_id, customer_id=customer_id)
+            .on_conflict_do_nothing()
+            .returning(OrganizationCustomerRow.customer_id)
+        )
+        with self._transaction() as s:
+            return s.execute(stmt).first() is not None
+
+    def is_linked(self, organization_id: uuid.UUID, customer_id: uuid.UUID) -> bool:
+        with self._session() as s:
+            return (
+                s.get(OrganizationCustomerRow, (organization_id, customer_id)) is not None
+            )
+
+    def list_for_organization(
         self,
+        organization_id: uuid.UUID,
         cursor: str | None = None,
         limit: int = DEFAULT_LIMIT,
     ) -> tuple[list[dict], str | None]:
         limit_val = clamp_limit(limit)
-        stmt = select(CustomerRow)
+        stmt = (
+            select(CustomerRow)
+            .join(
+                OrganizationCustomerRow,
+                OrganizationCustomerRow.customer_id == CustomerRow.id,
+            )
+            .where(OrganizationCustomerRow.organization_id == organization_id)
+        )
 
         if cursor:
             cursor_ts, cursor_id = decode_cursor(cursor)

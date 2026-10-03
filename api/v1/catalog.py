@@ -3,7 +3,9 @@ from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 
-from api.dependencies import get_catalog_service
+from api.dependencies import get_catalog_service, get_optional_user
+from api.guards import ADMIN, ensure_same_organization, require_role
+from services.auth.models import CurrentUser
 from services.catalog.models import OfferedService, ServiceCreate
 from services.catalog.service import CatalogService
 from services.pagination import DEFAULT_LIMIT, MAX_LIMIT, Page
@@ -14,8 +16,10 @@ router = APIRouter(prefix="/services", tags=["services"])
 @router.post("", response_model=OfferedService, status_code=201)
 def create_service(
     data: ServiceCreate,
+    user: CurrentUser = Depends(require_role(ADMIN)),
     service: CatalogService = Depends(get_catalog_service),
 ) -> OfferedService:
+    ensure_same_organization(user, data.organization_id)
     return service.create(data)
 
 
@@ -24,8 +28,12 @@ def list_services(
     organization_id: str | None = None,
     cursor: str | None = None,
     limit: int = Query(default=DEFAULT_LIMIT, ge=1, le=MAX_LIMIT),
+    user: CurrentUser | None = Depends(get_optional_user),
     service: CatalogService = Depends(get_catalog_service),
 ) -> Page[OfferedService]:
+    """Public storefront listing. Signed-in admin/staff are pinned to their own organization."""
+    if user is not None and user.organization_id is not None:
+        organization_id = user.organization_id
     return service.list_all(organization_id=organization_id, cursor=cursor, limit=limit)
 
 
@@ -38,7 +46,10 @@ def get_service(
 
 
 @router.delete("/{service_id}", status_code=204)
-def delete_service(service_id: str) -> None:
+def delete_service(
+    service_id: str,
+    user: CurrentUser = Depends(require_role(ADMIN)),
+) -> None:
     """
     Delete / deactivate an offered service (soft delete).
 

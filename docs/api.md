@@ -108,30 +108,18 @@ X-Request-ID: 7b9b9c10-3473-4b13-a554-d015270a2892
 ---
 
 ### 3.2 Organizations
-- **`POST /api/v1/organizations`** — Create Organization
-  - **Request Body**:
-    ```json
-    {
-      "name": "Downtown Wellness Clinic",
-      "timezone": "America/New_York"
-    }
-    ```
-  - **Response (201)**:
-    ```json
-    {
-      "id": "3234dcb7-2fbf-4460-9169-b58a564f8f4a",
-      "name": "Downtown Wellness Clinic",
-      "timezone": "America/New_York"
-    }
-    ```
+- **`POST /api/v1/organizations`** — *removed.* Organizations are created only by `POST /api/v1/auth/register/business` (organization + first admin in one transaction).
 
-- **`GET /api/v1/organizations`** — List Organizations (Paginated)
-  - **Query Params**: `limit=50`, `cursor={token}`
-  - **Response (200)**: `Page[Organization]`
+- **`GET /api/v1/organizations`** — The caller's own organization (`admin`/`staff` only; returns a one-item page).
 
-- **`GET /api/v1/organizations/{organization_id}`** — Get Organization by ID
+- **`GET /api/v1/organizations/{organization_id}`** — Get Organization by ID (public storefront data)
   - **Response (200)**: `Organization`
   - **Error (404)**: If organization is not found.
+
+- **`POST /api/v1/organizations/{organization_id}/invitations`** (`admin` of that organization, `201`)
+  - **Request Body**: `{"email": "master@example.com", "personnel_id": "..."}`
+  - Sends an e-mail with a single-use link (`{FRONTEND_URL}/accept-invitation?token=...`, valid `INVITATION_EXPIRE_HOURS`, default 72). The master must already exist as `personnel` of the same organization.
+  - **Errors**: `404` other organization / unknown master, `409` e-mail already registered.
 
 ---
 
@@ -196,7 +184,7 @@ X-Request-ID: 7b9b9c10-3473-4b13-a554-d015270a2892
 ---
 
 ### 3.5 Customers
-- **`POST /api/v1/customers`** — Register Customer Profile
+- **`POST /api/v1/customers`** — Add a client to your organization's client base (`admin`/`staff`)
   - **Request Body**:
     ```json
     {
@@ -207,9 +195,10 @@ X-Request-ID: 7b9b9c10-3473-4b13-a554-d015270a2892
     }
     ```
   - **Response (201)**: `Customer` object
-  - **Error (409)**: If `phone` is already registered.
+  - Phone is normalised to E.164. If a global profile with this number already exists it is reused and linked to your organization.
+  - **Error (409)**: The number is already in your organization's client base.
 
-- **`GET /api/v1/customers`** — List Customers (Paginated)
+- **`GET /api/v1/customers`** — List your organization's clients (Paginated; never other organizations')
   - **Query Params**: `limit=50`, `cursor={token}`
   - **Response (200)**: `Page[Customer]`
 
@@ -319,29 +308,35 @@ X-Request-ID: 7b9b9c10-3473-4b13-a554-d015270a2892
 
 ## 4. Authentication Endpoints (`/api/v1/auth`)
 
-### 4.1 Register User
-- **`POST /api/v1/auth/register`** (Status `201 Created`)
-  - **Request Body**:
-    ```json
-    {
-      "email": "user@example.com",
-      "password": "SecurePassword123!",
-      "organization_id": "3234dcb7-2fbf-4460-9169-b58a564f8f4a",
-      "role": "staff"
-    }
-    ```
-  - **Response (201)**:
-    ```json
-    {
-      "id": "7b9b9c10-3473-4b13-a554-d015270a2892",
-      "email": "user@example.com",
-      "organization_id": "3234dcb7-2fbf-4460-9169-b58a564f8f4a",
-      "role": "staff",
-      "is_active": true,
-      "created_at": "2026-09-25T16:00:00Z"
-    }
-    ```
-  - *Note*: Passwords are encrypted using `bcrypt` and compared securely on login. A welcome email is dispatched to the user.
+### 4.1 Registration & Onboarding
+There is no open `register` endpoint: `role` and `organization_id` can never be chosen by the caller.
+
+- **`POST /api/v1/auth/register/business`** (`201`) — creates the organization **and** its `admin` user in one transaction.
+  ```json
+  {"organization_name": "Downtown Clinic", "timezone": "America/New_York", "email": "owner@example.com", "password": "correct horse battery"}
+  ```
+- **`POST /api/v1/auth/register/customer`** (`201`) — marketplace customer (global profile + `customer` user, `organization_id = null`).
+  ```json
+  {"first_name": "Ann", "last_name": "Lee", "phone": "+380501234567", "email": "ann@example.com", "password": "correct horse battery"}
+  ```
+  A phone that already has a profile → `409` (phone ownership is not verified in the MVP).
+- **`POST /api/v1/auth/accept-invitation`** (`201`) — `{"token": "...", "password": "..."}`; creates the `staff` user bound to the invited master. Invalid / expired / used token → `422`.
+
+**Response (201)** (`UserResponse`):
+```json
+{
+  "id": "7b9b9c10-3473-4b13-a554-d015270a2892",
+  "email": "owner@example.com",
+  "organization_id": "3234dcb7-2fbf-4460-9169-b58a564f8f4a",
+  "role": "admin",
+  "customer_id": null,
+  "personnel_id": null,
+  "is_active": true,
+  "created_at": "2026-09-25T16:00:00Z"
+}
+```
+- **Passwords**: 10–72 **bytes** (UTF-8), no composition rules, common/sequential passwords rejected (`422`).
+- **E-mail** is case-insensitive (stored lower-case); phones are normalised to E.164 (`+380 50 123 45 67` and `380501234567` are the same number).
 
 ### 4.2 Login
 - **`POST /api/v1/auth/login`** (Status `200 OK`)
@@ -364,7 +359,13 @@ X-Request-ID: 7b9b9c10-3473-4b13-a554-d015270a2892
 ### 4.3 Refresh Tokens
 - **`POST /api/v1/auth/refresh`** (Status `200 OK`)
   - **Request Body**: `{"refresh_token": "..."}`
-  - **Response (200)**: `TokenPair` (new access & refresh tokens; old tokens revoked).
+  - **Response (200)**: `TokenPair`. Only the **used** refresh token is revoked (rotation) — other devices stay signed in.
+  - Presenting an already-used refresh token is treated as theft: **all** sessions of the user are revoked. An access token is not accepted here, and vice versa.
+  - Invalid/expired/revoked tokens → `401` with `WWW-Authenticate: Bearer`.
+
+### 4.3.1 Logout
+- **`DELETE /api/v1/auth/sessions/current`** (`204`) — body `{"refresh_token": "..."}`; revokes that token (idempotent).
+- **`POST /api/v1/auth/sessions/revoke-all`** (`204`, Bearer) — logout everywhere.
 
 ### 4.4 Current User Profile
 - **`GET /api/v1/auth/me`** (Status `200 OK`)
@@ -378,3 +379,37 @@ X-Request-ID: 7b9b9c10-3473-4b13-a554-d015270a2892
 - **`POST /api/v1/auth/reset-password`** (Status `200 OK`)
   - **Request Body**: `{"token": "...", "new_password": "NewSecurePassword456!"}`
 
+---
+
+## 5. Access Control (RBAC) & Tenant Scope
+
+Roles: `admin` (organization owner), `staff` (a master of the organization), `customer` (marketplace client, no organization). Missing/invalid token → `401`; wrong role → `403`.
+
+**Tenant scope.** For `admin`/`staff` the organization always comes from the token — never from a query parameter or body. Anything that belongs to another organization is answered with **`404`** (not `403`), so its existence is not revealed. (`organization_id` in `POST /services` / `POST /personnel` bodies must equal your own organization, otherwise `404`. On the public `GET /services` and `GET /personnel` the `organization_id` query selects a storefront for anonymous callers and is ignored for signed-in `admin`/`staff`.)
+
+| Resource | Public | customer | staff | admin |
+| --- | --- | --- | --- | --- |
+| `GET /services`, `GET /personnel`, `GET /availability`, `GET /organizations/{id}`, `/health` | ✅ | ✅ | ✅ | ✅ |
+| `POST /bookings` | — | own (`customer_id` = self) | for clients of own org | for clients of own org |
+| `GET /bookings`, `GET /bookings/{id}` | — | only own | own (as master) | whole organization |
+| Status transitions | — | `cancelled` of own | `completed` of own | all |
+| `POST /bookings/{id}/reschedule` | — | own | — | ✅ |
+| CRUD services / personnel, invitations | — | — | — | ✅ |
+| `GET/POST /customers`, `GET /customers/{id}` | — | — | own org clients | own org clients |
+| analytics, billing, audit, notifications, integrations | — | — | — | ✅ |
+| `GET /organizations` (own organization) | — | — | ✅ | ✅ |
+
+A customer who books at a business is added to that business's client base automatically. `POST /billing/system/process-overdue` no longer exists (it becomes a background job).
+
+## 6. Rate Limits
+
+Exceeding a limit returns `429` with a `Retry-After` header.
+
+| Scope | Limit |
+| --- | --- |
+| every endpoint (per IP) | `RATE_LIMIT_DEFAULT` (100/minute) |
+| `POST /auth/login` | 5/minute per IP **and** 10/hour per e-mail |
+| `POST /auth/forgot-password` | 3/minute per IP |
+| `POST /auth/register/*`, `POST /auth/accept-invitation` | 10/minute per IP |
+
+Counters are in-memory per process by default: run a single worker or set `RATE_LIMIT_STORAGE_URI` to Redis. Behind a reverse proxy run uvicorn with `--proxy-headers` and `FORWARDED_ALLOW_IPS=<proxy ip>` so the real client IP is used.

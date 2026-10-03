@@ -64,10 +64,9 @@ def test_create_booking_unknown_entities_return_404(client, booking_setup):
 
 
 def test_create_booking_across_organizations_is_rejected(
-    client, booking_setup, make_organization, make_service
+    client, booking_setup, make_tenant, make_service
 ):
-    other_org = make_organization()
-    foreign_service = make_service(other_org["id"])
+    foreign_service = make_service(make_tenant())
     resp = client.post(
         "/api/v1/bookings",
         json={
@@ -77,7 +76,8 @@ def test_create_booking_across_organizations_is_rejected(
             "start": at(10),
         },
     )
-    assert resp.status_code in (409, 422)
+    # A foreign service is invisible to this tenant (404); never bookable.
+    assert resp.status_code in (404, 409, 422)
 
 
 # -------------------------------------------------------------- conflict
@@ -157,7 +157,7 @@ def test_transition_to_held_is_rejected(client, booking_setup):
     assert resp.status_code == 422
 
 
-def test_transition_unknown_booking_returns_404(client):
+def test_transition_unknown_booking_returns_404(client, booking_setup):
     missing = "00000000-0000-0000-0000-000000000000"
     assert client.post(f"/api/v1/bookings/{missing}/status/confirmed").status_code == 404
     assert client.post("/api/v1/bookings/not-a-uuid/status/confirmed").status_code == 404
@@ -196,19 +196,17 @@ def test_reschedule_inactive_booking_returns_409(client, booking_setup):
     assert resp.status_code == 409
 
 
-def test_reschedule_unknown_booking_returns_404(client):
+def test_reschedule_unknown_booking_returns_404(client, booking_setup):
     missing = "00000000-0000-0000-0000-000000000000"
     resp = client.post(f"/api/v1/bookings/{missing}/reschedule", params={"start": at(14)})
     assert resp.status_code == 404
 
 
 # -------------------------------------------------------------------- list
-def test_list_bookings_filters_by_organization(client, booking_setup):
+def test_list_bookings_returns_the_organization_bookings(client, booking_setup):
     create_booking(client, booking_setup, at(10))
     create_booking(client, booking_setup, at(12))
-    resp = client.get(
-        "/api/v1/bookings", params={"organization_id": booking_setup["organization"]["id"]}
-    )
+    resp = client.get("/api/v1/bookings")
     assert resp.status_code == 200
     assert len(resp.json()["items"]) == 2
 

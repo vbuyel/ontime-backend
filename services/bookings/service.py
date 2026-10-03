@@ -186,10 +186,16 @@ class BookingService:
         organization_id: str | None = None,
         cursor: str | None = None,
         limit: int = DEFAULT_LIMIT,
+        customer_id: str | None = None,
+        personnel_id: str | None = None,
     ) -> Page[Booking]:
         org_uuid = uuid.UUID(organization_id) if organization_id else None
         items, next_cursor = self._store.list_all(
-            organization_id=org_uuid, cursor=cursor, limit=limit
+            organization_id=org_uuid,
+            cursor=cursor,
+            limit=limit,
+            customer_id=uuid.UUID(customer_id) if customer_id else None,
+            personnel_id=uuid.UUID(personnel_id) if personnel_id else None,
         )
         return Page(
             items=[self._to_domain(r) for r in items],

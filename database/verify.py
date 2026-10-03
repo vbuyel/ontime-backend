@@ -302,28 +302,24 @@ def check_state_machine_and_audit():
 
 
 def check_user_auth_and_hashing() -> str:
-    from services.auth.models import UserCreate, UserLogin
+    from services.auth.models import BusinessRegister, UserLogin
     from services.auth.security import verify_password
     from services.auth.service import AuthService
     from services.exceptions import ValidationError
 
-    org_repo = SqlOrganizationRepository(SessionFactory)
     user_repo = SqlUserRepository(SessionFactory)
     auth_service = AuthService(user_repo)
-
-    org_id = uuid.uuid4()
-    org_repo.add(org_id, "Auth Verification Clinic", "Europe/London")
 
     test_email = f"verified_user_{uuid.uuid4().hex[:6]}@example.com"
     plain_password = "SecretPassword2026!"
 
     # 1. Register: stores hashed password in database
-    _ = auth_service.register(
-        UserCreate(
+    _ = auth_service.register_business(
+        BusinessRegister(
+            organization_name="Auth Verification Clinic",
+            timezone="Europe/London",
             email=test_email,
             password=plain_password,
-            organization_id=str(org_id),
-            role="staff",
         )
     )
 

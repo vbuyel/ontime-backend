@@ -52,6 +52,12 @@ class PaymentTransactionRow(Base):
         ),
         UniqueConstraint("idempotency_key"),
         Index("ix_payments_org_created", "organization_id", "created_at"),
+        Index(
+            "uq_payment_success_booking",
+            "booking_id",
+            unique=True,
+            postgresql_where=text("status = 'succeeded'"),
+        ),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)

@@ -1,31 +1,36 @@
-"""Organization API v1 endpoints."""
+"""Organization API v1 endpoints.
+
+Organizations are created only through ``POST /auth/register/business`` (together
+with their first admin), so there is no public create endpoint.
+"""
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException
 
-from api.dependencies import get_organization_service
-from services.organizations.models import Organization, OrganizationCreate
+from api.dependencies import (
+    get_auth_service,
+    get_email_service,
+    get_organization_service,
+)
+from api.guards import ADMIN, STAFF, ensure_same_organization, require_role, tenant_id
+from core.config import settings
+from services.auth.models import CurrentUser, InvitationCreate, InvitationResponse
+from services.auth.service import AuthService
+from services.email.service import EmailService
+from services.organizations.models import Organization
 from services.organizations.service import OrganizationService
-from services.pagination import DEFAULT_LIMIT, MAX_LIMIT, Page
+from services.pagination import Page
 
 router = APIRouter(prefix="/organizations", tags=["organizations"])
 
 
-@router.post("", response_model=Organization, status_code=201)
-def create_organization(
-    data: OrganizationCreate,
-    service: OrganizationService = Depends(get_organization_service),
-) -> Organization:
-    return service.create(data)
-
-
 @router.get("", response_model=Page[Organization])
 def list_organizations(
-    cursor: str | None = None,
-    limit: int = Query(default=DEFAULT_LIMIT, ge=1, le=MAX_LIMIT),
+    user: CurrentUser = Depends(require_role(ADMIN, STAFF)),
     service: OrganizationService = Depends(get_organization_service),
 ) -> Page[Organization]:
-    return service.list_all(cursor=cursor, limit=limit)
+    """The caller's own organization (a tenant never sees other tenants)."""
+    return Page(items=[service.get(tenant_id(user))], next_cursor=None, limit=1)
 
 
 @router.get("/{organization_id}", response_model=Organization)
@@ -33,15 +38,42 @@ def get_organization(
     organization_id: str,
     service: OrganizationService = Depends(get_organization_service),
 ) -> Organization:
+    """Public storefront data (name, timezone) of an organization."""
     return service.get(organization_id)
 
 
+@router.post(
+    "/{organization_id}/invitations",
+    response_model=InvitationResponse,
+    status_code=201,
+)
+def invite_staff(
+    organization_id: str,
+    data: InvitationCreate,
+    user: CurrentUser = Depends(require_role(ADMIN)),
+    auth: AuthService = Depends(get_auth_service),
+    email_service: EmailService = Depends(get_email_service),
+) -> InvitationResponse:
+    """Invite a master by e-mail; the link lets them set a password and join."""
+    ensure_same_organization(user, organization_id)
+    invitation, raw_token = auth.create_invitation(organization_id, data)
+    email_service.send_invitation_email(
+        to_email=invitation.email,
+        accept_link=f"{settings.frontend_url}/accept-invitation?token={raw_token}",
+        expiry_hours=settings.invitation_expire_hours,
+    )
+    return invitation
+
+
 @router.delete("/{organization_id}", status_code=204)
-def delete_organization(organization_id: str) -> None:
+def delete_organization(
+    organization_id: str,
+    user: CurrentUser = Depends(require_role(ADMIN)),
+) -> None:
     """
     Delete an organization and cascade delete all its associated data (personnel, services, bookings).
 
     NOTE: This endpoint has no realization yet.
     """
+    ensure_same_organization(user, organization_id)
     raise HTTPException(status_code=501, detail="Endpoint has no realization yet")
-

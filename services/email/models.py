@@ -13,6 +13,7 @@ class EmailTemplate(StrEnum):
     BOOKING_REMINDER = "booking_reminder"
     WELCOME = "welcome"
     PASSWORD_RESET = "password_reset"
+    INVITATION = "invitation"
 
 
 class EmailMessage(BaseModel):

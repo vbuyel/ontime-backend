@@ -4,11 +4,12 @@ from __future__ import annotations
 from decimal import Decimal
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel
 
+from api.guards import ADMIN, require_role
+from services.auth.models import CurrentUser
+
 router = APIRouter(prefix="/analytics", tags=["analytics"])
-security = HTTPBearer(auto_error=False)
 
 
 class DashboardStatsResponse(BaseModel):
@@ -42,8 +43,7 @@ class BookingsAnalyticsResponse(BaseModel):
 
 @router.get("/dashboard", response_model=DashboardStatsResponse)
 def get_admin_dashboard_stats(
-    organization_id: str | None = Query(default=None, description="Organization ID"),
-    credentials: HTTPAuthorizationCredentials = Depends(security),
+    user: CurrentUser = Depends(require_role(ADMIN)),
 ) -> DashboardStatsResponse:
     """
     Retrieve admin dashboard KPIs:
@@ -58,9 +58,8 @@ def get_admin_dashboard_stats(
 
 @router.get("/revenue", response_model=RevenueAnalyticsResponse)
 def get_revenue_analytics(
-    organization_id: str | None = Query(default=None, description="Organization ID"),
     month: str | None = Query(default=None, description="YYYY-MM"),
-    credentials: HTTPAuthorizationCredentials = Depends(security),
+    user: CurrentUser = Depends(require_role(ADMIN)),
 ) -> RevenueAnalyticsResponse:
     """
     Retrieve monthly revenue breakdown for organization admin.
@@ -72,10 +71,9 @@ def get_revenue_analytics(
 
 @router.get("/bookings", response_model=BookingsAnalyticsResponse)
 def get_bookings_analytics(
-    organization_id: str | None = Query(default=None, description="Organization ID"),
     from_date: str | None = Query(default=None, description="Start date (YYYY-MM-DD)"),
     to_date: str | None = Query(default=None, description="End date (YYYY-MM-DD)"),
-    credentials: HTTPAuthorizationCredentials = Depends(security),
+    user: CurrentUser = Depends(require_role(ADMIN)),
 ) -> BookingsAnalyticsResponse:
     """
     Retrieve booking volume and conversion trends for organization admin.

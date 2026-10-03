@@ -93,12 +93,18 @@ class SqlBookingRepository(BaseSqlRepository):
         organization_id: uuid.UUID | None = None,
         cursor: str | None = None,
         limit: int = DEFAULT_LIMIT,
+        customer_id: uuid.UUID | None = None,
+        personnel_id: uuid.UUID | None = None,
     ) -> tuple[list[dict], str | None]:
         limit_val = clamp_limit(limit)
         stmt = select(BookingRow)
 
         if organization_id is not None:
             stmt = stmt.where(BookingRow.organization_id == organization_id)
+        if customer_id is not None:
+            stmt = stmt.where(BookingRow.customer_id == customer_id)
+        if personnel_id is not None:
+            stmt = stmt.where(BookingRow.personnel_id == personnel_id)
 
         if cursor:
             cursor_ts, cursor_id = decode_cursor(cursor)

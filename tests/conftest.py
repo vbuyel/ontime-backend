@@ -14,6 +14,7 @@ Settings are read at import time, so the environment is prepared in
 from __future__ import annotations
 
 import os
+import re
 import uuid
 from collections.abc import Callable, Iterator
 from datetime import time
@@ -39,6 +40,8 @@ def pytest_configure(config: pytest.Config) -> None:
     os.environ["SECRET_KEY"] = TEST_SECRET_KEY
     os.environ["APP_ENV"] = "development"
     os.environ["CORS_ORIGINS"] = "http://localhost:3000"
+    # Rate limiting is exercised explicitly in tests/test_rate_limit.py.
+    os.environ["RATE_LIMIT_ENABLED"] = "false"
 
     url = os.environ.get("TEST_DATABASE_URL")
     if not url:
@@ -113,33 +116,86 @@ def client(email_sender: FakeEmailSender) -> Iterator[Any]:
 # ---------------------------------------------------------------------------
 # Seed-data factories (go through the public API, like a real client)
 # ---------------------------------------------------------------------------
+PASSWORD = "CorrectHorse123!"
+
+
 def _unique(prefix: str) -> str:
     return f"{prefix}-{uuid.uuid4().hex[:8]}"
 
 
+def _bearer(access_token: str) -> dict[str, str]:
+    return {"Authorization": f"Bearer {access_token}"}
+
+
+def _login(client: Any, email: str, password: str) -> dict:
+    resp = client.post("/api/v1/auth/login", json={"email": email, "password": password})
+    assert resp.status_code == 200, resp.text
+    return resp.json()
+
+
+def _phone() -> str:
+    # Unique, E.164-valid numbers: +1 (202) 555-xxxx style would be rejected by some
+    # validators, so build a plausible UA number.
+    return f"+38050{uuid.uuid4().int % 10_000_000:07d}"
+
+
 @pytest.fixture
-def make_organization(client: Any) -> Callable[..., dict]:
+def anonymous_client(client: Any) -> Any:
+    """A second client against the same app that never carries credentials."""
+    from fastapi.testclient import TestClient
+
+    return TestClient(client.app)
+
+
+@pytest.fixture
+def make_tenant(client: Any) -> Callable[..., dict]:
+    """Register a business (organization + admin) and log the admin in.
+
+    Returns ``{"organization": {...}, "user": {...}, "email", "password",
+    "tokens", "headers"}``.
+    """
+
     def factory(**overrides: Any) -> dict:
-        payload = {"name": _unique("org"), "timezone": "UTC", **overrides}
-        resp = client.post("/api/v1/organizations", json=payload)
+        email = overrides.pop("email", f"{_unique('admin')}@example.com")
+        password = overrides.pop("password", PASSWORD)
+        payload = {
+            "organization_name": _unique("org"),
+            "timezone": "UTC",
+            "email": email,
+            "password": password,
+            **overrides,
+        }
+        resp = client.post("/api/v1/auth/register/business", json=payload)
         assert resp.status_code == 201, resp.text
-        return resp.json()
+        user = resp.json()
+        tokens = _login(client, email, password)
+        headers = _bearer(tokens["access_token"])
+        org = client.get(f"/api/v1/organizations/{user['organization_id']}")
+        assert org.status_code == 200, org.text
+        return {
+            "organization": org.json(),
+            "user": user,
+            "email": email,
+            "password": password,
+            "tokens": tokens,
+            "headers": headers,
+        }
 
     return factory
 
 
 @pytest.fixture
 def make_service(client: Any) -> Callable[..., dict]:
-    def factory(organization_id: str, **overrides: Any) -> dict:
+    def factory(tenant: dict, **overrides: Any) -> dict:
         payload = {
-            "organization_id": organization_id,
+            "organization_id": tenant["organization"]["id"],
             "name": _unique("service"),
             "duration_minutes": 60,
             "cost": 50.0,
             "currency": "USD",
             **overrides,
         }
-        resp = client.post("/api/v1/services", json=payload)
+        resp = client.post("/api/v1/services", json=payload, headers=tenant["headers"])
         assert resp.status_code == 201, resp.text
         return resp.json()
 
@@ -149,21 +205,21 @@ def make_service(client: Any) -> Callable[..., dict]:
 @pytest.fixture
 def make_personnel(client: Any) -> Callable[..., dict]:
     def factory(
-        organization_id: str,
+        tenant: dict,
         service_ids: list[str],
         work_start: time = time(9, 0),
         work_end: time = time(17, 0),
         **overrides: Any,
     ) -> dict:
         payload = {
-            "organization_id": organization_id,
+            "organization_id": tenant["organization"]["id"],
             "name": _unique("master"),
             "service_ids": service_ids,
             "work_start": work_start.isoformat(),
             "work_end": work_end.isoformat(),
             **overrides,
         }
-        resp = client.post("/api/v1/personnel", json=payload)
+        resp = client.post("/api/v1/personnel", json=payload, headers=tenant["headers"])
         assert resp.status_code == 201, resp.text
         return resp.json()
 
@@ -172,15 +228,17 @@ def make_personnel(client: Any) -> Callable[..., dict]:
 
 @pytest.fixture
 def make_customer(client: Any) -> Callable[..., dict]:
-    def factory(**overrides: Any) -> dict:
+    """Add a client to the tenant's client base."""
+
+    def factory(tenant: dict, **overrides: Any) -> dict:
         payload = {
             "first_name": "Ada",
             "last_name": "Lovelace",
-            "phone": "+15550001111",
+            "phone": _phone(),
             "email": f"{_unique('cust')}@example.com",
             **overrides,
         }
-        resp = client.post("/api/v1/customers", json=payload)
+        resp = client.post("/api/v1/customers", json=payload, headers=tenant["headers"])
         assert resp.status_code == 201, resp.text
         return resp.json()
 
@@ -188,31 +246,61 @@ def make_customer(client: Any) -> Callable[..., dict]:
 
 
 @pytest.fixture
-def make_user(client: Any) -> Callable[..., dict]:
-    """Register a user and log in. Returns ``{"user", "password", "headers"}``."""
+def make_customer_user(client: Any) -> Callable[..., dict]:
+    """Self-service customer registration + login."""
 
-    def factory(organization_id: str, role: str = "staff", **overrides: Any) -> dict:
-        email = overrides.pop("email", f"{_unique('user')}@example.com")
-        password = overrides.pop("password", "CorrectHorse123!")
-        resp = client.post(
-            "/api/v1/auth/register",
-            json={
-                "email": email,
-                "password": password,
-                "organization_id": organization_id,
-                "role": role,
-            },
-        )
+    def factory(**overrides: Any) -> dict:
+        email = overrides.pop("email", f"{_unique('customer')}@example.com")
+        password = overrides.pop("password", PASSWORD)
+        payload = {
+            "first_name": "Grace",
+            "last_name": "Hopper",
+            "phone": _phone(),
+            "email": email,
+            "password": password,
+            **overrides,
+        }
+        resp = client.post("/api/v1/auth/register/customer", json=payload)
         assert resp.status_code == 201, resp.text
-        user = resp.json()
-        login = client.post("/api/v1/auth/login", json={"email": email, "password": password})
-        assert login.status_code == 200, login.text
-        tokens = login.json()
+        tokens = _login(client, email, password)
         return {
-            "user": user,
+            "user": resp.json(),
+            "email": email,
             "password": password,
             "tokens": tokens,
-            "headers": {"Authorization": f"Bearer {tokens['access_token']}"},
+            "headers": _bearer(tokens["access_token"]),
+        }
+
+    return factory
+
+
+@pytest.fixture
+def make_staff(client: Any, email_sender: FakeEmailSender) -> Callable[..., dict]:
+    """Invite a master (admin action), accept the invitation from the e-mail, log in."""
+
+    def factory(tenant: dict, personnel: dict, **overrides: Any) -> dict:
+        email = overrides.pop("email", f"{_unique('staff')}@example.com")
+        password = overrides.pop("password", PASSWORD)
+        org_id = tenant["organization"]["id"]
+        invite = client.post(
+            f"/api/v1/organizations/{org_id}/invitations",
+            json={"email": email, "personnel_id": personnel["id"]},
+            headers=tenant["headers"],
+        )
+        assert invite.status_code == 201, invite.text
+        message = next(m for m in reversed(email_sender.sent_messages) if m.to_email == email)
+        token = re.search(r"token=([\w\-]+)", message.html_body).group(1)  # type: ignore[union-attr]
+        accept = client.post(
+            "/api/v1/auth/accept-invitation", json={"token": token, "password": password}
+        )
+        assert accept.status_code == 201, accept.text
+        tokens = _login(client, email, password)
+        return {
+            "user": accept.json(),
+            "email": email,
+            "password": password,
+            "tokens": tokens,
+            "headers": _bearer(tokens["access_token"]),
         }
 
     return factory
@@ -220,15 +308,27 @@ def make_user(client: Any) -> Callable[..., dict]:
 
 @pytest.fixture
 def booking_setup(
-    make_organization: Callable[..., dict],
+    client: Any,
+    make_tenant: Callable[..., dict],
     make_service: Callable[..., dict],
     make_personnel: Callable[..., dict],
     make_customer: Callable[..., dict],
 ) -> dict:
-    """Organization + 60-min service + master (09:00–17:00 UTC) + customer."""
-    org = make_organization()
-    service = make_service(org["id"])
-    master = make_personnel(org["id"], [service["id"]])
-    customer = make_customer()
-    return {"organization": org, "service": service, "personnel": master, "customer": customer}
+    """Tenant + 60-min service + master (09:00-17:00 UTC) + client.
 
+    The shared ``client`` is signed in as the tenant admin, so characterization
+    tests can call the API directly; use ``anonymous_client`` or explicit
+    ``headers=`` to act as somebody else.
+    """
+    tenant = make_tenant()
+    service = make_service(tenant)
+    master = make_personnel(tenant, [service["id"]])
+    customer = make_customer(tenant)
+    client.headers.update(tenant["headers"])
+    return {
+        "tenant": tenant,
+        "organization": tenant["organization"],
+        "service": service,
+        "personnel": master,
+        "customer": customer,
+    }

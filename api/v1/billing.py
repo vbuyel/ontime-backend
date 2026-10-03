@@ -3,12 +3,13 @@ from __future__ import annotations
 
 from decimal import Decimal
 
-from fastapi import APIRouter, Depends, HTTPException, Query
-from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
+from api.guards import ADMIN, require_role
+from services.auth.models import CurrentUser
+
 router = APIRouter(prefix="/billing", tags=["billing"])
-security = HTTPBearer(auto_error=False)
 
 
 class SubscriptionStatusResponse(BaseModel):
@@ -59,8 +60,7 @@ class InvoicePayRequest(BaseModel):
 
 @router.get("/subscription", response_model=SubscriptionStatusResponse)
 def get_subscription_status(
-    organization_id: str | None = Query(default=None, description="Organization ID"),
-    credentials: HTTPAuthorizationCredentials = Depends(security),
+    user: CurrentUser = Depends(require_role(ADMIN)),
 ) -> SubscriptionStatusResponse:
     """
     Retrieve current subscription status, due dates, late fees (+20%, +40%, +60%),
@@ -73,8 +73,7 @@ def get_subscription_status(
 
 @router.get("/invoices", response_model=list[InvoiceResponse])
 def list_invoices(
-    organization_id: str | None = Query(default=None, description="Organization ID"),
-    credentials: HTTPAuthorizationCredentials = Depends(security),
+    user: CurrentUser = Depends(require_role(ADMIN)),
 ) -> list[InvoiceResponse]:
     """
     List monthly subscription invoices for the organization.
@@ -88,7 +87,7 @@ def list_invoices(
 def pay_invoice(
     invoice_id: str,
     data: InvoicePayRequest | None = None,
-    credentials: HTTPAuthorizationCredentials = Depends(security),
+    user: CurrentUser = Depends(require_role(ADMIN)),
 ) -> InvoiceResponse:
     """
     Pay a monthly subscription invoice including any accumulated overdue surcharges.
@@ -101,22 +100,10 @@ def pay_invoice(
 @router.post("/payment-method", status_code=201)
 def set_payment_method(
     data: PaymentMethodCreate,
-    credentials: HTTPAuthorizationCredentials = Depends(security),
+    user: CurrentUser = Depends(require_role(ADMIN)),
 ) -> dict[str, str]:
     """
     Set default auto-debit payment method for organization monthly billing.
-
-    NOTE: This endpoint has no realization yet.
-    """
-    raise HTTPException(status_code=501, detail="Endpoint has no realization yet")
-
-
-@router.post("/system/process-overdue", status_code=200)
-def process_overdue_and_purges() -> dict[str, str]:
-    """
-    Scheduled cron/system task:
-    - Calculates late fees (<7d: +20%, <14d: +40%, <21d: +60%)
-    - Hard deletes all data from the database for organizations overdue by 28+ days.
 
     NOTE: This endpoint has no realization yet.
     """

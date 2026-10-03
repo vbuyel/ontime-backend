@@ -2,12 +2,20 @@ import uuid
 from datetime import datetime
 
 import structlog
-from fastapi import FastAPI, Request, Response
+from fastapi import Depends, FastAPI, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+from slowapi.errors import RateLimitExceeded
 
 from api.router import api_v1_router
 from core.config import settings
+from core.rate_limit import (
+    TooManyRequestsError,
+    enforce_default_limit,
+    handle_rate_limit_exceeded,
+    handle_too_many_requests,
+    limiter,
+)
 from database import (
     SessionFactory,
     SqlAuditRepository,
@@ -29,9 +37,11 @@ from services.customers import CustomerService
 from services.email import EmailService
 from services.email.smtp import SmtpEmailSender
 from services.exceptions import (
+    AuthenticationError,
     ConflictError,
     DomainError,
     NotFoundError,
+    PermissionDeniedError,
     SlotConflictError,
     StateTransitionError,
 )
@@ -57,7 +67,15 @@ def create_app() -> FastAPI:
         description="Scalable appointment scheduling engine adhering to OOP, SOLID, and ACID principles.",
         docs_url="/docs",
         openapi_url="/openapi.json",
+        dependencies=[Depends(enforce_default_limit)],
     )
+
+    # ------------------------------------------------------------------
+    # Rate limiting (per-endpoint limits are decorators; the global one is a dependency)
+    # ------------------------------------------------------------------
+    app.state.limiter = limiter
+    app.add_exception_handler(RateLimitExceeded, handle_rate_limit_exceeded)  # type: ignore[arg-type]
+    app.add_exception_handler(TooManyRequestsError, handle_too_many_requests)  # type: ignore[arg-type]
 
     # ------------------------------------------------------------------
     # CORS Middleware
@@ -90,6 +108,18 @@ def create_app() -> FastAPI:
     # ------------------------------------------------------------------
     # Global Domain Exception Handlers (Translates Domain -> HTTP)
     # ------------------------------------------------------------------
+    @app.exception_handler(AuthenticationError)
+    async def handle_authentication_error(request: Request, exc: AuthenticationError):
+        return JSONResponse(
+            status_code=401,
+            content={"detail": str(exc)},
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
+    @app.exception_handler(PermissionDeniedError)
+    async def handle_permission_denied_error(request: Request, exc: PermissionDeniedError):
+        return JSONResponse(status_code=403, content={"detail": str(exc)})
+
     @app.exception_handler(NotFoundError)
     async def handle_not_found_error(request: Request, exc: NotFoundError):
         return JSONResponse(status_code=404, content={"detail": str(exc)})
@@ -136,7 +166,7 @@ def create_app() -> FastAPI:
     catalog = CatalogService(organizations, svc_repo)
     personnel = PersonnelService(organizations, pers_repo)
     customers = CustomerService(cust_repo)
-    auth = AuthService(user_repo)
+    auth = AuthService(user_repo, personnel)
     email_sender = SmtpEmailSender()
     email = EmailService(email_sender)
 

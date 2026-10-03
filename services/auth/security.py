@@ -3,12 +3,15 @@ from __future__ import annotations
 
 import uuid
 from datetime import UTC, datetime, timedelta
+from typing import Any, Literal
 
 import bcrypt
-from jose import JWTError, jwt
+import jwt
 
 from core.config import settings
-from services.exceptions import ValidationError
+from services.exceptions import AuthenticationError
+
+TokenType = Literal["access", "refresh"]
 
 
 def hash_password(password: str) -> str:
@@ -16,43 +19,63 @@ def hash_password(password: str) -> str:
     hashed = bcrypt.hashpw(password.encode("utf-8"), salt)
     return hashed.decode("utf-8")
 
+
 def verify_password(plain_password: str, hashed_password: str) -> bool:
     try:
         return bcrypt.checkpw(plain_password.encode("utf-8"), hashed_password.encode("utf-8"))
     except ValueError:
         return False
 
-def create_access_token(data: dict, expires_minutes: int | None = None) -> str:
-    to_encode = data.copy()
-    expire = datetime.now(UTC) + timedelta(
-        minutes=expires_minutes or settings.access_token_expire_minutes
-    )
-    to_encode.update({"exp": expire, "type": "access", "jti": uuid.uuid4().hex})
-    encoded_jwt = jwt.encode(
-        to_encode, 
-        settings.secret_key,
-        algorithm=settings.jwt_algorithm
-    )
-    return encoded_jwt
 
-def create_refresh_token(data: dict, expires_days: int | None = None) -> str:
+def _encode(data: dict[str, Any], token_type: TokenType, expires_delta: timedelta) -> str:
     to_encode = data.copy()
-    expire = datetime.now(UTC) + timedelta(days=expires_days or settings.refresh_token_expire_days)
-    to_encode.update({"exp": expire, "type": "refresh", "jti": uuid.uuid4().hex})
-    encoded_jwt = jwt.encode(
-        to_encode, 
-        settings.secret_key,
-        algorithm=settings.jwt_algorithm
+    to_encode.update(
+        {
+            "exp": datetime.now(UTC) + expires_delta,
+            "type": token_type,
+            "jti": uuid.uuid4().hex,
+        }
     )
-    return encoded_jwt
+    return jwt.encode(to_encode, settings.secret_key, algorithm=settings.jwt_algorithm)
 
-def decode_token(token: str) -> dict:
+
+def create_access_token(data: dict[str, Any], expires_minutes: int | None = None) -> str:
+    return _encode(
+        data,
+        "access",
+        timedelta(minutes=expires_minutes or settings.access_token_expire_minutes),
+    )
+
+
+def create_refresh_token(data: dict[str, Any], expires_days: int | None = None) -> str:
+    return _encode(
+        data,
+        "refresh",
+        timedelta(days=expires_days or settings.refresh_token_expire_days),
+    )
+
+
+def decode_token(token: str, expected_type: TokenType) -> dict[str, Any]:
+    """Decode and validate a JWT.
+
+    Verifies the signature, ``exp``, the token ``type`` (so a refresh token can
+    never be used as an access token and vice versa) and that ``sub`` is a UUID.
+    Any failure raises :class:`AuthenticationError` (HTTP 401).
+    """
     try:
         payload = jwt.decode(
-            token, 
+            token,
             settings.secret_key,
-            algorithms=[settings.jwt_algorithm]
+            algorithms=[settings.jwt_algorithm],
+            options={"require": ["exp", "sub", "type"]},
         )
-        return payload
-    except JWTError:
-        raise ValidationError("Invalid or expired token") from None
+    except jwt.InvalidTokenError:
+        raise AuthenticationError("Invalid or expired token") from None
+
+    if payload.get("type") != expected_type:
+        raise AuthenticationError("Invalid token type")
+    try:
+        uuid.UUID(str(payload["sub"]))
+    except ValueError:
+        raise AuthenticationError("Invalid token subject") from None
+    return payload

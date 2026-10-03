@@ -21,6 +21,14 @@ class Settings(BaseSettings):
     jwt_algorithm: str = "HS256"
     access_token_expire_minutes: int = 30
     refresh_token_expire_days: int = 7
+    invitation_expire_hours: int = 72
+
+    # Rate limiting. "memory://" counts per worker process -> run a single worker
+    # or point this at Redis (e.g. "redis://redis:6379/0") in production.
+    rate_limit_enabled: bool = True
+    rate_limit_storage_uri: str = "memory://"
+    rate_limit_default: str = "100/minute"
+
     # Comma-separated in the environment; never "*" by default.
     cors_origins: Annotated[list[str], NoDecode] = []
     frontend_url: str = "http://localhost:3000"

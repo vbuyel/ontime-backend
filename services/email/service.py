@@ -89,3 +89,22 @@ class EmailService:
             log.error("Failed to send password reset email", to_email=to_email)
             
         return success
+
+    def send_invitation_email(self, to_email: str, accept_link: str, expiry_hours: int = 72) -> bool:
+        html = self._load_template(EmailTemplate.INVITATION)
+        html = html.replace("{accept_link}", accept_link)
+        html = html.replace("{expiry_hours}", str(expiry_hours))
+
+        message = EmailMessage(
+            to_email=to_email,
+            subject="You have been invited to On Time",
+            html_body=html,
+        )
+
+        success = self._sender.send(message)
+        if success:
+            log.info("Invitation email sent successfully", to_email=to_email)
+        else:
+            log.error("Failed to send invitation email", to_email=to_email)
+
+        return success

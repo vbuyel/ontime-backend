@@ -37,5 +37,13 @@ class StateTransitionError(ConflictError):
     """Raised when a booking status transition is not permitted."""
 
 
+class AuthenticationError(DomainError):
+    """Raised when credentials/tokens are missing, invalid, expired or revoked (HTTP 401)."""
+
+
+class PermissionDeniedError(DomainError):
+    """Raised when an authenticated actor lacks the rights for an action (HTTP 403)."""
+
+
 class ValidationError(DomainError):
     """Raised when business-rule validation fails (not schema validation)."""
