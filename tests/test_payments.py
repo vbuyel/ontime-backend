@@ -3,13 +3,13 @@ from __future__ import annotations
 
 import json
 import uuid
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
 import pytest
 from fakes import VALID_SIGNATURE
 
-from services.payments.money import money, platform_fee, to_minor
+from services.payments.money import money, platform_fee, to_minor, user_fee
 
 DAY = "2030-01-07"
 
@@ -70,7 +70,11 @@ def test_fee_is_decimal_half_up():
     assert platform_fee(Decimal("0.50"), Decimal("0.025")) == Decimal("0.01")  # 0.0125
     assert platform_fee(Decimal("0.60"), Decimal("0.025")) == Decimal("0.02")  # 0.015 half-up
     assert money(0.1 + 0.2) == Decimal("0.30")
-    assert to_minor(Decimal("51.25")) == 5125
+    assert to_minor(Decimal("52.60")) == 5260
+    # 2.60 unless 3.5% is greater.
+    assert user_fee(Decimal("50.00"), Decimal("0.035"), Decimal("2.60")) == Decimal("2.60")
+    assert user_fee(Decimal("74.00"), Decimal("0.035"), Decimal("2.60")) == Decimal("2.60")
+    assert user_fee(Decimal("100.00"), Decimal("0.035"), Decimal("2.60")) == Decimal("3.50")
 
 
 # ------------------------------------------------------------------ webhooks
@@ -120,12 +124,12 @@ def test_pay_now_flow_and_refund_on_cancel(client, run_worker, booking_setup, ad
     assert body["status"] == "held"
     assert body["payment"] == {"intent_type": "payment_intent", "client_secret": "pi_secret"}
     assert Decimal(body["service_amount"]) == Decimal("50.00")
-    assert Decimal(body["platform_fee_amount"]) == Decimal("1.25")
-    assert Decimal(body["total_amount"]) == Decimal("51.25")
+    assert Decimal(body["platform_fee_amount"]) == Decimal("2.60")
+    assert Decimal(body["total_amount"]) == Decimal("52.60")
 
     intent = adapters.gateway.of("create_payment_intent")[0]
-    assert intent["amount_minor"] == 5125
-    assert intent["application_fee_minor"] == 125
+    assert intent["amount_minor"] == 5260
+    assert intent["application_fee_minor"] == 260
     assert intent["destination_account"] == acct
     assert intent["idempotency_key"] == f"pay:{body['id']}"
 
@@ -203,6 +207,57 @@ def test_pay_later_confirms_on_setup_intent(client, run_worker, booking_setup, a
     assert not [c for c in adapters.gateway.of("create_payment_intent") if c.get("off_session")]
 
 
+class _Clock(datetime):
+    """``datetime`` stand-in so a 2030 visit can sit inside the five-hour window."""
+
+    frozen = datetime(2030, 1, 7, 6, 0, tzinfo=UTC)
+
+    @classmethod
+    def now(cls, tz=None):  # noqa: ARG003
+        return cls.frozen
+
+
+def test_pay_later_inside_five_hours_charges_the_fee_now(
+    client, run_worker, booking_setup, adapters, monkeypatch
+):
+    connect(client, run_worker, booking_setup, adapters)
+    monkeypatch.setattr("services.payments.service.datetime", _Clock)
+    resp = book(client, booking_setup, 10, "pay_later")
+    assert resp.status_code == 201, resp.text
+    body = resp.json()
+    assert body["payment"]["intent_type"] == "payment_intent"
+    assert Decimal(body["platform_fee_amount"]) == Decimal("2.60")
+    fee_calls = adapters.gateway.of("create_payment_intent")
+    assert len(fee_calls) == 1
+    assert fee_calls[0]["amount_minor"] == 260
+    assert fee_calls[0]["metadata"]["kind"] == "platform_fee"
+    assert fee_calls[0].get("off_session") is not True
+    assert not adapters.gateway.of("create_setup_intent")
+
+    pi = {"id": "pi_fee", "metadata": {"booking_id": body["id"], "kind": "platform_fee"}}
+    stripe_event(client, run_worker, "payment_intent.succeeded", pi)
+    got = fetch(client, booking_setup, body["id"])
+    assert got["status"] == "confirmed"
+    assert got["payment_status"] == "fee_paid"
+    # Already collected: the T-5h job must not charge it again.
+    assert client.app.state.services["payments"].charge_due_fees() == 0
+
+
+def test_failed_immediate_fee_cancels_booking(
+    client, run_worker, booking_setup, adapters, monkeypatch
+):
+    connect(client, run_worker, booking_setup, adapters)
+    monkeypatch.setattr("services.payments.service.datetime", _Clock)
+    body = book(client, booking_setup, 10, "cash").json()
+    pi = {"id": "pi_fee_fail", "metadata": {"booking_id": body["id"], "kind": "platform_fee"}}
+    stripe_event(client, run_worker, "payment_intent.payment_failed", pi)
+    got = fetch(client, booking_setup, body["id"])
+    assert got["status"] == "cancelled"
+    assert got["cancelled_by"] == "system"
+    assert got["cancellation_reason"] == "fee_payment_failed"
+    assert len(adapters.gateway.of("cancel_payment_intent")) == 1
+
+
 def test_fee_rule_five_hours_double_run_charges_once(client, run_worker, booking_setup, adapters,
                                                      db_execute, db_query):
     body = pay_later_confirmed(client, run_worker, booking_setup, adapters)
@@ -217,7 +272,7 @@ def test_fee_rule_five_hours_double_run_charges_once(client, run_worker, booking
 
     fee_calls = [c for c in adapters.gateway.of("create_payment_intent") if c.get("off_session")]
     assert len(fee_calls) == 1
-    assert fee_calls[0]["amount_minor"] == 125
+    assert fee_calls[0]["amount_minor"] == 260
     assert fee_calls[0]["idempotency_key"] == f"fee:{body['id']}"
     assert fee_calls[0]["payment_method"] == "pm_card"
     got = fetch(client, booking_setup, body["id"])

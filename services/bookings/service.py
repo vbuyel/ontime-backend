@@ -17,7 +17,7 @@ from services.exceptions import (
 )
 from services.logging import get_logger
 from services.pagination import DEFAULT_LIMIT, Page
-from services.payments.money import money, platform_fee
+from services.payments.money import money, user_fee
 from services.personnel.service import PersonnelService
 
 from .models import (
@@ -98,7 +98,7 @@ class BookingService:
         fee = (
             Decimal("0.00")
             if data.payment_type == PaymentType.NONE
-            else platform_fee(service_amount, settings.platform_fee_rate)
+            else user_fee(service_amount, settings.platform_fee_rate, settings.platform_fee_floor)
         )
 
         # ACID write: booking row + outbox event in one transaction. Stale holds

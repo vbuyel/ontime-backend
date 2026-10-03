@@ -1,13 +1,19 @@
-"""Customer payments: online payment, card-on-file, the platform fee, refunds.
+"""Customer payments: online payment, card-on-file, the user fee, refunds.
 
-Money rules (A.4 / A.5 / A.11):
+Money rules:
 
-* ``pay_now`` — one PaymentIntent for ``service + 2.5 %`` with ``application_fee_amount``
-  and a destination charge to the business; the booking is confirmed by the webhook.
-* ``pay_later`` / ``cash`` — a SetupIntent saves the card (confirmation by webhook); the
-  2.5 % fee is charged off-session ``fee_charge_lead_hours`` before the visit.
+* The user fee is ``platform_fee_floor`` (2.60) in the service currency, or
+  ``platform_fee_rate`` (3.5%) when that percent is greater than the floor.
+* ``pay_now`` — one PaymentIntent for ``service + fee`` with ``application_fee_amount``
+  and a destination charge to the business. The fee is not charged again. The booking
+  is confirmed by the webhook.
+* ``pay_later`` / ``cash``, visit more than ``fee_charge_lead_hours`` away — nothing is
+  charged now. A SetupIntent saves the card; the fee alone is charged off-session when
+  the lead time is reached.
+* ``pay_later`` / ``cash``, visit inside that window — a PaymentIntent charges the fee
+  immediately. The service is still paid at the venue (or in cash).
 * Cancelling is always free: whatever was collected is refunded, fee included.
-* A fee that cannot be collected counts as a cancellation of the booking.
+* A fee that cannot be collected cancels the booking.
 """
 from __future__ import annotations
 
@@ -22,7 +28,7 @@ from services.exceptions import ConflictError, DomainError, ExternalServiceError
 from services.logging import get_logger
 from services.shared.events import DomainEvent
 
-from .money import money, platform_fee, to_minor
+from .money import money, to_minor, user_fee
 from .protocols import PaymentGateway, PaymentStore
 
 if TYPE_CHECKING:
@@ -56,7 +62,7 @@ class PaymentService:
     def quote(service_amount: Decimal | float) -> tuple[Decimal, Decimal]:
         """``(platform_fee, total)`` for a service price (snapshotted into the booking)."""
         amount = money(service_amount)
-        fee = platform_fee(amount, settings.platform_fee_rate)
+        fee = user_fee(amount, settings.platform_fee_rate, settings.platform_fee_floor)
         return fee, money(amount + fee)
 
     def require_online_payments(self, organization_id: uuid.UUID) -> None:
@@ -97,6 +103,30 @@ class PaymentService:
                     status="pending",
                     kind="full_payment",
                     idempotency_key=f"pay:{booking['id']}",
+                    stripe_payment_intent_id=intent.id,
+                    platform_fee_amount=booking["platform_fee_amount"],
+                )
+                kind = "payment_intent"
+            elif self._fee_due_at_booking(booking) and booking["platform_fee_amount"] > 0:
+                # Inside the lead window the client is present, so the fee is collected
+                # now. A later off-session run will not see this booking: it stays
+                # ``pending`` until the webhook, then ``fee_paid``.
+                intent = self._gateway.create_payment_intent(
+                    amount_minor=to_minor(booking["platform_fee_amount"]),
+                    currency=booking["price_currency"],
+                    customer_id=customer_id,
+                    metadata={**metadata, "kind": "platform_fee"},
+                    idempotency_key=f"fee:{booking['id']}",
+                )
+                self._store.upsert_transaction(
+                    booking_id=booking["id"],
+                    customer_id=booking["customer_id"],
+                    organization_id=booking["organization_id"],
+                    amount=booking["platform_fee_amount"],
+                    currency=booking["price_currency"],
+                    status="pending",
+                    kind="platform_fee",
+                    idempotency_key=f"fee:{booking['id']}",
                     stripe_payment_intent_id=intent.id,
                     platform_fee_amount=booking["platform_fee_amount"],
                 )
@@ -154,9 +184,18 @@ class PaymentService:
             return
         pk = uuid.UUID(booking_id)
         if kind == "platform_fee":
-            self._store.update_booking_payment(
-                pk, payment_status="fee_paid", expected_from={"authorized", "fee_pending"}
+            updated = self._store.update_booking_payment(
+                pk,
+                payment_status="fee_paid",
+                expected_from={"pending", "authorized", "fee_pending"},
             )
+            if not updated:
+                return
+            booking = self._require_booking(str(pk))
+            if booking["status"] == BookingStatus.HELD:
+                # Charged at booking time, while the visit was already inside the window.
+                self._confirm_or_refund(pk)
+                return
             self._detach_if_not_remembered(pk)
             return
         updated = self._store.update_booking_payment(
@@ -281,8 +320,20 @@ class PaymentService:
         self._fee_failed(pk)
         return False
 
+    def _fee_due_at_booking(self, booking: dict) -> bool:
+        """True when the visit is already inside the lead window, so the fee is due now."""
+        start = booking["starts_at"]
+        if start.tzinfo is None:
+            start = start.replace(tzinfo=UTC)
+        lead = timedelta(hours=settings.fee_charge_lead_hours)
+        return start.astimezone(UTC) <= datetime.now(UTC) + lead
+
     def _fee_failed(self, booking_id: uuid.UUID) -> None:
-        """A.5: a fee that did not go through is treated as a cancellation of the booking."""
+        """A fee that did not go through cancels the booking. The open intent is dropped."""
+        tx = self._store.get_transaction(f"fee:{booking_id}")
+        if tx and tx.get("stripe_payment_intent_id"):
+            self._gateway.cancel_payment_intent(tx["stripe_payment_intent_id"])
+            self._store.update_transaction(f"fee:{booking_id}", status="failed")
         self._store.update_booking_payment(booking_id, payment_status="failed")
         try:
             booking = self._require_booking(str(booking_id))
@@ -322,6 +373,13 @@ class PaymentService:
                 self._gateway.cancel_payment_intent(tx["stripe_payment_intent_id"])
             self._store.update_transaction(f"pay:{booking_id}", status="failed")
             self._store.update_booking_payment(booking["id"], payment_status="failed")
+        elif status == "pending" and booking["payment_type"] in ("pay_later", "cash"):
+            # Fee collected at booking time: drop the intent if the hold ends unpaid.
+            tx = self._store.get_transaction(f"fee:{booking_id}")
+            if tx and tx["stripe_payment_intent_id"]:
+                self._gateway.cancel_payment_intent(tx["stripe_payment_intent_id"])
+                self._store.update_transaction(f"fee:{booking_id}", status="failed")
+                self._store.update_booking_payment(booking["id"], payment_status="failed")
         elif (
             status in ("authorized", "fee_pending", "pending")
             and booking["stripe_payment_method_id"]

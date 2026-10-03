@@ -48,9 +48,9 @@ ACTIVE_STATUSES: frozenset[BookingStatus] = frozenset(
 
 class PaymentType(StrEnum):
     NONE = "none"  # manual confirmation by the business, no online money flow
-    PAY_NOW = "pay_now"  # service + platform fee charged online, booking confirmed on payment
-    PAY_LATER = "pay_later"  # card saved now, 2.5 % fee charged T-5h, service paid at the venue
-    CASH = "cash"  # like pay_later, the service itself is paid in cash
+    PAY_NOW = "pay_now"  # service + user fee now; the fee is not charged again
+    PAY_LATER = "pay_later"  # fee now if within 5h, otherwise save the card and charge the fee at T-5h
+    CASH = "cash"  # same fee timing as pay_later; the service itself is paid in cash
 
 
 class BookingCreate(BaseModel):

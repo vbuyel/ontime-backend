@@ -38,7 +38,7 @@ Each worker cycle, in order: relay a batch of outbox events, deliver queued e-ma
 | `send_reminders` | 5 min | Queue reminder e-mails |
 | `cleanup_expired_tokens` | 1 day | Drop expired auth tokens |
 | `purge_outbox` | 1 day | Delete delivered outbox rows past retention |
-| `charge_platform_fees` | 1 min | Charge the platform fee for due `pay_later` / `cash` bookings |
+| `charge_platform_fees` | 1 min | Charge the user fee for `pay_later` / `cash` bookings that were not prepaid and are inside the five-hour window |
 | `process_overdue` | 1 day | Subscription overdue penalties |
 | `ai_generations` | 10 s | Drain the image-generation queue |
 

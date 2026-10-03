@@ -86,9 +86,10 @@ def create_booking(
 ) -> BookingCreated:
     """Create a ``held`` booking.
 
-    With ``payment_type`` ``pay_now`` the response carries a PaymentIntent client secret, with
-    ``pay_later`` / ``cash`` a SetupIntent one (save the card). The booking is confirmed by the
-    Stripe webhook, never by this request.
+    ``pay_now`` returns a PaymentIntent for the service plus the user fee. ``pay_later`` /
+    ``cash`` return a SetupIntent when the visit is more than five hours away (nothing is
+    charged yet), and a PaymentIntent for the fee alone when it is closer. The booking is
+    confirmed by the Stripe webhook, never by this request.
     """
     if user.role == CUSTOMER:
         if data.customer_id != user.customer_id:

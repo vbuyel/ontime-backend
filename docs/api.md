@@ -191,7 +191,9 @@ A customer who books at a business is linked automatically.
 }
 ```
 
-`payment_type`: `none` (business confirms by hand), `pay_now` (service plus platform fee, confirmed when Stripe succeeds), `pay_later` (card saved now, platform fee charged about five hours before the visit, service paid at the venue), `cash` (same fee timing, service paid in cash).
+The user fee is 2.60 in the service currency, or 3.5% of the service price when that percent is greater than 2.60. Catalogue prices are in BYN, so the floor is 2.60 BYN.
+
+`payment_type`: `none` (business confirms by hand), `pay_now` (service plus the user fee, charged immediately, confirmed when Stripe succeeds; the fee is not charged again), `pay_later` (service paid at the venue), `cash` (service paid in cash). For `pay_later` and `cash`, nothing is charged when the visit is more than five hours away — the card is saved and the fee alone is charged five hours before the visit. If that charge fails, the booking is cancelled. When the visit is already within five hours, the fee is charged immediately and a failed charge cancels the booking.
 
 A customer may only book with their own `customer_id`. Staff and admin may only book a client already in their organization, for a service of that organization.
 
@@ -201,7 +203,7 @@ A customer may only book with their own `customer_id`. Staff and admin may only 
 { "intent_type": "payment_intent", "client_secret": "pi_..._secret_..." }
 ```
 
-`pay_now` returns a PaymentIntent secret (`confirmPayment`). `pay_later` and `cash` return a SetupIntent secret (`confirmSetup`). 409 when the slot is taken. 402 when the organization's subscription blocks new bookings or online payments are not enabled on Connect.
+`pay_now` returns a PaymentIntent secret (`confirmPayment`) for the service plus the fee. `pay_later` and `cash` return a SetupIntent secret (`confirmSetup`) when the visit is more than five hours away, and a PaymentIntent secret for the fee alone when it is closer. 409 when the slot is taken. 402 when the organization's subscription blocks new bookings or online payments are not enabled on Connect.
 
 ### Read
 
