@@ -1,7 +1,7 @@
 """Authentication API v1 endpoints."""
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, Request
 
 from api.dependencies import get_auth_service, get_current_user, get_notification_service
 from core.config import settings
@@ -17,14 +17,16 @@ from services.auth.models import (
     BusinessRegister,
     CurrentUser,
     CustomerRegister,
+    EmailChangeConfirm,
     PasswordReset,
     PasswordResetRequest,
     TokenPair,
     TokenRefresh,
     UserLogin,
     UserResponse,
+    UserUpdate,
 )
-from services.auth.service import AuthService
+from services.auth.service import EMAIL_CHANGE_EXPIRE_HOURS, AuthService
 from services.notifications.service import NotificationService
 
 router = APIRouter(prefix="/auth", tags=["auth"])
@@ -116,6 +118,36 @@ def read_current_user(user: CurrentUser = Depends(get_current_user)) -> UserResp
     return user
 
 
+@router.patch("/me", response_model=UserResponse)
+@limiter.limit(LOGIN_PER_IP)
+def update_current_user(
+    request: Request,
+    data: UserUpdate,
+    user: CurrentUser = Depends(get_current_user),
+    service: AuthService = Depends(get_auth_service),
+    notifications: NotificationService = Depends(get_notification_service),
+) -> UserResponse:
+    """Change the password (all sessions are revoked) and/or request an e-mail change.
+
+    Requires ``current_password``. A new e-mail takes effect only after the link sent
+    to it is opened (``POST /auth/me/email/confirm``); until then the old one stays.
+    """
+    updated, email_token = service.update_account(user.id, data)
+    if email_token is not None and data.email is not None:
+        link = f"{settings.frontend_url}/confirm-email?token={email_token}"
+        notifications.queue_email_change(data.email, link, EMAIL_CHANGE_EXPIRE_HOURS)
+    return updated
+
+
+@router.post("/me/email/confirm", response_model=UserResponse)
+def confirm_email_change(
+    data: EmailChangeConfirm,
+    service: AuthService = Depends(get_auth_service),
+) -> UserResponse:
+    """Open the link sent to the new address: switches the sign-in e-mail, revokes sessions."""
+    return service.confirm_email_change(data.token)
+
+
 @router.delete("/sessions/current", status_code=204)
 def revoke_current_session(
     data: TokenRefresh,
@@ -135,10 +167,15 @@ def revoke_all_sessions(
 
 
 @router.delete("/me", status_code=204)
-def delete_current_user_account(user: CurrentUser = Depends(get_current_user)) -> None:
-    """
-    Delete the current user account.
+def delete_current_user_account(
+    user: CurrentUser = Depends(get_current_user),
+    service: AuthService = Depends(get_auth_service),
+) -> None:
+    """Close the caller's account.
 
-    NOTE: This endpoint has no realization yet.
+    * ``customer`` — GDPR erasure: live bookings are cancelled, the profile is
+      anonymised (past bookings and payments stay, without personal data);
+    * ``staff`` — the account is disabled (the master's profile stays);
+    * ``admin`` — refused with 409 for the last admin: delete the organization instead.
     """
-    raise HTTPException(status_code=501, detail="Endpoint has no realization yet")
+    service.delete_account(user.id)

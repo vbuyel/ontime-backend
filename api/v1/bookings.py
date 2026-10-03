@@ -16,7 +16,12 @@ from datetime import datetime
 
 from fastapi import APIRouter, Depends, Query
 
-from api.dependencies import get_booking_service, get_catalog_service, get_customer_service
+from api.dependencies import (
+    get_booking_service,
+    get_catalog_service,
+    get_customer_service,
+    get_review_service,
+)
 from api.guards import ADMIN, CUSTOMER, STAFF, require_role, tenant_id
 from services.auth.models import CurrentUser
 from services.bookings.models import (
@@ -31,6 +36,8 @@ from services.catalog.service import CatalogService
 from services.customers.service import CustomerService
 from services.exceptions import NotFoundError, PermissionDeniedError
 from services.pagination import DEFAULT_LIMIT, MAX_LIMIT, Page
+from services.reviews.models import Review, ReviewCreate
+from services.reviews.service import ReviewService
 
 router = APIRouter(prefix="/bookings", tags=["bookings"])
 
@@ -90,19 +97,55 @@ def create_booking(
 
 @router.get("", response_model=Page[Booking])
 def list_bookings(
+    status: list[BookingStatus] | None = Query(default=None, description="Repeat to filter by several"),
+    personnel_id: uuid.UUID | None = None,
+    customer_id: uuid.UUID | None = None,
+    from_: datetime | None = Query(default=None, alias="from", description="Start >= (with timezone)"),
+    to: datetime | None = Query(default=None, description="Start < (with timezone)"),
     cursor: str | None = None,
     limit: int = Query(default=DEFAULT_LIMIT, ge=1, le=MAX_LIMIT),
     user: CurrentUser = Depends(require_role(CUSTOMER, STAFF, ADMIN)),
     service: BookingService = Depends(get_booking_service),
 ) -> Page[Booking]:
+    """Bookings in calendar order (by start time), within the caller's scope.
+
+    Filters: ``status`` (repeatable), ``personnel_id``, ``customer_id``, ``from`` / ``to``.
+    A customer sees only their own bookings and a master only theirs: ``customer_id`` /
+    ``personnel_id`` can only narrow the result further, never widen it.
+    """
+    pid = str(personnel_id) if personnel_id else None
+    cid = str(customer_id) if customer_id else None
     if user.role == CUSTOMER:
-        return service.list_all(customer_id=user.customer_id, cursor=cursor, limit=limit)
+        if cid is not None and cid != user.customer_id:
+            return Page(items=[], next_cursor=None, limit=limit)
+        return service.list_all(
+            customer_id=user.customer_id, personnel_id=pid, cursor=cursor, limit=limit,
+            statuses=status, starts_from=from_, starts_to=to,
+        )
     org_id = tenant_id(user)
     if user.role == STAFF:
+        if pid is not None and pid != user.personnel_id:
+            return Page(items=[], next_cursor=None, limit=limit)
         return service.list_all(
-            organization_id=org_id, personnel_id=user.personnel_id, cursor=cursor, limit=limit
+            organization_id=org_id,
+            personnel_id=user.personnel_id,
+            customer_id=cid,
+            cursor=cursor,
+            limit=limit,
+            statuses=status,
+            starts_from=from_,
+            starts_to=to,
         )
-    return service.list_all(organization_id=org_id, cursor=cursor, limit=limit)
+    return service.list_all(
+        organization_id=org_id,
+        personnel_id=pid,
+        customer_id=cid,
+        cursor=cursor,
+        limit=limit,
+        statuses=status,
+        starts_from=from_,
+        starts_to=to,
+    )
 
 
 @router.get("/{booking_id}", response_model=Booking)
@@ -112,6 +155,23 @@ def get_booking(
     service: BookingService = Depends(get_booking_service),
 ) -> Booking:
     return _load_visible(service, user, str(booking_id))
+
+
+@router.post("/{booking_id}/review", response_model=Review, status_code=201)
+def review_booking(
+    booking_id: uuid.UUID,
+    data: ReviewCreate,
+    user: CurrentUser = Depends(require_role(CUSTOMER)),
+    service: BookingService = Depends(get_booking_service),
+    reviews: ReviewService = Depends(get_review_service),
+) -> Review:
+    """Rate the master after a completed visit (customer, own booking only).
+
+    404 for somebody else's booking, 422 unless the visit is ``completed`` and ended at most
+    2 days ago, 409 for a second review. Reviews cannot be edited.
+    """
+    booking = _load_visible(service, user, str(booking_id))
+    return reviews.create(booking, data)
 
 
 @router.post("/{booking_id}/status/{status}", response_model=Booking)

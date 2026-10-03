@@ -11,6 +11,7 @@ from typing import Any
 from core.config import settings
 from database import (
     SessionFactory,
+    SqlAnalyticsRepository,
     SqlAuditRepository,
     SqlBookingRepository,
     SqlCalendarSyncRepository,
@@ -19,9 +20,11 @@ from database import (
     SqlOrganizationRepository,
     SqlOutboxRepository,
     SqlPersonnelRepository,
+    SqlReviewRepository,
     SqlServiceRepository,
     SqlUserRepository,
 )
+from services.analytics import AnalyticsService
 from services.audit import AuditService
 from services.auth import AuthService
 from services.availability import AvailabilityService, Slot
@@ -35,6 +38,7 @@ from services.notifications import NotificationService
 from services.organizations import OrganizationService
 from services.outbox import OutboxRelay
 from services.personnel import PersonnelService
+from services.reviews import ReviewService
 from services.shared import EventBus
 
 # Booking lifecycle events fanned out to the secondary modules by the outbox relay.
@@ -61,6 +65,8 @@ def build_services(email_sender: EmailSender) -> dict[str, Any]:
     audit_repo = SqlAuditRepository(SessionFactory)
     user_repo = SqlUserRepository(SessionFactory)
     outbox_repo = SqlOutboxRepository(SessionFactory)
+    review_repo = SqlReviewRepository(SessionFactory)
+    analytics_repo = SqlAnalyticsRepository(SessionFactory)
 
     events = EventBus()
     organizations = OrganizationService(org_repo)
@@ -108,6 +114,8 @@ def build_services(email_sender: EmailSender) -> dict[str, Any]:
     )
     integrations = IntegrationService(cal_repo)
     audit = AuditService(audit_repo)
+    reviews = ReviewService(review_repo)
+    analytics = AnalyticsService(organizations, analytics_repo)
 
     # Handlers run ONLY in the relay (worker process), never inside a request, and
     # must be idempotent — see EventBus.
@@ -116,6 +124,8 @@ def build_services(email_sender: EmailSender) -> dict[str, Any]:
         events.subscribe(event_name, integrations.handle)
         events.subscribe(event_name, audit.handle)
     events.subscribe("user.registered", notifications.handle)
+    # Integration clean-up (Stripe, Google, S3 — phase 5) will subscribe here as well.
+    events.subscribe("organization.deleted", audit.handle)
 
     outbox = OutboxRelay(
         outbox_repo,
@@ -135,6 +145,8 @@ def build_services(email_sender: EmailSender) -> dict[str, Any]:
         "notifications": notifications,
         "integrations": integrations,
         "audit": audit,
+        "reviews": reviews,
+        "analytics": analytics,
         "auth": auth,
         "email": email,
         "events": events,

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import uuid
+from collections.abc import Sequence
 from datetime import datetime
 from decimal import Decimal
 from typing import Protocol
@@ -47,6 +48,9 @@ class BookingStore(Protocol):
         limit: int = DEFAULT_LIMIT,
         customer_id: uuid.UUID | None = None,
         personnel_id: uuid.UUID | None = None,
+        statuses: Sequence[str] | None = None,
+        starts_from: datetime | None = None,
+        starts_to: datetime | None = None,
     ) -> tuple[list[dict], str | None]: ...
 
     def set_status(

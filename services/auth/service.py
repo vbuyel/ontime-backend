@@ -29,6 +29,7 @@ from .models import (
     TokenRefresh,
     UserLogin,
     UserResponse,
+    UserUpdate,
 )
 from .protocols import UserStore
 from .security import (
@@ -45,6 +46,7 @@ if TYPE_CHECKING:
 log = get_logger(__name__)
 
 _INVALID_REFRESH = "Invalid or expired refresh token"
+EMAIL_CHANGE_EXPIRE_HOURS = 24
 
 
 def _hash_token(token: str) -> str:
@@ -279,6 +281,54 @@ class AuthService:
         self._store.mark_reset_token_used(raw_token["id"])
         self._store.revoke_user_tokens(user_id)
         log.info("user.password_reset", user_id=str(user_id))
+
+    # ------------------------------------------------------------------
+    # Account management
+    # ------------------------------------------------------------------
+    def update_account(self, user_id: str, data: UserUpdate) -> tuple[UserResponse, str | None]:
+        """Change password and/or request an e-mail change (``PATCH /auth/me``).
+
+        Returns the user and, when an e-mail change was requested, the raw
+        confirmation token (the caller mails it to ``data.email``).
+        """
+        pk = uuid.UUID(user_id)
+        raw = self._store.get_by_id(pk, with_password=True)
+        if raw is None or not raw.get("is_active", True):
+            raise AuthenticationError("Invalid or expired token")
+        if not verify_password(data.current_password, raw["hashed_password"]):
+            raise ValidationError("Current password is incorrect")
+
+        email_token: str | None = None
+        if data.email is not None and data.email != raw["email"]:
+            if self._store.get_by_email(data.email):
+                raise ConflictError("Email already registered")
+            email_token = secrets.token_urlsafe(32)
+            self._store.add_email_change_token(
+                token_id=uuid.uuid4(),
+                user_id=pk,
+                new_email=data.email,
+                token_hash=_hash_token(email_token),
+                expires_at=datetime.now(UTC) + timedelta(hours=EMAIL_CHANGE_EXPIRE_HOURS),
+            )
+        if data.new_password is not None:
+            self._store.update_password(pk, hash_password(data.new_password))
+            # A new password ends every session, including this device's refresh token.
+            self._store.revoke_user_tokens(pk)
+            log.info("user.password_changed", user_id=user_id)
+        return self.get_current_user(user_id), email_token
+
+    def confirm_email_change(self, token: str) -> UserResponse:
+        raw = self._store.confirm_email_change(_hash_token(token))
+        if raw is None:
+            raise ValidationError("Invalid or expired token")
+        log.info("user.email_changed", user_id=str(raw["id"]))
+        return self._to_response(raw)
+
+    def delete_account(self, user_id: str) -> None:
+        """Close the caller's account (GDPR erasure for customers)."""
+        if not self._store.delete_account(uuid.UUID(user_id), datetime.now(UTC)):
+            raise NotFoundError("User not found")
+        log.info("user.deleted", user_id=user_id)
 
     # ------------------------------------------------------------------
     # Housekeeping (worker job)

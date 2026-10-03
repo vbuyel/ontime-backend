@@ -296,6 +296,27 @@ X-Request-ID: 7b9b9c10-3473-4b13-a554-d015270a2892
 
 - **Organization settings**: `PATCH /api/v1/organizations/{id}/settings` (admin) — `slot_step_minutes` ∈ {5,10,15,20,30,60}, `min_lead_minutes` ≥ 0.
 
+- **Resource management** (admin unless noted; a resource of another organization is always `404`):
+  - **PATCH** sends only the fields to change (`null` is accepted only for `customer.email`; an empty body or an unknown field → `422`):
+    `PATCH /organizations/me` (name, timezone, slot_step_minutes, min_lead_minutes) · `PATCH /services/{id}` (name, duration_minutes, cost, active) · `PATCH /personnel/{id}` (name, bio) · `PATCH /customers/{id}` (first_name, last_name, phone, email; admin/staff).
+  - A new `cost` / `duration_minutes` bumps the service `version`. A new duration also applies to the **future live bookings** of that service (end time moves, price snapshot stays); `409` if it would overlap the master's next booking.
+  - A client profile is global: `PATCH /customers/{id}` is `409` when the client has their own account or is also a client of another business.
+  - `PUT /personnel/{id}/services` (`{"service_ids": [...]}`, full replacement) and `DELETE /personnel/{id}/services/{service_id}`: `409` when a removed service still has live future bookings with the master, `422` for a service outside the organization.
+  - **DELETE** is a soft delete (`deleted_at`): `DELETE /services/{id}` (existing bookings and history stay, no new bookings) · `DELETE /personnel/{id}` (`409` listing the bookings while live future ones exist; the staff account is disabled) · `DELETE /customers/{id}` (`409` with active bookings; removes the client from the business, and erases the profile when nobody else uses it, freeing the phone) · `DELETE /organizations/{id}` (archives it: live bookings cancelled with `organization_deleted`, accounts disabled, orphaned client data erased, payments kept; emits `organization.deleted`).
+  - **Account** — `PATCH /auth/me` `{"current_password", "email"?, "new_password"?}`: a new password revokes every session; a new e-mail is mailed a link to the *new* address and applied by `POST /auth/me/email/confirm` `{"token"}` (`409` if taken). `DELETE /auth/me`: customer → GDPR erasure (live bookings cancelled, profile anonymised), staff → account disabled, last admin → `409`.
+- **Search & filters** (`GET`, all combinable with `limit` / `cursor`):
+  - `/bookings` — `status` (repeat for several), `personnel_id`, `customer_id`, `from` (inclusive) / `to` (exclusive) on the start time, both with a timezone. **Sorted by start time**; the cursor follows that order. A customer / master can only narrow their own scope.
+  - `/customers` — `phone` (exact, any format, normalised to E.164) and `q` (every word must match the first name, last name or e-mail, case-insensitive).
+  - `/services` — `active` and `q` (substring of the name).
+- **Analytics** (admin; "today" / "month" are in the organization's timezone):
+  - `GET /analytics/dashboard` — `today_bookings`, `monthly_revenue` (completed visits), `new_customers` (this month), `occupancy_rate` (today: booked / working time, 0–1).
+  - `GET /analytics/revenue?month=YYYY-MM` — total plus `breakdown_by_service` and `breakdown_by_day` of completed visits (price snapshots). Reports are single-currency: the dominant one.
+  - `GET /analytics/bookings?from_date=&to_date=` — counts per status incl. `no_show` and `expired` (default: current month; max 366 days).
+- **Reviews**:
+  - `POST /bookings/{id}/review` (customer, own booking) `{"rating": 1-5, "comment"?}` → `201`; `404` for somebody else's booking, `422` unless the visit is `completed` and ended at most 2 days ago, `409` for a second review. Reviews cannot be edited.
+  - `GET /personnel/{id}/reviews` (public) — published reviews, newest first, author = first name only. `Personnel` carries `rating_avg` / `rating_count`.
+  - `POST /reviews/{id}/hide` (admin) — moderation; the rating is recalculated.
+
 - **Personnel schedule** (admin; `GET` also staff):
   - `GET|PUT /api/v1/personnel/{id}/working-hours` — `PUT` replaces the whole weekly schedule (`{"hours": [{weekday, work_start, work_end}]}`); `DELETE .../working-hours/{entry_id}`.
   - `GET|POST /api/v1/personnel/{id}/schedule-exceptions`, `DELETE .../{exception_id}` — day off (`unavailable: true`) or alternate hours for one date; 409 if active bookings would fall outside the new schedule.
@@ -389,6 +410,11 @@ There is no open `register` endpoint: `role` and `organization_id` can never be 
 - **`GET /api/v1/auth/me`** (Status `200 OK`)
   - **Headers**: `Authorization: Bearer <access_token>`
   - **Response (200)**: `UserResponse`
+
+### 4.4.1 Update / Delete Account
+- **`PATCH /api/v1/auth/me`** — body `{"current_password": "...", "email": "new@example.com", "new_password": "..."}` (at least one of `email` / `new_password`). Wrong current password → `422`.
+- **`POST /api/v1/auth/me/email/confirm`** — body `{"token": "..."}` from the link mailed to the new address; switches the sign-in e-mail and revokes all sessions.
+- **`DELETE /api/v1/auth/me`** (`204`) — closes the account (see *Resource management*).
 
 ### 4.5 Forgot & Reset Password Flow
 - **`POST /api/v1/auth/forgot-password`** (Status `202 Accepted`)

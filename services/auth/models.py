@@ -4,7 +4,7 @@ from __future__ import annotations
 from datetime import datetime
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from services.customers.phone import normalize_phone
 
@@ -99,3 +99,28 @@ class PasswordResetRequest(BaseModel):
 class PasswordReset(BaseModel):
     token: str
     new_password: Password
+
+
+class UserUpdate(BaseModel):
+    """``PATCH /auth/me``. Every change is confirmed with the current password.
+
+    * ``new_password`` — replaced at once, all sessions are revoked;
+    * ``email`` — NOT applied at once: a confirmation link goes to the new address
+      and the change happens when it is opened.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    current_password: str = Field(max_length=1024)
+    email: NormalizedEmail | None = None
+    new_password: Password | None = None
+
+    @model_validator(mode="after")
+    def _something_to_change(self) -> UserUpdate:
+        if self.email is None and self.new_password is None:
+            raise ValueError("Provide email and/or new_password")
+        return self
+
+
+class EmailChangeConfirm(BaseModel):
+    token: str = Field(min_length=1)

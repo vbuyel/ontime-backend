@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import uuid
 from collections import defaultdict
+from collections.abc import Sequence
 from datetime import UTC, datetime
 from decimal import Decimal
 
@@ -116,7 +117,16 @@ class SqlBookingRepository(BaseSqlRepository):
         limit: int = DEFAULT_LIMIT,
         customer_id: uuid.UUID | None = None,
         personnel_id: uuid.UUID | None = None,
+        statuses: Sequence[str] | None = None,
+        starts_from: datetime | None = None,
+        starts_to: datetime | None = None,
     ) -> tuple[list[dict], str | None]:
+        """Bookings ordered by start time (the calendar order), keyset-paginated.
+
+        ``starts_from`` is inclusive, ``starts_to`` exclusive. The cursor carries
+        ``(starts_at, id)``, matching the sort order; ``ix_bookings_org_start`` /
+        ``ix_bookings_personnel_start`` / ``ix_bookings_customer_start`` serve the scan.
+        """
         limit_val = clamp_limit(limit)
         stmt = select(BookingRow)
 
@@ -126,20 +136,26 @@ class SqlBookingRepository(BaseSqlRepository):
             stmt = stmt.where(BookingRow.customer_id == customer_id)
         if personnel_id is not None:
             stmt = stmt.where(BookingRow.personnel_id == personnel_id)
+        if statuses:
+            stmt = stmt.where(BookingRow.status.in_(list(statuses)))
+        if starts_from is not None:
+            stmt = stmt.where(BookingRow.starts_at >= starts_from)
+        if starts_to is not None:
+            stmt = stmt.where(BookingRow.starts_at < starts_to)
 
         if cursor:
             cursor_ts, cursor_id = decode_cursor(cursor)
             stmt = stmt.where(
                 or_(
-                    BookingRow.created_at > cursor_ts,
+                    BookingRow.starts_at > cursor_ts,
                     and_(
-                        BookingRow.created_at == cursor_ts,
+                        BookingRow.starts_at == cursor_ts,
                         BookingRow.id > cursor_id,
                     ),
                 )
             )
 
-        stmt = stmt.order_by(BookingRow.created_at.asc(), BookingRow.id.asc()).limit(
+        stmt = stmt.order_by(BookingRow.starts_at.asc(), BookingRow.id.asc()).limit(
             limit_val + 1
         )
 
@@ -149,7 +165,7 @@ class SqlBookingRepository(BaseSqlRepository):
             next_cursor = None
             if len(rows) > limit_val:
                 items = rows[:limit_val]
-                next_cursor = encode_cursor(items[-1].created_at, items[-1].id)
+                next_cursor = encode_cursor(items[-1].starts_at, items[-1].id)
             else:
                 items = rows
 

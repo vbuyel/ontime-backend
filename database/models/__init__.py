@@ -15,7 +15,14 @@ from .personnel import (
     ScheduleExceptionRow,
     WorkingHoursRow,
 )
-from .user import InvitationRow, PasswordResetTokenRow, RefreshTokenRow, UserRow
+from .review import ReviewRow
+from .user import (
+    EmailChangeTokenRow,
+    InvitationRow,
+    PasswordResetTokenRow,
+    RefreshTokenRow,
+    UserRow,
+)
 
 __all__ = [
     "Base",
@@ -35,6 +42,8 @@ __all__ = [
     "AuditLogRow",
     "PortfolioItemRow",
     "PaymentTransactionRow",
+    "ReviewRow",
+    "EmailChangeTokenRow",
     "UserRow",
     "RefreshTokenRow",
     "PasswordResetTokenRow",

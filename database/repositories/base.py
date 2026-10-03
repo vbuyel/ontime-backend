@@ -43,3 +43,9 @@ class BaseSqlRepository(ABC):
         """
         with self._sf() as session, session.begin():
             yield session
+
+
+def like_pattern(term: str) -> str:
+    """``%term%`` for ``ILIKE ... ESCAPE '\\'`` with the user's wildcards neutralised."""
+    escaped = term.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    return f"%{escaped}%"

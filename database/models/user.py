@@ -106,6 +106,29 @@ class PasswordResetTokenRow(Base):
     )
 
 
+class EmailChangeTokenRow(Base):
+    """A pending change of the sign-in e-mail, confirmed from the NEW address."""
+
+    __tablename__ = "email_change_tokens"
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), nullable=False
+    )
+    new_email: Mapped[str] = mapped_column(String(320), nullable=False)
+    token_hash: Mapped[str] = mapped_column(String(200), nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    used: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=text("now()")
+    )
+
+    __table_args__ = (
+        Index("ix_email_change_tokens_user", "user_id"),
+        Index("ix_email_change_tokens_hash", "token_hash", unique=True),
+    )
+
+
 class InvitationRow(Base):
     """Pending/accepted invitation of a master (staff) into an organization."""
 

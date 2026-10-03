@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import uuid
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends
 
 from api.dependencies import (
     get_auth_service,
@@ -19,7 +19,11 @@ from core.config import settings
 from services.auth.models import CurrentUser, InvitationCreate, InvitationResponse
 from services.auth.service import AuthService
 from services.notifications.service import NotificationService
-from services.organizations.models import Organization, OrganizationSettingsUpdate
+from services.organizations.models import (
+    Organization,
+    OrganizationSettingsUpdate,
+    OrganizationUpdate,
+)
 from services.organizations.service import OrganizationService
 from services.pagination import Page
 
@@ -33,6 +37,20 @@ def list_organizations(
 ) -> Page[Organization]:
     """The caller's own organization (a tenant never sees other tenants)."""
     return Page(items=[service.get(tenant_id(user))], next_cursor=None, limit=1)
+
+
+@router.patch("/me", response_model=Organization)
+def update_my_organization(
+    data: OrganizationUpdate,
+    user: CurrentUser = Depends(require_role(ADMIN)),
+    service: OrganizationService = Depends(get_organization_service),
+) -> Organization:
+    """Partially update the caller's organization: name, timezone, slot step, minimum lead time.
+
+    Only the fields that are sent change. Existing bookings are stored in UTC and are
+    not moved when the timezone changes.
+    """
+    return service.update(tenant_id(user), data.changes())
 
 
 @router.get("/{organization_id}", response_model=Organization)
@@ -84,11 +102,14 @@ def invite_staff(
 def delete_organization(
     organization_id: str,
     user: CurrentUser = Depends(require_role(ADMIN)),
+    service: OrganizationService = Depends(get_organization_service),
 ) -> None:
-    """
-    Delete an organization and cascade delete all its associated data (personnel, services, bookings).
+    """Archive the organization (soft delete + anonymisation, never a cascade).
 
-    NOTE: This endpoint has no realization yet.
+    Live bookings are cancelled (clients are notified), services and masters are retired,
+    all accounts of the business are disabled and client data that belongs to nobody else
+    is erased. Payments and the bookings they refer to are kept as the financial archive
+    (open question A.7). Irreversible.
     """
     ensure_same_organization(user, organization_id)
-    raise HTTPException(status_code=501, detail="Endpoint has no realization yet")
+    service.delete(organization_id)

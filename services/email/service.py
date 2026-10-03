@@ -134,6 +134,24 @@ class EmailService:
 
         return success
 
+    def send_email_change_email(
+        self, to_email: str, confirm_link: str, expiry_hours: int = 24
+    ) -> bool:
+        html = _render(
+            self._load_template(EmailTemplate.EMAIL_CHANGE),
+            {"confirm_link": confirm_link, "expiry_hours": expiry_hours},
+            ("confirm_link", "expiry_hours"),
+        )
+        message = EmailMessage(
+            to_email=to_email, subject="Confirm your new e-mail address", html_body=html
+        )
+        success = self._sender.send(message)
+        if success:
+            log.info("email.sent", kind="email_change", recipient=email_fingerprint(to_email))
+        else:
+            log.error("email.send_failed", kind="email_change", recipient=email_fingerprint(to_email))
+        return success
+
     def send_templated(self, template: EmailTemplate, to_email: str, context: Mapping[str, object]) -> bool:
         """Render and send a queued message (used by the notification worker)."""
         if template == EmailTemplate.WELCOME:
@@ -145,5 +163,9 @@ class EmailService:
         if template == EmailTemplate.INVITATION:
             return self.send_invitation_email(
                 to_email, str(context["accept_link"]), int(str(context.get("expiry_hours", 72)))
+            )
+        if template == EmailTemplate.EMAIL_CHANGE:
+            return self.send_email_change_email(
+                to_email, str(context["confirm_link"]), int(str(context.get("expiry_hours", 24)))
             )
         return self.send_booking_notification(to_email, dict(context), template)

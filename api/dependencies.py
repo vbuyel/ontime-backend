@@ -4,6 +4,7 @@ from __future__ import annotations
 from fastapi import Depends, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
+from services.analytics.service import AnalyticsService
 from services.audit.service import AuditService
 from services.auth.models import CurrentUser
 from services.auth.service import AuthService
@@ -17,6 +18,7 @@ from services.integrations.service import IntegrationService
 from services.notifications.service import NotificationService
 from services.organizations.service import OrganizationService
 from services.personnel.service import PersonnelService
+from services.reviews.service import ReviewService
 
 _bearer_scheme = HTTPBearer(auto_error=False)
 
@@ -86,3 +88,11 @@ def get_integration_service(request: Request) -> IntegrationService:
 
 def get_audit_service(request: Request) -> AuditService:
     return request.app.state.services["audit"]
+
+
+def get_review_service(request: Request) -> ReviewService:
+    return request.app.state.services["reviews"]
+
+
+def get_analytics_service(request: Request) -> AnalyticsService:
+    return request.app.state.services["analytics"]

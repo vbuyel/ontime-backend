@@ -2,7 +2,8 @@
 from __future__ import annotations
 
 import uuid
-from typing import Protocol
+from datetime import datetime
+from typing import Any, Protocol
 
 from services.pagination import DEFAULT_LIMIT
 
@@ -22,9 +23,17 @@ class CustomerStore(Protocol):
         """Add to the organization's client base. Returns False if already linked."""
         ...
     def is_linked(self, organization_id: uuid.UUID, customer_id: uuid.UUID) -> bool: ...
+    def update(
+        self, organization_id: uuid.UUID, customer_id: uuid.UUID, changes: dict[str, Any]
+    ) -> dict | None: ...
+    def remove_from_organization(
+        self, organization_id: uuid.UUID, customer_id: uuid.UUID, now: datetime
+    ) -> bool: ...
     def list_for_organization(
         self,
         organization_id: uuid.UUID,
         cursor: str | None = None,
         limit: int = DEFAULT_LIMIT,
+        phone: str | None = None,
+        q: str | None = None,
     ) -> tuple[list[dict], str | None]: ...

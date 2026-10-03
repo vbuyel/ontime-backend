@@ -3,6 +3,7 @@ from .base import Base
 from .engine import SessionFactory, engine
 from .repositories import (
     BaseSqlRepository,
+    SqlAnalyticsRepository,
     SqlAuditRepository,
     SqlBookingRepository,
     SqlCalendarSyncRepository,
@@ -11,6 +12,7 @@ from .repositories import (
     SqlOrganizationRepository,
     SqlOutboxRepository,
     SqlPersonnelRepository,
+    SqlReviewRepository,
     SqlServiceRepository,
     SqlUserRepository,
 )
@@ -30,5 +32,7 @@ __all__ = [
     "SqlCalendarSyncRepository",
     "SqlAuditRepository",
     "SqlUserRepository",
+    "SqlReviewRepository",
+    "SqlAnalyticsRepository",
 ]
 

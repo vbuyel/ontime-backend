@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import uuid
+from datetime import UTC, datetime
+from typing import Any
 
 from services.exceptions import NotFoundError
 from services.pagination import DEFAULT_LIMIT, Page
@@ -27,29 +29,39 @@ class OrganizationService:
         )
         return self._to_domain(raw)
 
-    def get(self, item_id: str) -> Organization:
+    def get(self, item_id: str, *, include_deleted: bool = False) -> Organization:
+        """A live organization; ``include_deleted`` is for internal lookups (e-mail context)."""
         try:
             pk = uuid.UUID(item_id)
         except ValueError:
             raise NotFoundError("Organization not found") from None
-        raw = self._store.get(pk)
+        raw = self._store.get(pk, include_deleted=include_deleted)
         if raw is None:
             raise NotFoundError("Organization not found") from None
         return self._to_domain(raw)
 
     def update_settings(self, item_id: str, data: OrganizationSettingsUpdate) -> Organization:
+        return self.update(item_id, data.model_dump(exclude_none=True))
+
+    def update(self, item_id: str, changes: dict[str, Any]) -> Organization:
+        """Apply the fields the client sent (see ``OrganizationUpdate.changes()``)."""
         try:
             pk = uuid.UUID(item_id)
         except ValueError:
             raise NotFoundError("Organization not found") from None
-        raw = self._store.update_settings(
-            pk,
-            slot_step_minutes=data.slot_step_minutes,
-            min_lead_minutes=data.min_lead_minutes,
-        )
+        raw = self._store.update(pk, changes)
         if raw is None:
             raise NotFoundError("Organization not found")
         return self._to_domain(raw)
+
+    def delete(self, item_id: str) -> None:
+        """Archive the organization (soft delete + anonymisation, see the repository)."""
+        try:
+            pk = uuid.UUID(item_id)
+        except ValueError:
+            raise NotFoundError("Organization not found") from None
+        if not self._store.soft_delete(pk, datetime.now(UTC)):
+            raise NotFoundError("Organization not found")
 
     def list_all(
         self,

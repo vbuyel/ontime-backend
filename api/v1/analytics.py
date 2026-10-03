@@ -1,83 +1,45 @@
-"""Organization Admin Analytics API v1 endpoints."""
+"""Organization Admin Analytics API v1 endpoints (admin only)."""
 from __future__ import annotations
 
-from decimal import Decimal
+from datetime import date
 
-from fastapi import APIRouter, Depends, HTTPException, Query
-from pydantic import BaseModel
+from fastapi import APIRouter, Depends, Query
 
-from api.guards import ADMIN, require_role
+from api.dependencies import get_analytics_service
+from api.guards import ADMIN, require_role, tenant_id
+from services.analytics.models import BookingsReport, DashboardStats, RevenueReport
+from services.analytics.service import AnalyticsService
 from services.auth.models import CurrentUser
 
 router = APIRouter(prefix="/analytics", tags=["analytics"])
 
 
-class DashboardStatsResponse(BaseModel):
-    """
-    Organization admin KPI metrics summary.
-    Includes:
-    - Записи сегодня (today_bookings)
-    - Выручка за месяц (monthly_revenue)
-    - Новые клиенты (new_customers)
-    """
-    today_bookings: int
-    monthly_revenue: Decimal
-    currency: str = "USD"
-    new_customers: int
-    occupancy_rate: float
-
-
-class RevenueAnalyticsResponse(BaseModel):
-    total_revenue: Decimal
-    currency: str = "USD"
-    breakdown_by_service: list[dict]
-    breakdown_by_day: list[dict]
-
-
-class BookingsAnalyticsResponse(BaseModel):
-    total_bookings: int
-    completed_bookings: int
-    cancelled_bookings: int
-    no_show_bookings: int
-
-
-@router.get("/dashboard", response_model=DashboardStatsResponse)
+@router.get("/dashboard", response_model=DashboardStats)
 def get_admin_dashboard_stats(
     user: CurrentUser = Depends(require_role(ADMIN)),
-) -> DashboardStatsResponse:
-    """
-    Retrieve admin dashboard KPIs:
-    - Записи сегодня (Today's bookings)
-    - Выручка за месяц (Monthly revenue)
-    - Новые клиенты (New customers count)
-
-    NOTE: This endpoint has no realization yet.
-    """
-    raise HTTPException(status_code=501, detail="Endpoint has no realization yet")
+    service: AnalyticsService = Depends(get_analytics_service),
+) -> DashboardStats:
+    """KPIs in the organization's timezone: today's bookings, this month's revenue of
+    completed visits, new clients this month and today's occupancy (booked / working time)."""
+    return service.dashboard(tenant_id(user))
 
 
-@router.get("/revenue", response_model=RevenueAnalyticsResponse)
+@router.get("/revenue", response_model=RevenueReport)
 def get_revenue_analytics(
-    month: str | None = Query(default=None, description="YYYY-MM"),
+    month: str | None = Query(default=None, description="YYYY-MM (default: current month)"),
     user: CurrentUser = Depends(require_role(ADMIN)),
-) -> RevenueAnalyticsResponse:
-    """
-    Retrieve monthly revenue breakdown for organization admin.
-
-    NOTE: This endpoint has no realization yet.
-    """
-    raise HTTPException(status_code=501, detail="Endpoint has no realization yet")
+    service: AnalyticsService = Depends(get_analytics_service),
+) -> RevenueReport:
+    """Revenue of ``completed`` visits of the month (price snapshots), per service and per day."""
+    return service.revenue(tenant_id(user), month)
 
 
-@router.get("/bookings", response_model=BookingsAnalyticsResponse)
+@router.get("/bookings", response_model=BookingsReport)
 def get_bookings_analytics(
-    from_date: str | None = Query(default=None, description="Start date (YYYY-MM-DD)"),
-    to_date: str | None = Query(default=None, description="End date (YYYY-MM-DD)"),
+    from_date: date | None = Query(default=None, description="Start date (YYYY-MM-DD), default: 1st of the month"),
+    to_date: date | None = Query(default=None, description="End date inclusive (YYYY-MM-DD), default: today"),
     user: CurrentUser = Depends(require_role(ADMIN)),
-) -> BookingsAnalyticsResponse:
-    """
-    Retrieve booking volume and conversion trends for organization admin.
-
-    NOTE: This endpoint has no realization yet.
-    """
-    raise HTTPException(status_code=501, detail="Endpoint has no realization yet")
+    service: AnalyticsService = Depends(get_analytics_service),
+) -> BookingsReport:
+    """Booking counts per status (incl. ``no_show`` and ``expired``) for visits starting in the range."""
+    return service.bookings(tenant_id(user), from_date, to_date)

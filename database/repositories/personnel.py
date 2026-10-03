@@ -3,20 +3,25 @@ from __future__ import annotations
 
 import uuid
 from collections import defaultdict
-from datetime import date, datetime, time
+from datetime import UTC, date, datetime, time
+from typing import Any
 
 from sqlalchemy import and_, delete, func, or_, select
 
 from database.models.booking import BookingRow
+from database.models.catalog import ServiceRow
 from database.models.personnel import (
     PersonnelRow,
     PersonnelServiceRow,
     ScheduleExceptionRow,
     WorkingHoursRow,
 )
+from database.models.user import InvitationRow, UserRow
+from services.exceptions import ConflictError, ValidationError
 from services.pagination import DEFAULT_LIMIT, clamp_limit, decode_cursor, encode_cursor
 
 from .base import BaseSqlRepository
+from .erasure import deactivate_users
 
 
 class SqlPersonnelRepository(BaseSqlRepository):
@@ -72,10 +77,10 @@ class SqlPersonnelRepository(BaseSqlRepository):
             sids = list(service_ids)
             return self._make_dict(row, work_start, work_end, sids)
 
-    def get(self, item_id: uuid.UUID) -> dict | None:
+    def get(self, item_id: uuid.UUID, include_deleted: bool = False) -> dict | None:
         with self._session() as s:
             row = s.get(PersonnelRow, item_id)
-            if row is None:
+            if row is None or (row.deleted_at is not None and not include_deleted):
                 return None
             hours = s.execute(
                 select(WorkingHoursRow)
@@ -103,7 +108,7 @@ class SqlPersonnelRepository(BaseSqlRepository):
         Fixes N+1: retrieves all working hours and assigned services in batch queries.
         """
         limit_val = clamp_limit(limit)
-        stmt = select(PersonnelRow)
+        stmt = select(PersonnelRow).where(PersonnelRow.deleted_at.is_(None))
 
         if organization_id is not None:
             stmt = stmt.where(PersonnelRow.organization_id == organization_id)
@@ -193,7 +198,9 @@ class SqlPersonnelRepository(BaseSqlRepository):
             # 2. Batch fetch personnel rows
             p_rows = list(
                 s.execute(
-                    select(PersonnelRow).where(PersonnelRow.id.in_(personnel_ids))
+                    select(PersonnelRow).where(
+                        PersonnelRow.id.in_(personnel_ids), PersonnelRow.deleted_at.is_(None)
+                    )
                 ).scalars().all()
             )
             personnel_map = {r.id: r for r in p_rows}
@@ -392,6 +399,131 @@ class SqlPersonnelRepository(BaseSqlRepository):
             ).scalar_one_or_none()
             return found is not None
 
+    # ------------------------------------------------------------------
+    # Profile, assigned services, deletion (phase 4)
+    # ------------------------------------------------------------------
+    def update(self, personnel_id: uuid.UUID, changes: dict[str, Any]) -> dict | None:
+        """Partial update of name / bio; ``None`` for an unknown or deleted master."""
+        with self._transaction() as s:
+            row = s.get(PersonnelRow, personnel_id, with_for_update=True)
+            if row is None or row.deleted_at is not None:
+                return None
+            for field in ("name", "bio"):
+                if field in changes:
+                    setattr(row, field, changes[field])
+            s.flush()
+        return self.get(personnel_id)
+
+    def replace_services(
+        self, personnel_id: uuid.UUID, service_ids: set[uuid.UUID]
+    ) -> dict | None:
+        """Make *service_ids* the complete set of services the master performs.
+
+        409 when a service that would be dropped still has live future bookings of
+        this master (open question A.3: forbid instead of cancelling); 422 for a service
+        that is not an active offering of the master's organization.
+        """
+        with self._transaction() as s:
+            row = s.get(PersonnelRow, personnel_id, with_for_update=True)
+            if row is None or row.deleted_at is not None:
+                return None
+            current = set(
+                s.execute(
+                    select(PersonnelServiceRow.service_id).where(
+                        PersonnelServiceRow.personnel_id == personnel_id
+                    )
+                ).scalars()
+            )
+            added = service_ids - current
+            if added:
+                known = set(
+                    s.execute(
+                        select(ServiceRow.id).where(
+                            ServiceRow.id.in_(added),
+                            ServiceRow.organization_id == row.organization_id,
+                            ServiceRow.deleted_at.is_(None),
+                        )
+                    ).scalars()
+                )
+                if known != added:
+                    raise ValidationError("Unknown service for this organization")
+            removed = current - service_ids
+            if removed:
+                self._ensure_no_future_bookings(s, personnel_id, removed)
+                s.execute(
+                    delete(PersonnelServiceRow).where(
+                        PersonnelServiceRow.personnel_id == personnel_id,
+                        PersonnelServiceRow.service_id.in_(removed),
+                    )
+                )
+            for service_id in added:
+                s.add(
+                    PersonnelServiceRow(
+                        organization_id=row.organization_id,
+                        personnel_id=personnel_id,
+                        service_id=service_id,
+                    )
+                )
+        return self.get(personnel_id)
+
+    def remove_service(self, personnel_id: uuid.UUID, service_id: uuid.UUID) -> bool:
+        """Stop assigning one service; ``False`` if it was not assigned."""
+        with self._transaction() as s:
+            row = s.get(PersonnelRow, personnel_id, with_for_update=True)
+            if row is None or row.deleted_at is not None:
+                return False
+            assigned = s.get(PersonnelServiceRow, (row.organization_id, personnel_id, service_id))
+            if assigned is None:
+                return False
+            self._ensure_no_future_bookings(s, personnel_id, {service_id})
+            s.delete(assigned)
+            return True
+
+    def soft_delete(self, personnel_id: uuid.UUID) -> bool:
+        """Retire a master. 409 while live future bookings exist (open question A.3).
+
+        The linked staff account is disabled (and its e-mail freed), pending
+        invitations are withdrawn. Past bookings and reviews stay untouched.
+        """
+        with self._transaction() as s:
+            row = s.get(PersonnelRow, personnel_id, with_for_update=True)
+            if row is None or row.deleted_at is not None:
+                return False
+            self._ensure_no_future_bookings(s, personnel_id, None)
+            row.deleted_at = datetime.now(UTC)
+            s.execute(
+                delete(PersonnelServiceRow).where(PersonnelServiceRow.personnel_id == personnel_id)
+            )
+            s.execute(
+                delete(InvitationRow).where(
+                    InvitationRow.personnel_id == personnel_id,
+                    InvitationRow.accepted_at.is_(None),
+                )
+            )
+            deactivate_users(s, UserRow.personnel_id == personnel_id)
+            return True
+
+    @staticmethod
+    def _ensure_no_future_bookings(
+        s: Any, personnel_id: uuid.UUID, service_ids: set[uuid.UUID] | None
+    ) -> None:
+        stmt = select(BookingRow.id).where(
+            BookingRow.personnel_id == personnel_id,
+            or_(
+                BookingRow.status == "confirmed",
+                and_(BookingRow.status == "held", BookingRow.held_until >= func.now()),
+            ),
+            BookingRow.ends_at > func.now(),
+        )
+        if service_ids is not None:
+            stmt = stmt.where(BookingRow.service_id.in_(service_ids))
+        blocking = list(s.execute(stmt.order_by(BookingRow.starts_at).limit(20)).scalars())
+        if blocking:
+            raise ConflictError(
+                "Active bookings exist; reschedule or cancel them first: "
+                + ", ".join(str(b) for b in blocking)
+            )
+
     @staticmethod
     def _hours_dict(r: WorkingHoursRow) -> dict:
         return {
@@ -423,6 +555,9 @@ class SqlPersonnelRepository(BaseSqlRepository):
             "id": row.id,
             "organization_id": row.organization_id,
             "name": row.name,
+            "bio": row.bio,
+            "rating_avg": float(row.rating_avg or 0),
+            "rating_count": row.rating_count or 0,
             "service_ids": {str(sid) for sid in service_ids},
             "work_start": work_start,
             "work_end": work_end,

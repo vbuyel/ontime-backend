@@ -2,17 +2,22 @@
 from __future__ import annotations
 
 import uuid
+from datetime import datetime
+from typing import Any
 
 from psycopg.errors import UniqueViolation
-from sqlalchemy import and_, or_, select
+from sqlalchemy import and_, delete, func, or_, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import IntegrityError
 
+from database.models.booking import BookingRow
 from database.models.customer import CustomerRow, OrganizationCustomerRow
+from database.models.user import UserRow
 from services.exceptions import ConflictError
 from services.pagination import DEFAULT_LIMIT, clamp_limit, decode_cursor, encode_cursor
 
-from .base import BaseSqlRepository
+from .base import BaseSqlRepository, like_pattern
+from .erasure import anonymize_customers, orphaned_customers
 
 
 class SqlCustomerRepository(BaseSqlRepository):
@@ -44,16 +49,106 @@ class SqlCustomerRepository(BaseSqlRepository):
             raise
 
     def get(self, item_id: uuid.UUID) -> dict | None:
+        """A live profile; an erased (anonymised) one reads as missing."""
         with self._session() as s:
             row = s.get(CustomerRow, item_id)
-            if row is None:
+            if row is None or row.deleted_at is not None:
                 return None
             return self._to_dict(row)
 
     def get_by_phone(self, phone: str) -> dict | None:
         with self._session() as s:
-            row = s.execute(select(CustomerRow).where(CustomerRow.phone == phone)).scalars().first()
+            row = (
+                s.execute(
+                    select(CustomerRow).where(
+                        CustomerRow.phone == phone, CustomerRow.deleted_at.is_(None)
+                    )
+                )
+                .scalars()
+                .first()
+            )
             return self._to_dict(row) if row is not None else None
+
+    def update(
+        self, organization_id: uuid.UUID, customer_id: uuid.UUID, changes: dict[str, Any]
+    ) -> dict | None:
+        """Edit a client of the organization; ``None`` when it is not in its base.
+
+        A profile is global (one person, many businesses). It may only be edited from
+        here while it belongs to nobody else: not to a customer account, not to another
+        organization — otherwise one tenant could rewrite what the others (and the
+        person) see.
+        """
+        try:
+            with self._transaction() as s:
+                link = s.get(OrganizationCustomerRow, (organization_id, customer_id))
+                row = s.get(CustomerRow, customer_id, with_for_update=True)
+                if link is None or row is None or row.deleted_at is not None:
+                    return None
+                has_account = s.execute(
+                    select(UserRow.id).where(UserRow.customer_id == customer_id).limit(1)
+                ).first()
+                other_org = s.execute(
+                    select(OrganizationCustomerRow.organization_id)
+                    .where(
+                        OrganizationCustomerRow.customer_id == customer_id,
+                        OrganizationCustomerRow.organization_id != organization_id,
+                    )
+                    .limit(1)
+                ).first()
+                if has_account or other_org:
+                    raise ConflictError(
+                        "This client has their own account or is shared with another "
+                        "business; only the client can change their data"
+                    )
+                for field in ("first_name", "last_name", "phone", "email"):
+                    if field in changes:
+                        setattr(row, field, changes[field])
+                s.flush()
+                return self._to_dict(row)
+        except IntegrityError as exc:
+            if isinstance(exc.orig, UniqueViolation):
+                raise ConflictError("A customer with this phone already exists") from exc
+            raise
+
+    def remove_from_organization(
+        self, organization_id: uuid.UUID, customer_id: uuid.UUID, now: datetime
+    ) -> bool:
+        """Drop a client from the organization's base; ``False`` if they were not in it.
+
+        409 while the client has live future bookings there. A profile that nobody else
+        uses (no account, no other business) is erased too (GDPR); otherwise only the
+        link goes — the person keeps existing for their other businesses.
+        """
+        with self._transaction() as s:
+            link = s.get(OrganizationCustomerRow, (organization_id, customer_id))
+            if link is None:
+                return False
+            upcoming = s.execute(
+                select(BookingRow.id)
+                .where(
+                    BookingRow.organization_id == organization_id,
+                    BookingRow.customer_id == customer_id,
+                    or_(
+                        BookingRow.status == "confirmed",
+                        and_(BookingRow.status == "held", BookingRow.held_until >= func.now()),
+                    ),
+                    BookingRow.ends_at > func.now(),
+                )
+                .limit(1)
+            ).first()
+            if upcoming:
+                raise ConflictError(
+                    "The client has active bookings; cancel them before deleting the client"
+                )
+            s.execute(
+                delete(OrganizationCustomerRow).where(
+                    OrganizationCustomerRow.organization_id == organization_id,
+                    OrganizationCustomerRow.customer_id == customer_id,
+                )
+            )
+            anonymize_customers(s, orphaned_customers(s, [customer_id]), now)
+            return True
 
     def link_to_organization(self, organization_id: uuid.UUID, customer_id: uuid.UUID) -> bool:
         """Add the customer to the organization's client base. False if already linked."""
@@ -77,6 +172,8 @@ class SqlCustomerRepository(BaseSqlRepository):
         organization_id: uuid.UUID,
         cursor: str | None = None,
         limit: int = DEFAULT_LIMIT,
+        phone: str | None = None,
+        q: str | None = None,
     ) -> tuple[list[dict], str | None]:
         limit_val = clamp_limit(limit)
         stmt = (
@@ -85,8 +182,24 @@ class SqlCustomerRepository(BaseSqlRepository):
                 OrganizationCustomerRow,
                 OrganizationCustomerRow.customer_id == CustomerRow.id,
             )
-            .where(OrganizationCustomerRow.organization_id == organization_id)
+            .where(
+                OrganizationCustomerRow.organization_id == organization_id,
+                CustomerRow.deleted_at.is_(None),
+            )
         )
+        if phone is not None:
+            stmt = stmt.where(CustomerRow.phone == phone)
+        # Every word of ``q`` must hit the first name, last name or e-mail
+        # ("ada love" finds Ada Lovelace); the GIN trigram indexes serve each ILIKE.
+        for word in (q or "").split():
+            pattern = like_pattern(word)
+            stmt = stmt.where(
+                or_(
+                    CustomerRow.first_name.ilike(pattern, escape="\\"),
+                    CustomerRow.last_name.ilike(pattern, escape="\\"),
+                    CustomerRow.email.ilike(pattern, escape="\\"),
+                )
+            )
 
         if cursor:
             cursor_ts, cursor_id = decode_cursor(cursor)

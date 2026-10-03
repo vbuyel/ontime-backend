@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import uuid
 from datetime import date, datetime, time
-from typing import Protocol
+from typing import Any, Protocol
 
 from services.pagination import DEFAULT_LIMIT
 
@@ -18,7 +18,13 @@ class PersonnelStore(Protocol):
         work_start: time,
         work_end: time,
     ) -> dict: ...
-    def get(self, item_id: uuid.UUID) -> dict | None: ...
+    def get(self, item_id: uuid.UUID, include_deleted: bool = False) -> dict | None: ...
+    def update(self, personnel_id: uuid.UUID, changes: dict[str, Any]) -> dict | None: ...
+    def replace_services(
+        self, personnel_id: uuid.UUID, service_ids: set[uuid.UUID]
+    ) -> dict | None: ...
+    def remove_service(self, personnel_id: uuid.UUID, service_id: uuid.UUID) -> bool: ...
+    def soft_delete(self, personnel_id: uuid.UUID) -> bool: ...
     def list_all(
         self,
         organization_id: uuid.UUID | None = None,

@@ -15,6 +15,7 @@ class EmailTemplate(StrEnum):
     WELCOME = "welcome"
     PASSWORD_RESET = "password_reset"
     INVITATION = "invitation"
+    EMAIL_CHANGE = "email_change"
 
 
 class EmailMessage(BaseModel):

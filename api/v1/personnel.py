@@ -4,9 +4,9 @@ from __future__ import annotations
 import uuid
 from datetime import date
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, Query
 
-from api.dependencies import get_optional_user, get_personnel_service
+from api.dependencies import get_optional_user, get_personnel_service, get_review_service
 from api.guards import ADMIN, STAFF, ensure_same_organization, require_role, tenant_id
 from services.auth.models import CurrentUser
 from services.exceptions import NotFoundError
@@ -14,12 +14,16 @@ from services.pagination import DEFAULT_LIMIT, MAX_LIMIT, Page
 from services.personnel.models import (
     Personnel,
     PersonnelCreate,
+    PersonnelServicesReplace,
+    PersonnelUpdate,
     ScheduleException,
     ScheduleExceptionCreate,
     WorkingHours,
     WorkingHoursReplace,
 )
 from services.personnel.service import PersonnelService
+from services.reviews.models import PublicReview
+from services.reviews.service import ReviewService
 
 router = APIRouter(prefix="/personnel", tags=["personnel"])
 
@@ -65,17 +69,72 @@ def get_personnel(
     return service.get(str(personnel_id))
 
 
+@router.patch("/{personnel_id}", response_model=Personnel)
+def update_personnel(
+    personnel_id: uuid.UUID,
+    data: PersonnelUpdate,
+    user: CurrentUser = Depends(require_role(ADMIN)),
+    service: PersonnelService = Depends(get_personnel_service),
+) -> Personnel:
+    """Partial update of the master's name / bio."""
+    pid = _own_personnel(service, user, personnel_id)
+    return service.update(pid, data.changes())
+
+
 @router.delete("/{personnel_id}", status_code=204)
 def delete_personnel(
     personnel_id: uuid.UUID,
     user: CurrentUser = Depends(require_role(ADMIN)),
+    service: PersonnelService = Depends(get_personnel_service),
 ) -> None:
-    """
-    Delete / deactivate a personnel member (soft delete).
+    """Retire a master (soft delete); their staff account is disabled.
 
-    NOTE: This endpoint has no realization yet.
+    409 (listing the bookings) while the master has active future bookings — reschedule
+    or cancel them first (open question A.3).
     """
-    raise HTTPException(status_code=501, detail="Endpoint has no realization yet")
+    pid = _own_personnel(service, user, personnel_id)
+    service.delete(pid)
+
+
+@router.put("/{personnel_id}/services", response_model=Personnel)
+def replace_personnel_services(
+    personnel_id: uuid.UUID,
+    data: PersonnelServicesReplace,
+    user: CurrentUser = Depends(require_role(ADMIN)),
+    service: PersonnelService = Depends(get_personnel_service),
+) -> Personnel:
+    """Replace the whole set of services the master performs.
+
+    422 for a service outside the organization; 409 if a removed service still has
+    active future bookings with this master.
+    """
+    pid = _own_personnel(service, user, personnel_id)
+    return service.replace_services(pid, data.service_ids)
+
+
+@router.delete("/{personnel_id}/services/{service_id}", status_code=204)
+def unassign_service_from_personnel(
+    personnel_id: uuid.UUID,
+    service_id: uuid.UUID,
+    user: CurrentUser = Depends(require_role(ADMIN)),
+    service: PersonnelService = Depends(get_personnel_service),
+) -> None:
+    """Stop assigning one service to the master (409 with active future bookings)."""
+    pid = _own_personnel(service, user, personnel_id)
+    service.remove_service(pid, str(service_id))
+
+
+@router.get("/{personnel_id}/reviews", response_model=Page[PublicReview])
+def list_personnel_reviews(
+    personnel_id: uuid.UUID,
+    cursor: str | None = None,
+    limit: int = Query(default=DEFAULT_LIMIT, ge=1, le=MAX_LIMIT),
+    personnel: PersonnelService = Depends(get_personnel_service),
+    reviews: ReviewService = Depends(get_review_service),
+) -> Page[PublicReview]:
+    """Published reviews of a master, newest first (public). The author is a first name."""
+    member = personnel.get(str(personnel_id))
+    return reviews.list_for_personnel(member.id, cursor=cursor, limit=limit)
 
 
 # --------------------------------------------------------------- working hours
@@ -153,17 +212,3 @@ def delete_schedule_exception(
     """Delete a schedule exception (vacation / day-off override) for personnel."""
     pid = _own_personnel(service, user, personnel_id)
     service.delete_schedule_exception(pid, str(exception_id))
-
-
-@router.delete("/{personnel_id}/services/{service_id}", status_code=204)
-def unassign_service_from_personnel(
-    personnel_id: uuid.UUID,
-    service_id: uuid.UUID,
-    user: CurrentUser = Depends(require_role(ADMIN)),
-) -> None:
-    """
-    Unassign an offered service from personnel.
-
-    NOTE: This endpoint has no realization yet.
-    """
-    raise HTTPException(status_code=501, detail="Endpoint has no realization yet")

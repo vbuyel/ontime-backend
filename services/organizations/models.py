@@ -6,6 +6,8 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import BaseModel, Field, field_validator
 
+from services.shared.patch import PatchModel
+
 SLOT_STEPS = (5, 10, 15, 20, 30, 60)
 
 
@@ -31,6 +33,20 @@ class Organization(OrganizationCreate):
     id: str
     slot_step_minutes: int = 15
     min_lead_minutes: int = 0
+
+
+class OrganizationUpdate(PatchModel):
+    """``PATCH /organizations/me``: profile and booking settings (all optional)."""
+
+    name: str | None = Field(default=None, min_length=1, max_length=200)
+    timezone: str | None = None
+    slot_step_minutes: Literal[5, 10, 15, 20, 30, 60] | None = None
+    min_lead_minutes: int | None = Field(default=None, ge=0, le=60 * 24 * 30)
+
+    @field_validator("timezone")
+    @classmethod
+    def _valid_timezone(cls, value: str | None) -> str | None:
+        return validate_timezone(value) if value is not None else None
 
 
 class OrganizationSettingsUpdate(BaseModel):

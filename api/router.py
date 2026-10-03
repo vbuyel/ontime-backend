@@ -16,6 +16,7 @@ from .v1.integrations import router as integration_router
 from .v1.notifications import router as notification_router
 from .v1.organizations import router as organization_router
 from .v1.personnel import router as personnel_router
+from .v1.reviews import router as review_router
 
 # Unified v1 router
 api_v1_router = APIRouter()
@@ -27,6 +28,7 @@ api_v1_router.include_router(customer_router)
 api_v1_router.include_router(personnel_router)
 api_v1_router.include_router(availability_router)
 api_v1_router.include_router(booking_router)
+api_v1_router.include_router(review_router)
 api_v1_router.include_router(notification_router)
 api_v1_router.include_router(integration_router)
 api_v1_router.include_router(audit_router)

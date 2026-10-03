@@ -8,9 +8,11 @@ from psycopg.errors import UniqueViolation
 from sqlalchemy import delete, or_, select, update
 from sqlalchemy.exc import IntegrityError
 
+from database.models.booking import BookingRow
 from database.models.customer import CustomerRow
 from database.models.organization import OrganizationRow
 from database.models.user import (
+    EmailChangeTokenRow,
     InvitationRow,
     PasswordResetTokenRow,
     RefreshTokenRow,
@@ -19,6 +21,7 @@ from database.models.user import (
 from services.exceptions import ConflictError, NotFoundError
 
 from .base import BaseSqlRepository
+from .erasure import anonymize_customers, cancel_active_bookings, deactivate_users
 from .outbox import outbox_event
 
 
@@ -175,10 +178,10 @@ class SqlUserRepository(BaseSqlRepository):
                 raise conflict from exc
             raise
 
-    def get_by_id(self, user_id: uuid.UUID) -> dict | None:
+    def get_by_id(self, user_id: uuid.UUID, with_password: bool = False) -> dict | None:
         with self._session() as s:
             row = s.get(UserRow, user_id)
-            return self._user_dict(row) if row is not None else None
+            return self._user_dict(row, with_password=with_password) if row is not None else None
 
     def get_by_email(self, email: str) -> dict | None:
         with self._session() as s:
@@ -197,6 +200,118 @@ class SqlUserRepository(BaseSqlRepository):
             row = s.get(UserRow, user_id)
             if row:
                 row.hashed_password = hashed_password
+
+    def delete_account(self, user_id: uuid.UUID, now: datetime) -> bool:
+        """Close an account (``DELETE /auth/me``); ``False`` if it is already closed.
+
+        * the last active admin of an organization cannot leave (409) — the business
+          has to be deleted instead;
+        * a customer is erased (GDPR): live bookings are cancelled, the profile is
+          anonymised; bookings and payments keep pointing at the anonymised row;
+        * in every case the account is disabled, its e-mail freed, sessions revoked.
+        """
+        with self._transaction() as s:
+            row = s.get(UserRow, user_id, with_for_update=True)
+            if row is None or not row.is_active:
+                return False
+            if row.role == "admin":
+                others = s.execute(
+                    select(UserRow.id)
+                    .where(
+                        UserRow.organization_id == row.organization_id,
+                        UserRow.role == "admin",
+                        UserRow.is_active.is_(True),
+                        UserRow.id != row.id,
+                    )
+                    .limit(1)
+                ).first()
+                if others is None:
+                    raise ConflictError(
+                        "You are the last administrator of the organization; "
+                        "delete the organization instead"
+                    )
+            if row.role == "customer" and row.customer_id is not None:
+                cancel_active_bookings(
+                    s,
+                    BookingRow.customer_id == row.customer_id,
+                    now=now,
+                    cancelled_by="customer",
+                    reason="account_deleted",
+                )
+                anonymize_customers(s, [row.customer_id], now)
+            deactivate_users(s, UserRow.id == user_id)
+            return True
+
+    # ------------------------------------------------------------------
+    # E-mail change (confirmed from the new address)
+    # ------------------------------------------------------------------
+    def add_email_change_token(
+        self,
+        token_id: uuid.UUID,
+        user_id: uuid.UUID,
+        new_email: str,
+        token_hash: str,
+        expires_at: datetime,
+    ) -> None:
+        with self._transaction() as s:
+            # A newer request supersedes the older ones.
+            s.execute(
+                delete(EmailChangeTokenRow).where(
+                    EmailChangeTokenRow.user_id == user_id, EmailChangeTokenRow.used.is_(False)
+                )
+            )
+            s.add(
+                EmailChangeTokenRow(
+                    id=token_id,
+                    user_id=user_id,
+                    new_email=new_email,
+                    token_hash=token_hash,
+                    expires_at=expires_at,
+                )
+            )
+
+    def confirm_email_change(self, token_hash: str) -> dict | None:
+        """Apply a pending e-mail change; ``None`` for an unknown / used / expired token.
+
+        Atomic: the token is consumed, the user (and, for customers, the profile used
+        for booking e-mails) gets the new address, and every session is revoked.
+        """
+        try:
+            with self._transaction() as s:
+                token = s.execute(
+                    select(EmailChangeTokenRow)
+                    .where(
+                        EmailChangeTokenRow.token_hash == token_hash,
+                        EmailChangeTokenRow.used.is_(False),
+                        EmailChangeTokenRow.expires_at > datetime.now(UTC),
+                    )
+                    .with_for_update()
+                ).scalar_one_or_none()
+                if token is None:
+                    return None
+                user = s.get(UserRow, token.user_id, with_for_update=True)
+                if user is None or not user.is_active:
+                    return None
+                token.used = True
+                user.email = token.new_email
+                if user.customer_id is not None:
+                    s.execute(
+                        update(CustomerRow)
+                        .where(CustomerRow.id == user.customer_id)
+                        .values(email=token.new_email)
+                    )
+                s.execute(
+                    update(RefreshTokenRow)
+                    .where(RefreshTokenRow.user_id == user.id, RefreshTokenRow.revoked.is_(False))
+                    .values(revoked=True)
+                )
+                s.flush()
+                return self._user_dict(user)
+        except IntegrityError as exc:
+            conflict = _conflict_from(exc)
+            if conflict:
+                raise conflict from exc
+            raise
 
     # ------------------------------------------------------------------
     # Refresh tokens
@@ -327,9 +442,18 @@ class SqlUserRepository(BaseSqlRepository):
                     )
                 )
             )
+            email_change = s.execute(
+                delete(EmailChangeTokenRow).where(
+                    or_(
+                        EmailChangeTokenRow.expires_at < cutoff,
+                        EmailChangeTokenRow.used.is_(True),
+                    )
+                )
+            )
             return {
                 "refresh_tokens": refresh.rowcount or 0,  # type: ignore[attr-defined]
                 "password_reset_tokens": reset.rowcount or 0,  # type: ignore[attr-defined]
+                "email_change_tokens": email_change.rowcount or 0,  # type: ignore[attr-defined]
             }
 
     # ------------------------------------------------------------------

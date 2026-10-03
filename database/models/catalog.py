@@ -31,6 +31,13 @@ class ServiceRow(Base):
         CheckConstraint("duration_minutes > 0", name="ck_services_duration"),
         Index("ix_services_organization_active", "organization_id", "active"),
         Index("ix_services_org_created_id", "organization_id", "created_at", "id"),
+        # Substring search (``ILIKE '%q%'``) on the name.
+        Index(
+            "ix_services_name_trgm",
+            "name",
+            postgresql_using="gin",
+            postgresql_ops={"name": "gin_trgm_ops"},
+        ),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
@@ -43,6 +50,7 @@ class ServiceRow(Base):
     currency: Mapped[str] = mapped_column(String(3), nullable=False, default="USD")
     version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
     active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=text("now()")
     )

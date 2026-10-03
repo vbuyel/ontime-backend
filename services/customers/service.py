@@ -11,11 +11,14 @@ can never see another tenant's clients.
 from __future__ import annotations
 
 import uuid
+from datetime import UTC, datetime
+from typing import Any
 
-from services.exceptions import ConflictError, NotFoundError
+from services.exceptions import ConflictError, NotFoundError, ValidationError
 from services.pagination import DEFAULT_LIMIT, Page
 
 from .models import Customer, CustomerCreate
+from .phone import normalize_phone
 from .protocols import CustomerStore
 
 
@@ -67,6 +70,24 @@ class CustomerService:
             raise NotFoundError("Customer not found")
         return self.get(item_id)
 
+    def update(self, organization_id: str, item_id: str, changes: dict[str, Any]) -> Customer:
+        """Edit a client of the organization (see the repository for the sharing rule)."""
+        pk = _parse_uuid(item_id)
+        raw = (
+            self._store.update(uuid.UUID(organization_id), pk, changes) if pk is not None else None
+        )
+        if raw is None:
+            raise NotFoundError("Customer not found")
+        return self._to_domain(raw)
+
+    def delete(self, organization_id: str, item_id: str) -> None:
+        """Remove a client from the organization's base (erasing the profile if orphaned)."""
+        pk = _parse_uuid(item_id)
+        if pk is None or not self._store.remove_from_organization(
+            uuid.UUID(organization_id), pk, datetime.now(UTC)
+        ):
+            raise NotFoundError("Customer not found")
+
     def ensure_linked(self, organization_id: str, customer_id: str) -> None:
         """Idempotently add an existing customer to an organization's client base."""
         self._store.link_to_organization(uuid.UUID(organization_id), uuid.UUID(customer_id))
@@ -76,9 +97,22 @@ class CustomerService:
         organization_id: str,
         cursor: str | None = None,
         limit: int = DEFAULT_LIMIT,
+        phone: str | None = None,
+        q: str | None = None,
     ) -> Page[Customer]:
+        """Clients of the organization; ``phone`` is an exact match after E.164 normalisation."""
+        normalized: str | None = None
+        if phone is not None:
+            try:
+                normalized = normalize_phone(phone)
+            except ValueError as exc:
+                raise ValidationError(str(exc)) from None
         items, next_cursor = self._store.list_for_organization(
-            uuid.UUID(organization_id), cursor=cursor, limit=limit
+            uuid.UUID(organization_id),
+            cursor=cursor,
+            limit=limit,
+            phone=normalized,
+            q=(q or "").strip() or None,
         )
         return Page(
             items=[self._to_domain(r) for r in items],

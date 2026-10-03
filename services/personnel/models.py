@@ -5,6 +5,7 @@ from datetime import date, time
 
 from pydantic import BaseModel, Field, model_validator
 
+from services.shared.patch import PatchModel
 from services.shared.types import UUIDStr
 
 
@@ -24,6 +25,22 @@ class PersonnelCreate(BaseModel):
 
 class Personnel(PersonnelCreate):
     id: str
+    bio: str = ""
+    rating_avg: float = 0.0
+    rating_count: int = 0
+
+
+class PersonnelUpdate(PatchModel):
+    """``PATCH /personnel/{id}``."""
+
+    name: str | None = Field(default=None, min_length=1, max_length=200)
+    bio: str | None = Field(default=None, max_length=2000)
+
+
+class PersonnelServicesReplace(BaseModel):
+    """``PUT /personnel/{id}/services``: the complete set of services the master performs."""
+
+    service_ids: set[UUIDStr]
 
 
 class WorkingHoursEntry(BaseModel):

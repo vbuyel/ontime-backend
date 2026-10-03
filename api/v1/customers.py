@@ -1,12 +1,12 @@
 """Customer API v1 endpoints (the client base of the caller's organization)."""
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, Query
 
 from api.dependencies import get_customer_service
 from api.guards import ADMIN, STAFF, require_role, tenant_id
 from services.auth.models import CurrentUser
-from services.customers.models import Customer, CustomerCreate
+from services.customers.models import Customer, CustomerCreate, CustomerUpdate
 from services.customers.service import CustomerService
 from services.pagination import DEFAULT_LIMIT, MAX_LIMIT, Page
 
@@ -24,12 +24,18 @@ def create_customer(
 
 @router.get("", response_model=Page[Customer])
 def list_customers(
+    phone: str | None = Query(default=None, description="Exact phone (any format, normalised)"),
+    q: str | None = Query(default=None, max_length=100, description="Name / e-mail substring"),
     cursor: str | None = None,
     limit: int = Query(default=DEFAULT_LIMIT, ge=1, le=MAX_LIMIT),
     user: CurrentUser = Depends(require_role(ADMIN, STAFF)),
     service: CustomerService = Depends(get_customer_service),
 ) -> Page[Customer]:
-    return service.list_for_organization(tenant_id(user), cursor=cursor, limit=limit)
+    """Clients of the caller's organization. ``phone`` is an exact match after E.164
+    normalisation; ``q`` matches every word against first name, last name or e-mail."""
+    return service.list_for_organization(
+        tenant_id(user), cursor=cursor, limit=limit, phone=phone, q=q
+    )
 
 
 @router.get("/{customer_id}", response_model=Customer)
@@ -41,14 +47,30 @@ def get_customer(
     return service.get_for_organization(tenant_id(user), customer_id)
 
 
+@router.patch("/{customer_id}", response_model=Customer)
+def update_customer(
+    customer_id: str,
+    data: CustomerUpdate,
+    user: CurrentUser = Depends(require_role(ADMIN, STAFF)),
+    service: CustomerService = Depends(get_customer_service),
+) -> Customer:
+    """Partial update (``email: null`` clears it).
+
+    409 if the phone is taken, or if the client has their own account / is also a client
+    of another business — a shared profile is edited by the client only.
+    """
+    return service.update(tenant_id(user), customer_id, data.changes())
+
+
 @router.delete("/{customer_id}", status_code=204)
 def delete_customer(
     customer_id: str,
     user: CurrentUser = Depends(require_role(ADMIN)),
+    service: CustomerService = Depends(get_customer_service),
 ) -> None:
-    """
-    Delete customer profile (GDPR-compliant deletion or anonymization).
+    """Remove a client from the organization's base.
 
-    NOTE: This endpoint has no realization yet.
+    409 while the client has active bookings. A profile used by nobody else is erased
+    (GDPR) and its phone number is freed; a shared one just leaves this business.
     """
-    raise HTTPException(status_code=501, detail="Endpoint has no realization yet")
+    service.delete(tenant_id(user), customer_id)

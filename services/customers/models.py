@@ -3,6 +3,8 @@ from __future__ import annotations
 
 from pydantic import BaseModel, Field, field_validator
 
+from services.shared.patch import PatchModel
+
 from .phone import normalize_phone
 
 
@@ -26,3 +28,19 @@ class Customer(BaseModel):
     last_name: str
     phone: str
     email: str | None = None
+
+
+class CustomerUpdate(PatchModel):
+    """``PATCH /customers/{id}``; ``email: null`` clears the address."""
+
+    nullable_fields = frozenset({"email"})
+
+    first_name: str | None = Field(default=None, min_length=1, max_length=100)
+    last_name: str | None = Field(default=None, min_length=1, max_length=100)
+    phone: str | None = Field(default=None, min_length=7)
+    email: str | None = Field(default=None, max_length=320)
+
+    @field_validator("phone")
+    @classmethod
+    def _normalize_phone(cls, value: str | None) -> str | None:
+        return normalize_phone(value) if value is not None else None

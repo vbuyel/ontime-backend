@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import uuid
 from datetime import date, datetime, time
+from decimal import Decimal
 
 from sqlalchemy import (
     Boolean,
@@ -13,6 +14,7 @@ from sqlalchemy import (
     ForeignKeyConstraint,
     Index,
     Integer,
+    Numeric,
     String,
     Text,
     Time,
@@ -39,6 +41,14 @@ class PersonnelRow(Base):
     )
     name: Mapped[str] = mapped_column(String(200), nullable=False)
     bio: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    # Denormalised review aggregates, recomputed in the transaction of every review change.
+    rating_avg: Mapped[Decimal] = mapped_column(
+        Numeric(3, 2), nullable=False, default=0, server_default=text("0")
+    )
+    rating_count: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default=text("0")
+    )
+    deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=text("now()")
     )

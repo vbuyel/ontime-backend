@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import uuid
 from datetime import UTC, date, datetime, time, timedelta
+from typing import Any
 from zoneinfo import ZoneInfo
 
 from services.exceptions import ConflictError, NotFoundError
@@ -39,15 +40,41 @@ class PersonnelService:
         )
         return self._to_domain(raw)
 
-    def get(self, item_id: str) -> Personnel:
+    def get(self, item_id: str, *, include_deleted: bool = False) -> Personnel:
+        """A live master; retired ones are 404 unless ``include_deleted`` (e-mail context)."""
         try:
             pk = uuid.UUID(item_id)
         except ValueError:
             raise NotFoundError("Personnel not found") from None
-        raw = self._store.get(pk)
+        raw = self._store.get(pk, include_deleted=include_deleted)
         if raw is None:
             raise NotFoundError("Personnel not found") from None
         return self._to_domain(raw)
+
+    def update(self, item_id: str, changes: dict[str, Any]) -> Personnel:
+        raw = self._store.update(self._require_uuid(item_id), changes)
+        if raw is None:
+            raise NotFoundError("Personnel not found")
+        return self._to_domain(raw)
+
+    def replace_services(self, item_id: str, service_ids: set[str]) -> Personnel:
+        """Replace the master's services; 409 if a removed one has live future bookings."""
+        raw = self._store.replace_services(
+            self._require_uuid(item_id), {uuid.UUID(sid) for sid in service_ids}
+        )
+        if raw is None:
+            raise NotFoundError("Personnel not found")
+        return self._to_domain(raw)
+
+    def remove_service(self, item_id: str, service_id: str) -> None:
+        sid = self._parse_uuid(service_id)
+        if sid is None or not self._store.remove_service(self._require_uuid(item_id), sid):
+            raise NotFoundError("Service is not assigned to this master")
+
+    def delete(self, item_id: str) -> None:
+        """Retire a master; 409 while live future bookings exist (open question A.3)."""
+        if not self._store.soft_delete(self._require_uuid(item_id)):
+            raise NotFoundError("Personnel not found")
 
     def list_all(
         self,
@@ -199,6 +226,9 @@ class PersonnelService:
             id=str(raw["id"]),
             organization_id=str(raw["organization_id"]),
             name=raw["name"],
+            bio=raw.get("bio", ""),
+            rating_avg=raw.get("rating_avg", 0.0),
+            rating_count=raw.get("rating_count", 0),
             service_ids={str(sid) for sid in raw["service_ids"]},
             work_start=raw["work_start"],
             work_end=raw["work_end"],

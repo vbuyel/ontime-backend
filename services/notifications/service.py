@@ -180,6 +180,15 @@ class NotificationService:
             dedupe_key=f"password_reset:{uuid.uuid4()}",
         )
 
+    def queue_email_change(self, to_email: str, confirm_link: str, expiry_hours: int) -> None:
+        self.queue_email(
+            kind="auth.email_change",
+            to_email=to_email,
+            template=EmailTemplate.EMAIL_CHANGE,
+            context={"confirm_link": confirm_link, "expiry_hours": expiry_hours},
+            dedupe_key=f"email_change:{uuid.uuid4()}",
+        )
+
     def queue_invitation(
         self,
         to_email: str,
@@ -288,7 +297,7 @@ class NotificationService:
         if self._catalog is None:
             return service_id
         try:
-            return self._catalog.get(service_id).name
+            return self._catalog.get(service_id, include_deleted=True).name
         except DomainError:
             return service_id
 
@@ -296,7 +305,7 @@ class NotificationService:
         if self._personnel is None:
             return personnel_id
         try:
-            return self._personnel.get(personnel_id).name
+            return self._personnel.get(personnel_id, include_deleted=True).name
         except DomainError:
             return personnel_id
 
@@ -304,7 +313,7 @@ class NotificationService:
         if self._organizations is None or not isinstance(organization_id, str):
             return None
         try:
-            return ZoneInfo(self._organizations.get(organization_id).timezone)
+            return ZoneInfo(self._organizations.get(organization_id, include_deleted=True).timezone)
         except (DomainError, ValueError, OSError):
             return None
 

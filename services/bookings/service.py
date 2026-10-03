@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import contextlib
 import uuid
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
@@ -232,7 +232,16 @@ class BookingService:
         limit: int = DEFAULT_LIMIT,
         customer_id: str | None = None,
         personnel_id: str | None = None,
+        statuses: Sequence[BookingStatus] | None = None,
+        starts_from: datetime | None = None,
+        starts_to: datetime | None = None,
     ) -> Page[Booking]:
+        """Bookings in calendar order (by start time). ``starts_from`` inclusive, ``starts_to`` exclusive."""
+        for bound in (starts_from, starts_to):
+            if bound is not None and bound.tzinfo is None:
+                raise ValidationError("from/to must include a timezone")
+        if starts_from and starts_to and starts_from >= starts_to:
+            raise ValidationError("'from' must be earlier than 'to'")
         org_uuid = uuid.UUID(organization_id) if organization_id else None
         items, next_cursor = self._store.list_all(
             organization_id=org_uuid,
@@ -240,6 +249,9 @@ class BookingService:
             limit=limit,
             customer_id=uuid.UUID(customer_id) if customer_id else None,
             personnel_id=uuid.UUID(personnel_id) if personnel_id else None,
+            statuses=[s.value for s in statuses] if statuses else None,
+            starts_from=starts_from,
+            starts_to=starts_to,
         )
         return Page(
             items=[self._to_domain(r) for r in items],

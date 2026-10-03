@@ -10,14 +10,38 @@ from sqlalchemy.orm import Mapped, mapped_column
 from database.base import Base
 
 
+def _trgm(column: str) -> Index:
+    return Index(
+        f"ix_customer_profiles_{column}_trgm",
+        column,
+        postgresql_using="gin",
+        postgresql_ops={column: "gin_trgm_ops"},
+    )
+
+
 class CustomerRow(Base):
     __tablename__ = "customer_profiles"
+    __table_args__ = (
+        # One live profile per phone. An erased profile (``deleted_at``) is anonymised
+        # and no longer blocks the number.
+        Index(
+            "uq_customer_profiles_phone_active",
+            "phone",
+            unique=True,
+            postgresql_where=text("deleted_at IS NULL"),
+        ),
+        # Substring search (``q``) over name and e-mail.
+        _trgm("first_name"),
+        _trgm("last_name"),
+        _trgm("email"),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
     first_name: Mapped[str] = mapped_column(String(100), nullable=False)
     last_name: Mapped[str] = mapped_column(String(100), nullable=False)
-    phone: Mapped[str] = mapped_column(String(32), nullable=False, unique=True)
+    phone: Mapped[str] = mapped_column(String(32), nullable=False)
     email: Mapped[str | None] = mapped_column(String(320), nullable=True)
+    deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=text("now()")
     )
