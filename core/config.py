@@ -26,6 +26,14 @@ class Settings(BaseSettings):
     # How long a freshly created ``held`` booking blocks its slot (minutes).
     booking_hold_ttl_minutes: int = Field(default=15, ge=1)
 
+    # Background worker (outbox relay, e-mail queue, scheduled jobs).
+    worker_poll_interval_seconds: float = Field(default=2.0, gt=0)
+    outbox_batch_size: int = Field(default=100, ge=1)
+    outbox_max_attempts: int = Field(default=8, ge=1)  # then dead-letter
+    outbox_retention_days: int = Field(default=30, ge=1)
+    email_batch_size: int = Field(default=20, ge=1)
+    email_max_attempts: int = Field(default=8, ge=1)  # then status 'failed'
+
     # Rate limiting. "memory://" counts per worker process -> run a single worker
     # or point this at Redis (e.g. "redis://redis:6379/0") in production.
     rate_limit_enabled: bool = True

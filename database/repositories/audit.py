@@ -5,6 +5,7 @@ import uuid
 from datetime import datetime
 
 from sqlalchemy import and_, or_, select
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from database.models.audit import AuditLogRow
 from services.pagination import DEFAULT_LIMIT, clamp_limit, decode_cursor, encode_cursor
@@ -23,23 +24,27 @@ class SqlAuditRepository(BaseSqlRepository):
         occurred_at: datetime,
         organization_id: uuid.UUID | None = None,
     ) -> dict:
-        row = AuditLogRow(
-            id=entry_id,
-            organization_id=organization_id,
-            event=event_name,
-            data=data,
-            occurred_at=occurred_at,
-        )
+        # ``entry_id`` is the outbox event id for relayed events: a redelivery hits the
+        # primary key and is a no-op (idempotent handler).
         with self._transaction() as s:
-            s.add(row)
-            s.flush()
-            return {
-                "id": row.id,
-                "event": row.event,
-                "data": row.data,
-                "occurred_at": row.occurred_at,
-                "organization_id": row.organization_id,
-            }
+            s.execute(
+                pg_insert(AuditLogRow)
+                .values(
+                    id=entry_id,
+                    organization_id=organization_id,
+                    event=event_name,
+                    data=data,
+                    occurred_at=occurred_at,
+                )
+                .on_conflict_do_nothing(index_elements=["id"])
+            )
+        return {
+            "id": entry_id,
+            "event": event_name,
+            "data": data,
+            "occurred_at": occurred_at,
+            "organization_id": organization_id,
+        }
 
     def list_all(
         self,

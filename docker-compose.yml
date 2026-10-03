@@ -1,3 +1,19 @@
+# Settings shared by every container that runs the application code.
+x-app-env: &app-env
+  DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-on_time_user}:${POSTGRES_PASSWORD:-on_time_password}@db:5432/${POSTGRES_DB:-on_time}
+  APP_ENV: ${APP_ENV:-production}
+  CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:3000}
+  SECRET_KEY: ${SECRET_KEY:?SECRET_KEY is required}
+  JWT_ALGORITHM: ${JWT_ALGORITHM:-HS256}
+  FRONTEND_URL: ${FRONTEND_URL:-http://localhost:3000}
+  SMTP_HOST: ${SMTP_HOST:-mailpit}
+  SMTP_PORT: ${SMTP_PORT:-1025}
+  SMTP_USERNAME: ${SMTP_USERNAME:-}
+  SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+  SMTP_FROM_EMAIL: ${SMTP_FROM_EMAIL:-noreply@ontime.app}
+  SMTP_USE_TLS: ${SMTP_USE_TLS:-false}
+  SMTP_USE_SSL: ${SMTP_USE_SSL:-false}
+
 services:
   db:
     image: postgres:16-alpine
@@ -41,6 +57,20 @@ services:
       MP_MAX_MESSAGES: 500
       MP_DATABASE: ""
 
+  # One-shot: apply migrations once, before anything that uses the schema starts.
+  migrate:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: on_time_migrate
+    restart: "no"
+    command: ["alembic", "upgrade", "head"]
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      <<: *app-env
+
   backend:
     build:
       context: .
@@ -50,26 +80,17 @@ services:
     depends_on:
       db:
         condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
       mailpit:
         condition: service_started
     environment:
-      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-on_time_user}:${POSTGRES_PASSWORD:-on_time_password}@db:5432/${POSTGRES_DB:-on_time}
-      APP_ENV: ${APP_ENV:-production}
-      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:3000}
-      SECRET_KEY: ${SECRET_KEY:?SECRET_KEY is required}
-      JWT_ALGORITHM: ${JWT_ALGORITHM:-HS256}
-      FRONTEND_URL: ${FRONTEND_URL:-http://localhost:3000}
-      SMTP_HOST: ${SMTP_HOST:-mailpit}
-      SMTP_PORT: ${SMTP_PORT:-1025}
-      SMTP_USERNAME: ${SMTP_USERNAME:-}
-      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
-      SMTP_FROM_EMAIL: ${SMTP_FROM_EMAIL:-noreply@ontime.app}
-      SMTP_USE_TLS: ${SMTP_USE_TLS:-false}
-      SMTP_USE_SSL: ${SMTP_USE_SSL:-false}
+      <<: *app-env
     ports:
       - "${BACKEND_PORT:-8000}:8000"
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:8000/api/v1/health"]
+      # Readiness: fails (503) while the database is unreachable.
+      test: ["CMD", "curl", "-f", "http://localhost:8000/api/v1/health/ready"]
       interval: 10s
       timeout: 5s
       retries: 3
@@ -85,6 +106,28 @@ services:
           memory: 8G
         reservations:
           memory: 256M
+
+  # Background processes (outbox relay, e-mail queue, scheduled jobs). Same image and
+  # code as the API. Safe to run more than one: queues use SKIP LOCKED and scheduled
+  # jobs take a PostgreSQL advisory lock.
+  worker:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: on_time_worker
+    restart: unless-stopped
+    command: ["python", "-m", "workers"]
+    depends_on:
+      db:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+      mailpit:
+        condition: service_started
+    environment:
+      <<: *app-env
+    stop_grace_period: 30s
+    mem_limit: 1g
 
 volumes:
   postgres_data:

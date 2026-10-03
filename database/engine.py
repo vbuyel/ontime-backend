@@ -23,6 +23,8 @@ def _build_engine() -> Engine:
         # Drop and re-establish stale connections transparently.
         pool_pre_ping=True,
         isolation_level="READ COMMITTED",
+        # Fail fast when the database is unreachable (readiness probe, worker loop).
+        connect_args={"connect_timeout": 5},
     )
 
 

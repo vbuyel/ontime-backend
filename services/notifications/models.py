@@ -8,7 +8,9 @@ from pydantic import BaseModel
 
 class Notification(BaseModel):
     id: str
-    booking_id: str
+    booking_id: str | None
     organization_id: str | None
     kind: str
+    channel: str = "internal"
+    status: str = "sent"
     created_at: datetime

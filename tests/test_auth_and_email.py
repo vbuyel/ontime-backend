@@ -138,12 +138,29 @@ def test_notification_service_dispatches_email_on_event():
         name="booking.confirmed",
         data={"booking_id": str(uuid.uuid4()), "organization_id": str(uuid.uuid4())},
         occurred_at=datetime.now(UTC),
+        id=str(uuid.uuid4()),
     )
 
     notif_svc.handle(event)
 
-    # Verification: DB record was added AND email was sent
-    assert mock_notif_store.add.called is True
+    # Handling only RECORDS the notification and QUEUES the e-mail — no SMTP here.
+    assert sender.sent_messages == []
+    channels = [call.kwargs["channel"] for call in mock_notif_store.add.call_args_list]
+    assert channels == ["internal", "email"]
+    email_call = mock_notif_store.add.call_args_list[1]
+    assert email_call.kwargs["status"] == "queued"
+    assert email_call.kwargs["recipient"] == "jane.doe@example.com"
+    assert email_call.kwargs["dedupe_key"] == f"{event.id}:email"
+
+    # The worker later sends the queued row.
+    row = {
+        "id": uuid.uuid4(),
+        "kind": event.name,
+        "recipient": email_call.kwargs["recipient"],
+        "template": email_call.kwargs["template"],
+        "payload": email_call.kwargs["payload"],
+    }
+    notif_svc._send_queued(row)
     assert len(sender.sent_messages) == 1
     sent = sender.sent_messages[0]
     assert sent.to_email == "jane.doe@example.com"

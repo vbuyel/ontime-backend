@@ -145,13 +145,30 @@ def expire_hold() -> Callable[[str], None]:
 # Fake e-mail transport
 # ---------------------------------------------------------------------------
 class FakeEmailSender:
-    """Collects outgoing e-mails instead of talking to SMTP."""
+    """Collects outgoing e-mails instead of talking to SMTP.
+
+    E-mails are queued by the API and sent by the worker. Reading ``sent_messages``
+    first lets the worker catch up (``pump``), so tests assert on what a real worker
+    would already have delivered.
+    """
 
     def __init__(self) -> None:
-        self.sent_messages: list[Any] = []
+        self._sent: list[Any] = []
+        self.pump: Any = None  # set by the ``client`` fixture
+        self.fail = False  # simulate an unreachable SMTP server
+        self.attempts = 0  # every send() call, successful or not
+
+    @property
+    def sent_messages(self) -> list[Any]:
+        if self.pump is not None:
+            self.pump()
+        return self._sent
 
     def send(self, message: Any) -> bool:
-        self.sent_messages.append(message)
+        self.attempts += 1
+        if self.fail:
+            return False
+        self._sent.append(message)
         return True
 
 
@@ -169,9 +186,20 @@ def client(email_sender: FakeEmailSender) -> Iterator[Any]:
     from fastapi.testclient import TestClient
 
     from main import create_app
+    from workers.runtime import make_pump
 
-    with TestClient(create_app()) as test_client:
+    app = create_app()
+    email_sender.pump = make_pump(app.state.services)
+    with TestClient(app) as test_client:
         yield test_client
+
+
+@pytest.fixture
+def run_worker(client: Any) -> Callable[[], None]:
+    """Let the background worker process everything that is currently due."""
+    from workers.runtime import make_pump
+
+    return make_pump(client.app.state.services)
 
 
 # ---------------------------------------------------------------------------
@@ -209,7 +237,7 @@ def anonymous_client(client: Any) -> Any:
 
 
 @pytest.fixture
-def make_tenant(client: Any) -> Callable[..., dict]:
+def make_tenant(client: Any, run_worker: Callable[[], None]) -> Callable[..., dict]:
     """Register a business (organization + admin) and log the admin in.
 
     Returns ``{"organization": {...}, "user": {...}, "email", "password",
@@ -229,6 +257,7 @@ def make_tenant(client: Any) -> Callable[..., dict]:
         resp = client.post("/api/v1/auth/register/business", json=payload)
         assert resp.status_code == 201, resp.text
         user = resp.json()
+        run_worker()  # deliver the welcome e-mail now, keeping mail order deterministic
         tokens = _login(client, email, password)
         headers = _bearer(tokens["access_token"])
         org = client.get(f"/api/v1/organizations/{user['organization_id']}")
@@ -307,7 +336,7 @@ def make_customer(client: Any) -> Callable[..., dict]:
 
 
 @pytest.fixture
-def make_customer_user(client: Any) -> Callable[..., dict]:
+def make_customer_user(client: Any, run_worker: Callable[[], None]) -> Callable[..., dict]:
     """Self-service customer registration + login."""
 
     def factory(**overrides: Any) -> dict:
@@ -323,6 +352,7 @@ def make_customer_user(client: Any) -> Callable[..., dict]:
         }
         resp = client.post("/api/v1/auth/register/customer", json=payload)
         assert resp.status_code == 201, resp.text
+        run_worker()
         tokens = _login(client, email, password)
         return {
             "user": resp.json(),

@@ -182,9 +182,10 @@ def test_organizations_list_only_returns_own(client, world):
     assert client.get("/api/v1/organizations", headers=world["customer_user"]["headers"]).status_code == 403
 
 
-def test_tenant_data_endpoints_ignore_organization_query(client, world):
+def test_tenant_data_endpoints_ignore_organization_query(client, world, run_worker):
     # notifications/audit/integrations take no organization_id: B's admin sees B only.
     book(client, world, world["a"]["headers"])
+    run_worker()  # events reach audit / notifications via the outbox relay
     for path in ("notifications", "audit"):
         a_items = client.get(f"/api/v1/{path}", headers=world["a"]["headers"]).json()["items"]
         b_items = client.get(
@@ -193,7 +194,8 @@ def test_tenant_data_endpoints_ignore_organization_query(client, world):
             headers=world["b"]["headers"],
         ).json()["items"]
         assert a_items
-        assert b_items == []
+        # B only ever sees its own records (e.g. its welcome e-mail), never A's.
+        assert all(i["organization_id"] == world["b"]["organization"]["id"] for i in b_items)
 
 
 # -------------------------------------------------------------------- bookings

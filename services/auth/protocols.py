@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import uuid
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Protocol, runtime_checkable
 
 
@@ -56,6 +56,10 @@ class UserStore(Protocol):
         """Atomically revoke one token. Returns False if it was already revoked."""
         ...
     def revoke_user_tokens(self, user_id: uuid.UUID) -> None: ...
+
+    def purge_expired_tokens(self, grace: timedelta = ...) -> dict[str, int]:
+        """Delete expired refresh / used-or-expired reset tokens; returns counts per table."""
+        ...
 
     # --- password reset --------------------------------------------------
     def add_password_reset_token(self, token_id: uuid.UUID, user_id: uuid.UUID, token_hash: str, expires_at: datetime) -> dict: ...

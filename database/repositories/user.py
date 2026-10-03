@@ -2,10 +2,10 @@
 from __future__ import annotations
 
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 from psycopg.errors import UniqueViolation
-from sqlalchemy import select, update
+from sqlalchemy import delete, or_, select, update
 from sqlalchemy.exc import IntegrityError
 
 from database.models.customer import CustomerRow
@@ -19,6 +19,7 @@ from database.models.user import (
 from services.exceptions import ConflictError, NotFoundError
 
 from .base import BaseSqlRepository
+from .outbox import outbox_event
 
 
 def _conflict_from(exc: IntegrityError) -> ConflictError | None:
@@ -110,12 +111,29 @@ class SqlUserRepository(BaseSqlRepository):
                 )
                 s.add(row)
                 s.flush()
+                s.add(self._registered_event(row, organization_name))
                 return self._user_dict(row)
         except IntegrityError as exc:
             conflict = _conflict_from(exc)
             if conflict:
                 raise conflict from exc
             raise
+
+    @staticmethod
+    def _registered_event(row: UserRow, display_name: str):
+        """``user.registered`` (welcome e-mail) — committed atomically with the account."""
+        return outbox_event(
+            aggregate_type="user",
+            aggregate_id=row.id,
+            organization_id=row.organization_id,
+            event_type="user.registered",
+            payload={
+                "user_id": str(row.id),
+                "organization_id": str(row.organization_id) if row.organization_id else None,
+                "email": row.email,
+                "name": display_name,
+            },
+        )
 
     def create_customer_account(
         self,
@@ -149,6 +167,7 @@ class SqlUserRepository(BaseSqlRepository):
                 )
                 s.add(row)
                 s.flush()
+                s.add(self._registered_event(row, first_name))
                 return self._user_dict(row)
         except IntegrityError as exc:
             conflict = _conflict_from(exc)
@@ -284,6 +303,34 @@ class SqlUserRepository(BaseSqlRepository):
             row = s.get(PasswordResetTokenRow, token_id)
             if row:
                 row.used = True
+
+    # ------------------------------------------------------------------
+    # Housekeeping
+    # ------------------------------------------------------------------
+    def purge_expired_tokens(self, grace: timedelta = timedelta(days=1)) -> dict[str, int]:
+        """Delete dead tokens.
+
+        Refresh tokens are kept until ``expires_at`` even when revoked — a revoked
+        token that is replayed is how theft is detected (reuse detection) — and only
+        then removed after *grace*. Reset tokens are single-use, so used ones go at once.
+        """
+        cutoff = datetime.now(UTC) - grace
+        with self._transaction() as s:
+            refresh = s.execute(
+                delete(RefreshTokenRow).where(RefreshTokenRow.expires_at < cutoff)
+            )
+            reset = s.execute(
+                delete(PasswordResetTokenRow).where(
+                    or_(
+                        PasswordResetTokenRow.expires_at < cutoff,
+                        PasswordResetTokenRow.used.is_(True),
+                    )
+                )
+            )
+            return {
+                "refresh_tokens": refresh.rowcount or 0,  # type: ignore[attr-defined]
+                "password_reset_tokens": reset.rowcount or 0,  # type: ignore[attr-defined]
+            }
 
     # ------------------------------------------------------------------
     # Invitations

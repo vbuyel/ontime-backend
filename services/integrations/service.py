@@ -4,7 +4,7 @@ from __future__ import annotations
 import uuid
 
 from services.pagination import DEFAULT_LIMIT, Page
-from services.shared.events import DomainEvent
+from services.shared.events import DomainEvent, event_key
 
 from .models import CalendarEvent
 from .protocols import CalendarSyncStore
@@ -22,7 +22,7 @@ class IntegrationService:
         org_id = uuid.UUID(org_id_raw) if org_id_raw else uuid.UUID(int=0)
 
         self._store.add(
-            sync_id=uuid.uuid4(),
+            sync_id=event_key(event),
             booking_id=booking_id,
             organization_id=org_id,
             action=event.name,

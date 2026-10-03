@@ -11,14 +11,14 @@ from fastapi import APIRouter, Depends, HTTPException
 
 from api.dependencies import (
     get_auth_service,
-    get_email_service,
+    get_notification_service,
     get_organization_service,
 )
 from api.guards import ADMIN, STAFF, ensure_same_organization, require_role, tenant_id
 from core.config import settings
 from services.auth.models import CurrentUser, InvitationCreate, InvitationResponse
 from services.auth.service import AuthService
-from services.email.service import EmailService
+from services.notifications.service import NotificationService
 from services.organizations.models import Organization, OrganizationSettingsUpdate
 from services.organizations.service import OrganizationService
 from services.pagination import Page
@@ -66,15 +66,16 @@ def invite_staff(
     data: InvitationCreate,
     user: CurrentUser = Depends(require_role(ADMIN)),
     auth: AuthService = Depends(get_auth_service),
-    email_service: EmailService = Depends(get_email_service),
+    notifications: NotificationService = Depends(get_notification_service),
 ) -> InvitationResponse:
     """Invite a master by e-mail; the link lets them set a password and join."""
     ensure_same_organization(user, organization_id)
     invitation, raw_token = auth.create_invitation(organization_id, data)
-    email_service.send_invitation_email(
-        to_email=invitation.email,
-        accept_link=f"{settings.frontend_url}/accept-invitation?token={raw_token}",
-        expiry_hours=settings.invitation_expire_hours,
+    notifications.queue_invitation(
+        invitation.email,
+        f"{settings.frontend_url}/accept-invitation?token={raw_token}",
+        settings.invitation_expire_hours,
+        organization_id=uuid.UUID(organization_id),
     )
     return invitation
 

@@ -20,6 +20,7 @@ from services.exceptions import (
 from services.pagination import DEFAULT_LIMIT, clamp_limit, decode_cursor, encode_cursor
 
 from .base import BaseSqlRepository
+from .outbox import outbox_event
 
 
 def _is_live():
@@ -37,11 +38,10 @@ def _is_live():
 
 
 def _outbox(row_id: uuid.UUID, organization_id: uuid.UUID, event_type: str) -> DomainOutboxRow:
-    return DomainOutboxRow(
-        id=uuid.uuid4(),
-        organization_id=organization_id,
+    return outbox_event(
         aggregate_type="booking",
         aggregate_id=row_id,
+        organization_id=organization_id,
         event_type=event_type,
         payload={"booking_id": str(row_id), "organization_id": str(organization_id)},
     )
@@ -310,6 +310,62 @@ class SqlBookingRepository(BaseSqlRepository):
             for pid, b_start, b_end in rows:
                 intervals[pid].append((b_start, b_end))
             return dict(intervals)
+
+    # ------------------------------------------------------------------
+    # Background jobs
+    # ------------------------------------------------------------------
+
+    def expire_stale_holds(self, limit: int = 500) -> int:
+        """Expire up to *limit* ``held`` bookings whose TTL ran out (+ ``booking.expired``).
+
+        ``SKIP LOCKED`` leaves rows that a concurrent confirm / reschedule is working
+        on to that request; they are picked up by the next run if still stale.
+        """
+        with self._transaction() as s:
+            stale = s.execute(
+                select(BookingRow.id, BookingRow.organization_id)
+                .where(BookingRow.status == "held", BookingRow.held_until < func.now())
+                .order_by(BookingRow.held_until)
+                .limit(limit)
+                .with_for_update(skip_locked=True)
+            ).all()
+            if not stale:
+                return 0
+            s.execute(
+                update(BookingRow)
+                .where(BookingRow.id.in_([booking_id for booking_id, _ in stale]))
+                .values(status="expired")
+                .execution_options(synchronize_session=False)
+            )
+            for booking_id, organization_id in stale:
+                s.add(_outbox(booking_id, organization_id, "booking.expired"))
+            return len(stale)
+
+    def list_confirmed_starting_between(
+        self,
+        after: datetime,
+        until: datetime,
+        *,
+        cursor: tuple[datetime, uuid.UUID] | None = None,
+        limit: int = 200,
+    ) -> list[dict]:
+        """Confirmed bookings with ``after < starts_at <= until``, keyset-paged."""
+        stmt = select(BookingRow).where(
+            BookingRow.status == "confirmed",
+            BookingRow.starts_at > after,
+            BookingRow.starts_at <= until,
+        )
+        if cursor is not None:
+            cursor_start, cursor_id = cursor
+            stmt = stmt.where(
+                or_(
+                    BookingRow.starts_at > cursor_start,
+                    and_(BookingRow.starts_at == cursor_start, BookingRow.id > cursor_id),
+                )
+            )
+        stmt = stmt.order_by(BookingRow.starts_at, BookingRow.id).limit(limit)
+        with self._session() as s:
+            return [self._to_dict(r) for r in s.execute(stmt).scalars().all()]
 
     # ------------------------------------------------------------------
     # Helpers

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import contextlib
 import uuid
+from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
@@ -16,7 +17,6 @@ from services.exceptions import (
 from services.logging import get_logger
 from services.pagination import DEFAULT_LIMIT, Page
 from services.personnel.service import PersonnelService
-from services.shared.events import EventBus
 
 from .models import (
     ACTIVE_STATUSES,
@@ -40,7 +40,6 @@ class BookingService:
         catalog: CatalogService,
         customers: CustomerService,
         personnel: PersonnelService,
-        events: EventBus,
         validate_slot: SlotValidator,
         store: BookingStore,
         hold_ttl: timedelta = DEFAULT_HOLD_TTL,
@@ -48,7 +47,6 @@ class BookingService:
         self.catalog = catalog
         self.customers = customers
         self.personnel = personnel
-        self.events = events
         self.validate_slot = validate_slot
         self._store = store
         self._hold_ttl = hold_ttl
@@ -104,13 +102,8 @@ class BookingService:
             status=BookingStatus.HELD,
         )
 
-        # Fire in-process event handlers AFTER the commit so handlers can
-        # safely open their own transactions without nesting.
-        self.events.publish(
-            "booking.held",
-            booking_id=str(booking_id),
-            organization_id=str(org_id),
-        )
+        # No in-process publish: the ``booking.held`` event is already in the outbox
+        # (same transaction) and is delivered by the relay worker.
         return self._to_domain(raw)
 
     def transition(
@@ -145,11 +138,6 @@ class BookingService:
             organization_id=str(raw["organization_id"]),
         )
 
-        self.events.publish(
-            f"booking.{status}",
-            booking_id=booking_id,
-            organization_id=str(raw["organization_id"]),
-        )
         return self._to_domain(raw)
 
     def cancel(
@@ -197,12 +185,38 @@ class BookingService:
             organization_id=str(raw["organization_id"]),
         )
 
-        self.events.publish(
-            "booking.rescheduled",
-            booking_id=booking_id,
-            organization_id=str(raw["organization_id"]),
-        )
         return self._to_domain(updated)
+
+    # ------------------------------------------------------------------
+    # Background jobs (called by the worker)
+    # ------------------------------------------------------------------
+    def expire_stale_holds(self, batch_size: int = 500) -> int:
+        """Expire every ``held`` booking whose TTL ran out; returns how many."""
+        total = 0
+        while True:
+            expired = self._store.expire_stale_holds(batch_size)
+            total += expired
+            if expired < batch_size:
+                break
+        if total:
+            log.info("booking.holds_expired", count=total)
+        return total
+
+    def list_confirmed_starting_between(
+        self, after: datetime, until: datetime, batch_size: int = 200
+    ) -> Iterator[Booking]:
+        """Stream confirmed bookings with ``after < start <= until`` (keyset-paged)."""
+        cursor: tuple[datetime, uuid.UUID] | None = None
+        while True:
+            rows = self._store.list_confirmed_starting_between(
+                after, until, cursor=cursor, limit=batch_size
+            )
+            for raw in rows:
+                yield self._to_domain(raw)
+            if len(rows) < batch_size:
+                return
+            last = rows[-1]
+            cursor = (last["start"], last["id"])
 
     def get(self, booking_id: str) -> Booking:
         pk = self._parse_id(booking_id)

@@ -82,3 +82,14 @@ class BookingStore(Protocol):
         ends_at: datetime,
         exclude_booking_id: uuid.UUID | None = None,
     ) -> dict[uuid.UUID, list[tuple[datetime, datetime]]]: ...
+
+    def expire_stale_holds(self, limit: int = 500) -> int: ...
+
+    def list_confirmed_starting_between(
+        self,
+        after: datetime,
+        until: datetime,
+        *,
+        cursor: tuple[datetime, uuid.UUID] | None = None,
+        limit: int = 200,
+    ) -> list[dict]: ...

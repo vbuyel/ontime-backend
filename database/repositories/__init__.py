@@ -7,6 +7,7 @@ from .customer import SqlCustomerRepository
 from .integration import SqlCalendarSyncRepository
 from .notification import SqlNotificationRepository
 from .organization import SqlOrganizationRepository
+from .outbox import SqlOutboxRepository
 from .personnel import SqlPersonnelRepository
 from .user import SqlUserRepository
 
@@ -19,6 +20,7 @@ __all__ = [
     "SqlPersonnelRepository",
     "SqlBookingRepository",
     "SqlNotificationRepository",
+    "SqlOutboxRepository",
     "SqlCalendarSyncRepository",
     "SqlAuditRepository",
     "SqlUserRepository",

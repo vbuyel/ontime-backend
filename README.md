@@ -92,7 +92,7 @@ docker compose logs -f
 docker stats --no-stream
 ```
 
-The API will be available at `http://localhost:8000` with automated Alembic migrations and PostgreSQL healthchecks.
+`docker compose up` starts `db`, `mailpit`, a one-shot `migrate` (Alembic), `backend` (API) and `worker`. The worker is a separate process (`python -m workers`) that runs the outbox relay, the e-mail queue and scheduled jobs (hold expiry, reminders, token cleanup); run it alongside the API when developing manually. Health probes: `/api/v1/health/live` and `/api/v1/health/ready` (503 when the database is down).
 
 ---
 
@@ -283,7 +283,7 @@ Once running, access the following endpoints:
 | **Interactive API Docs** | Swagger UI documentation | [http://localhost:8000/docs](http://localhost:8000/docs) |
 | **ReDoc UI** | Alternative API documentation | [http://localhost:8000/redoc](http://localhost:8000/redoc) |
 | **API Base URL** | Unified API v1 root | `http://localhost:8000/api/v1` |
-| **Health Check** | API health and version status | [http://localhost:8000/api/v1/health](http://localhost:8000/api/v1/health) |
+| **Health Check** | API health and version status | [http://localhost:8000/api/v1/health/ready](http://localhost:8000/api/v1/health/ready) |
 
 ---
 

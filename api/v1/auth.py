@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 
-from api.dependencies import get_auth_service, get_current_user, get_email_service
+from api.dependencies import get_auth_service, get_current_user, get_notification_service
 from core.config import settings
 from core.rate_limit import (
     FORGOT_PASSWORD,
@@ -25,7 +25,7 @@ from services.auth.models import (
     UserResponse,
 )
 from services.auth.service import AuthService
-from services.email.service import EmailService
+from services.notifications.service import NotificationService
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 
@@ -36,12 +36,13 @@ def register_business(
     request: Request,
     data: BusinessRegister,
     service: AuthService = Depends(get_auth_service),
-    email_service: EmailService = Depends(get_email_service),
 ) -> UserResponse:
-    """Create an organization and its first ``admin`` in a single transaction."""
-    user = service.register_business(data)
-    email_service.send_welcome_email(to_email=user.email, user_name=data.organization_name)
-    return user
+    """Create an organization and its first ``admin`` in a single transaction.
+
+    The welcome e-mail is queued by the ``user.registered`` outbox event written in
+    the same transaction — no SMTP call happens in the request.
+    """
+    return service.register_business(data)
 
 
 @router.post("/register/customer", response_model=UserResponse, status_code=201)
@@ -50,12 +51,9 @@ def register_customer(
     request: Request,
     data: CustomerRegister,
     service: AuthService = Depends(get_auth_service),
-    email_service: EmailService = Depends(get_email_service),
 ) -> UserResponse:
     """Create a marketplace customer (profile + user, no organization)."""
-    user = service.register_customer(data)
-    email_service.send_welcome_email(to_email=user.email, user_name=data.first_name)
-    return user
+    return service.register_customer(data)
 
 
 @router.post("/accept-invitation", response_model=UserResponse, status_code=201)
@@ -94,15 +92,13 @@ def forgot_password(
     request: Request,
     data: PasswordResetRequest,
     service: AuthService = Depends(get_auth_service),
-    email_service: EmailService = Depends(get_email_service),
+    notifications: NotificationService = Depends(get_notification_service),
 ) -> dict[str, str]:
-    """Request a password reset email. Always returns 202 to prevent email enumeration."""
+    """Queue a password reset e-mail. Always returns 202 to prevent email enumeration."""
     reset_token = service.request_password_reset(data)
     if reset_token:
         reset_link = f"{settings.frontend_url}/reset-password?token={reset_token}"
-        email_service.send_password_reset_email(
-            to_email=data.email, reset_link=reset_link, expiry_minutes=60
-        )
+        notifications.queue_password_reset(data.email, reset_link, expiry_minutes=60)
     return {"detail": "If the email exists, a password reset link has been sent."}
 
 

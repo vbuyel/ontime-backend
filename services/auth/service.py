@@ -281,6 +281,17 @@ class AuthService:
         log.info("user.password_reset", user_id=str(user_id))
 
     # ------------------------------------------------------------------
+    # Housekeeping (worker job)
+    # ------------------------------------------------------------------
+    def cleanup_expired_tokens(self) -> int:
+        """Remove dead refresh / password-reset tokens; returns the number deleted."""
+        deleted = self._store.purge_expired_tokens(timedelta(days=1))
+        total = sum(deleted.values())
+        if total:
+            log.info("auth.tokens_purged", **deleted)
+        return total
+
+    # ------------------------------------------------------------------
     # Current user
     # ------------------------------------------------------------------
     def authenticate(self, access_token: str) -> CurrentUser:

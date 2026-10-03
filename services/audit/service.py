@@ -4,7 +4,7 @@ from __future__ import annotations
 import uuid
 
 from services.pagination import DEFAULT_LIMIT, Page
-from services.shared.events import DomainEvent
+from services.shared.events import DomainEvent, event_key
 
 from .models import AuditEntry
 from .protocols import AuditStore
@@ -19,7 +19,7 @@ class AuditService:
         org_id = uuid.UUID(org_id_raw) if org_id_raw else None
 
         self._store.add(
-            entry_id=uuid.uuid4(),
+            entry_id=event_key(event),
             event_name=event.name,
             data=dict(event.data),
             occurred_at=event.occurred_at,

@@ -6,6 +6,7 @@ from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
 
 from core.config import settings
+from core.privacy import email_fingerprint, scrub_emails
 from services.logging import get_logger
 
 from .models import EmailMessage
@@ -50,8 +51,12 @@ class SmtpEmailSender:
                     server.login(self.username, self.password)
                 server.send_message(msg)
                 
-            log.info("Email sent via SMTP", to_email=message.to_email, subject=message.subject)
+            log.info("email.smtp_sent", recipient=email_fingerprint(message.to_email))
             return True
         except Exception as e:
-            log.error("Error sending email via SMTP", error=str(e), to_email=message.to_email)
+            log.error(
+                "email.smtp_failed",
+                error=scrub_emails(str(e)),
+                recipient=email_fingerprint(message.to_email),
+            )
             return False

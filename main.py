@@ -1,5 +1,4 @@
 import uuid
-from datetime import datetime, timedelta
 
 import structlog
 from fastapi import Depends, FastAPI, Request, Response
@@ -8,6 +7,7 @@ from fastapi.responses import JSONResponse
 from slowapi.errors import RateLimitExceeded
 
 from api.router import api_v1_router
+from container import build_services
 from core.config import settings
 from core.rate_limit import (
     TooManyRequestsError,
@@ -16,25 +16,6 @@ from core.rate_limit import (
     handle_too_many_requests,
     limiter,
 )
-from database import (
-    SessionFactory,
-    SqlAuditRepository,
-    SqlBookingRepository,
-    SqlCalendarSyncRepository,
-    SqlCustomerRepository,
-    SqlNotificationRepository,
-    SqlOrganizationRepository,
-    SqlPersonnelRepository,
-    SqlServiceRepository,
-    SqlUserRepository,
-)
-from services.audit import AuditService
-from services.auth import AuthService
-from services.availability import AvailabilityService, Slot
-from services.bookings import BookingService
-from services.catalog import CatalogService
-from services.customers import CustomerService
-from services.email import EmailService
 from services.email.smtp import SmtpEmailSender
 from services.exceptions import (
     AuthenticationError,
@@ -48,12 +29,7 @@ from services.exceptions import (
 from services.exceptions import (
     ValidationError as DomainValidationError,
 )
-from services.integrations import IntegrationService
 from services.logging import configure_logging, get_logger
-from services.notifications import NotificationService
-from services.organizations import OrganizationService
-from services.personnel import PersonnelService
-from services.shared import EventBus
 
 # Configure structured logging before application setup
 configure_logging()
@@ -145,101 +121,14 @@ def create_app() -> FastAPI:
         return JSONResponse(status_code=400, content={"detail": str(exc)})
 
     # ------------------------------------------------------------------
-    # Repositories — each receives the shared SessionFactory (DIP).
-    # Concrete SQL implementations injected here; services depend on Protocols.
+    # Services are wired in the shared composition root (``container``). Domain events
+    # are NOT dispatched here: they sit in the transactional outbox and are delivered
+    # by the worker process (``python -m workers``).
     # ------------------------------------------------------------------
-    org_repo = SqlOrganizationRepository(SessionFactory)
-    svc_repo = SqlServiceRepository(SessionFactory)
-    cust_repo = SqlCustomerRepository(SessionFactory)
-    pers_repo = SqlPersonnelRepository(SessionFactory)
-    booking_repo = SqlBookingRepository(SessionFactory)
-    notif_repo = SqlNotificationRepository(SessionFactory)
-    cal_repo = SqlCalendarSyncRepository(SessionFactory)
-    audit_repo = SqlAuditRepository(SessionFactory)
-    user_repo = SqlUserRepository(SessionFactory)
-
-    # ------------------------------------------------------------------
-    # Services — receive repositories via constructor (DIP / SRP).
-    # ------------------------------------------------------------------
-    events = EventBus()
-    organizations = OrganizationService(org_repo)
-    catalog = CatalogService(organizations, svc_repo)
-    personnel = PersonnelService(organizations, pers_repo)
-    customers = CustomerService(cust_repo)
-    auth = AuthService(user_repo, personnel)
-    email_sender = SmtpEmailSender()
-    email = EmailService(email_sender)
-
-    availability: AvailabilityService
-
-    def validate_slot(
-        service_id: str,
-        personnel_id: str,
-        start: datetime,
-        *,
-        exclude_booking_id: str | None = None,
-    ) -> Slot:
-        return availability.require_slot(
-            service_id, personnel_id, start, exclude_booking_id=exclude_booking_id
-        )
-
-    bookings = BookingService(
-        catalog=catalog,
-        customers=customers,
-        personnel=personnel,
-        events=events,
-        validate_slot=validate_slot,
-        store=booking_repo,
-        hold_ttl=timedelta(minutes=settings.booking_hold_ttl_minutes),
-    )
-    availability = AvailabilityService(
-        catalog,
-        personnel,
-        organizations,
-        bookings.get_occupied_intervals,
-    )
-    notifications = NotificationService(
-        notif_repo,
-        email_service=email,
-        bookings=bookings,
-        customers=customers,
-        catalog=catalog,
-        personnel=personnel,
-        organizations=organizations,
-    )
-    integrations = IntegrationService(cal_repo)
-    audit = AuditService(audit_repo)
-
-    # ------------------------------------------------------------------
-    # Event subscriptions (booking events fan out to secondary modules).
-    # ------------------------------------------------------------------
-    booking_events = (
-        "booking.held",
-        "booking.confirmed",
-        "booking.rescheduled",
-        "booking.cancelled",
-        "booking.completed",
-        "booking.no_show",
-    )
-    for event_name in booking_events:
-        events.subscribe(event_name, notifications.handle)
-        events.subscribe(event_name, integrations.handle)
-        events.subscribe(event_name, audit.handle)
+    services = build_services(SmtpEmailSender())
 
     # Store domain services in state for FastAPI Depends() injection in api/v1
-    app.state.services = {
-        "organizations": organizations,
-        "catalog": catalog,
-        "customers": customers,
-        "personnel": personnel,
-        "availability": availability,
-        "bookings": bookings,
-        "notifications": notifications,
-        "integrations": integrations,
-        "audit": audit,
-        "auth": auth,
-        "email": email,
-    }
+    app.state.services = services
 
     # ------------------------------------------------------------------
     # Mount Unified API v1 Router

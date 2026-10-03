@@ -111,7 +111,21 @@ class DomainOutboxRow(Base):
     """
 
     __tablename__ = "domain_outbox"
-    __table_args__ = (Index("ix_outbox_pending", "published_at", "occurred_at"),)
+    __table_args__ = (
+        # What the relay scans: undelivered, not dead-lettered, ordered by due time.
+        Index(
+            "ix_outbox_pending",
+            "next_attempt_at",
+            "occurred_at",
+            postgresql_where=text("published_at IS NULL AND dead_at IS NULL"),
+        ),
+        # Retention sweep over delivered events.
+        Index(
+            "ix_outbox_published",
+            "published_at",
+            postgresql_where=text("published_at IS NOT NULL"),
+        ),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
     organization_id: Mapped[uuid.UUID | None] = mapped_column(
@@ -127,3 +141,10 @@ class DomainOutboxRow(Base):
     published_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
+    # Delivery bookkeeping (relay): exponential back-off, then dead-letter.
+    attempts: Mapped[int] = mapped_column(Integer, nullable=False, server_default=text("0"))
+    last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    next_attempt_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=text("now()")
+    )
+    dead_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

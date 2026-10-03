@@ -37,8 +37,11 @@ USER appuser
 
 EXPOSE 8000
 
-# Run pending migrations then launch uvicorn ASGI production server.
+# Launch the uvicorn ASGI production server. Migrations are NOT run here: the one-shot
+# `migrate` service (docker-compose.yml) applies them once before backend/worker start,
+# so parallel replicas never race on the schema. The background worker uses the same
+# image with `python -m workers`.
 # --proxy-headers honours X-Forwarded-For only from FORWARDED_ALLOW_IPS (the trusted
 # reverse proxy; defaults to 127.0.0.1) so rate limiting sees real client IPs.
 # Keep a single worker while RATE_LIMIT_STORAGE_URI is the in-memory default.
-CMD ["sh", "-c", "alembic upgrade head && uvicorn main:app --host 0.0.0.0 --port 8000 --proxy-headers"]
+CMD ["uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8000", "--proxy-headers"]

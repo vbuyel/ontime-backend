@@ -6,6 +6,7 @@ import re
 from collections.abc import Iterable, Mapping
 from pathlib import Path
 
+from core.privacy import email_fingerprint
 from services.logging import get_logger
 
 from .models import EmailMessage, EmailTemplate
@@ -71,9 +72,9 @@ class EmailService:
         
         success = self._sender.send(message)
         if success:
-            log.info("Booking notification sent successfully", to_email=to_email, template=template.value)
+            log.info("email.sent", kind="booking", recipient=email_fingerprint(to_email), template=template.value)
         else:
-            log.error("Failed to send booking notification", to_email=to_email, template=template.value)
+            log.error("email.send_failed", kind="booking", recipient=email_fingerprint(to_email), template=template.value)
             
         return success
 
@@ -89,9 +90,9 @@ class EmailService:
         
         success = self._sender.send(message)
         if success:
-            log.info("Welcome email sent successfully", to_email=to_email)
+            log.info("email.sent", kind="welcome", recipient=email_fingerprint(to_email))
         else:
-            log.error("Failed to send welcome email", to_email=to_email)
+            log.error("email.send_failed", kind="welcome", recipient=email_fingerprint(to_email))
             
         return success
 
@@ -108,9 +109,9 @@ class EmailService:
         
         success = self._sender.send(message)
         if success:
-            log.info("Password reset email sent successfully", to_email=to_email)
+            log.info("email.sent", kind="password_reset", recipient=email_fingerprint(to_email))
         else:
-            log.error("Failed to send password reset email", to_email=to_email)
+            log.error("email.send_failed", kind="password_reset", recipient=email_fingerprint(to_email))
             
         return success
 
@@ -127,8 +128,22 @@ class EmailService:
 
         success = self._sender.send(message)
         if success:
-            log.info("Invitation email sent successfully", to_email=to_email)
+            log.info("email.sent", kind="invitation", recipient=email_fingerprint(to_email))
         else:
-            log.error("Failed to send invitation email", to_email=to_email)
+            log.error("email.send_failed", kind="invitation", recipient=email_fingerprint(to_email))
 
         return success
+
+    def send_templated(self, template: EmailTemplate, to_email: str, context: Mapping[str, object]) -> bool:
+        """Render and send a queued message (used by the notification worker)."""
+        if template == EmailTemplate.WELCOME:
+            return self.send_welcome_email(to_email, str(context.get("user_name", "")))
+        if template == EmailTemplate.PASSWORD_RESET:
+            return self.send_password_reset_email(
+                to_email, str(context["reset_link"]), int(str(context.get("expiry_minutes", 15)))
+            )
+        if template == EmailTemplate.INVITATION:
+            return self.send_invitation_email(
+                to_email, str(context["accept_link"]), int(str(context.get("expiry_hours", 72)))
+            )
+        return self.send_booking_notification(to_email, dict(context), template)

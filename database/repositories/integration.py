@@ -5,6 +5,7 @@ import uuid
 from datetime import datetime
 
 from sqlalchemy import and_, or_, select
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from database.models.integration import CalendarSyncRow
 from services.pagination import DEFAULT_LIMIT, clamp_limit, decode_cursor, encode_cursor
@@ -23,23 +24,27 @@ class SqlCalendarSyncRepository(BaseSqlRepository):
         action: str,
         synced_at: datetime,
     ) -> dict:
-        row = CalendarSyncRow(
-            id=sync_id,
-            booking_id=booking_id,
-            organization_id=organization_id,
-            action=action,
-            synced_at=synced_at,
-        )
+        # ``sync_id`` is the outbox event id for relayed events: a redelivery hits the
+        # primary key and is a no-op (idempotent handler).
         with self._transaction() as s:
-            s.add(row)
-            s.flush()
-            return {
-                "id": row.id,
-                "booking_id": row.booking_id,
-                "organization_id": row.organization_id,
-                "action": row.action,
-                "synced_at": row.synced_at,
-            }
+            s.execute(
+                pg_insert(CalendarSyncRow)
+                .values(
+                    id=sync_id,
+                    booking_id=booking_id,
+                    organization_id=organization_id,
+                    action=action,
+                    synced_at=synced_at,
+                )
+                .on_conflict_do_nothing(index_elements=["id"])
+            )
+        return {
+            "id": sync_id,
+            "booking_id": booking_id,
+            "organization_id": organization_id,
+            "action": action,
+            "synced_at": synced_at,
+        }
 
     def list_all(
         self,
