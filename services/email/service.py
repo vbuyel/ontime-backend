@@ -168,4 +168,21 @@ class EmailService:
             return self.send_email_change_email(
                 to_email, str(context["confirm_link"]), int(str(context.get("expiry_hours", 24)))
             )
+        if template == EmailTemplate.NOTICE:
+            return self.send_notice(
+                to_email, str(context.get("subject", "On Time")), str(context.get("message", ""))
+            )
         return self.send_booking_notification(to_email, dict(context), template)
+
+    def send_notice(self, to_email: str, subject: str, message: str) -> bool:
+        html = _render(
+            self._load_template(EmailTemplate.NOTICE),
+            {"subject": subject, "message": message},
+            ("subject", "message"),
+        )
+        success = self._sender.send(EmailMessage(to_email=to_email, subject=subject, html_body=html))
+        if success:
+            log.info("email.sent", kind="notice", recipient=email_fingerprint(to_email))
+        else:
+            log.error("email.send_failed", kind="notice", recipient=email_fingerprint(to_email))
+        return success

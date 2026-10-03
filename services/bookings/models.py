@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from datetime import datetime
+from decimal import Decimal
 from enum import StrEnum
 
 from pydantic import BaseModel, Field
@@ -45,11 +46,21 @@ ACTIVE_STATUSES: frozenset[BookingStatus] = frozenset(
 )
 
 
+class PaymentType(StrEnum):
+    NONE = "none"  # manual confirmation by the business, no online money flow
+    PAY_NOW = "pay_now"  # service + platform fee charged online, booking confirmed on payment
+    PAY_LATER = "pay_later"  # card saved now, 2.5 % fee charged T-5h, service paid at the venue
+    CASH = "cash"  # like pay_later, the service itself is paid in cash
+
+
 class BookingCreate(BaseModel):
     customer_id: UUIDStr
     service_id: UUIDStr
     personnel_id: UUIDStr
     start: datetime
+    payment_type: PaymentType = PaymentType.NONE
+    # pay_later / cash: keep the card for future bookings or use it for this one only (A.11).
+    remember_card: bool = False
 
 
 class BookingCancel(BaseModel):
@@ -65,3 +76,18 @@ class Booking(BookingCreate):
     cancelled_at: datetime | None = None
     cancelled_by: CancelledBy | None = None
     cancellation_reason: str | None = None
+    service_amount: Decimal | None = None
+    platform_fee_amount: Decimal | None = None
+    total_amount: Decimal | None = None
+    payment_status: str = "not_required"
+
+
+class PaymentInstructions(BaseModel):
+    """What the client needs to finish paying (Stripe.js ``confirmPayment`` / ``confirmSetup``)."""
+
+    intent_type: str  # "payment_intent" | "setup_intent"
+    client_secret: str
+
+
+class BookingCreated(Booking):
+    payment: PaymentInstructions | None = None

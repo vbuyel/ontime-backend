@@ -7,6 +7,7 @@ from decimal import Decimal
 from typing import Any
 
 from sqlalchemy import (
+    Boolean,
     CheckConstraint,
     DateTime,
     ForeignKey,
@@ -57,6 +58,13 @@ class BookingRow(Base):
         Index("ix_bookings_org_start", "organization_id", "starts_at"),
         Index("ix_bookings_org_created_id", "organization_id", "created_at", "id"),
         Index(
+            "ix_bookings_fee_due",
+            "starts_at",
+            postgresql_where=text(
+                "payment_status IN ('authorized', 'fee_pending') AND status = 'confirmed'"
+            ),
+        ),
+        Index(
             "ix_bookings_active_personnel_window",
             "personnel_id",
             "starts_at",
@@ -82,6 +90,18 @@ class BookingRow(Base):
     price_amount: Mapped[Decimal] = mapped_column(Numeric(12, 2), nullable=False)
     price_currency: Mapped[str] = mapped_column(String(3), nullable=False)
     service_version: Mapped[int] = mapped_column(Integer, nullable=False)
+    # Money snapshot (5.4): fixed at creation like ``price_amount``. Decimal only.
+    payment_type: Mapped[str] = mapped_column(String(10), nullable=False, default="none")
+    service_amount: Mapped[Decimal] = mapped_column(Numeric(12, 2), nullable=False)
+    platform_fee_amount: Mapped[Decimal] = mapped_column(
+        Numeric(12, 2), nullable=False, default=Decimal("0")
+    )
+    total_amount: Mapped[Decimal] = mapped_column(Numeric(12, 2), nullable=False)
+    payment_status: Mapped[str] = mapped_column(
+        String(20), nullable=False, default="not_required"
+    )
+    stripe_payment_method_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    remember_card: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     completed_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )

@@ -5,41 +5,64 @@ The only thing the caller supplies is the mail transport.
 """
 from __future__ import annotations
 
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Any
 
 from core.config import settings
 from database import (
     SessionFactory,
+    SqlAiRepository,
     SqlAnalyticsRepository,
     SqlAuditRepository,
+    SqlBillingRepository,
     SqlBookingRepository,
     SqlCalendarSyncRepository,
     SqlCustomerRepository,
+    SqlGoogleTokenRepository,
+    SqlMessagingRepository,
     SqlNotificationRepository,
     SqlOrganizationRepository,
     SqlOutboxRepository,
+    SqlPaymentRepository,
     SqlPersonnelRepository,
+    SqlPortfolioRepository,
     SqlReviewRepository,
     SqlServiceRepository,
     SqlUserRepository,
 )
+from services.ai.provider import ImageProvider, build_provider
+from services.ai.service import AiService
 from services.analytics import AnalyticsService
 from services.audit import AuditService
 from services.auth import AuthService
 from services.availability import AvailabilityService, Slot
+from services.billing.service import BillingService
 from services.bookings import BookingService
 from services.catalog import CatalogService
 from services.customers import CustomerService
 from services.email import EmailService
 from services.email.protocols import EmailSender
 from services.integrations import IntegrationService
+from services.integrations.google import (
+    GoogleCalendarApi,
+    GoogleCalendarService,
+    HttpGoogleCalendarApi,
+)
+from services.messaging.telegram import HttpTelegramApi, TelegramApi, TelegramSupportService
+from services.messaging.viber import HttpViberSender, ViberSender, ViberService
 from services.notifications import NotificationService
 from services.organizations import OrganizationService
 from services.outbox import OutboxRelay
+from services.payments.protocols import PaymentGateway
+from services.payments.service import PaymentService
+from services.payments.stripe_client import build_gateway
+from services.payments.webhooks import StripeWebhookService
 from services.personnel import PersonnelService
+from services.portfolio.service import PortfolioService
 from services.reviews import ReviewService
 from services.shared import EventBus
+from services.storage.service import StorageService, build_storage
 
 # Booking lifecycle events fanned out to the secondary modules by the outbox relay.
 BOOKING_EVENTS = (
@@ -53,8 +76,45 @@ BOOKING_EVENTS = (
 )
 
 
-def build_services(email_sender: EmailSender) -> dict[str, Any]:
+@dataclass
+class Adapters:
+    """Third-party edges. Production values come from ``default_adapters``; tests swap them."""
+
+    gateway: PaymentGateway
+    storage: StorageService
+    image_provider: ImageProvider
+    google_api: GoogleCalendarApi
+    viber: ViberSender | None = None
+    telegram: TelegramApi | None = None
+    extras: dict[str, Any] = field(default_factory=dict)
+
+
+def default_adapters() -> Adapters:
+    return Adapters(
+        gateway=build_gateway(),
+        storage=build_storage(),
+        image_provider=build_provider(),
+        google_api=HttpGoogleCalendarApi(),
+        viber=HttpViberSender(settings.viber_auth_token) if settings.viber_auth_token else None,
+        telegram=HttpTelegramApi(settings.telegram_bot_token)
+        if settings.telegram_bot_token and settings.telegram_admin_chat_id
+        else None,
+    )
+
+
+class _NoTelegram:
+    """Placeholder so the webhook answers cleanly when the bot is not configured."""
+
+    def forward_message(self, *args: Any, **kwargs: Any) -> int:
+        raise RuntimeError("Telegram is not configured")
+
+    def send_message(self, *args: Any, **kwargs: Any) -> None:
+        raise RuntimeError("Telegram is not configured")
+
+
+def build_services(email_sender: EmailSender, adapters: Adapters | None = None) -> dict[str, Any]:
     """Create every domain service; returns them keyed by name."""
+    adapters = adapters or default_adapters()
     org_repo = SqlOrganizationRepository(SessionFactory)
     svc_repo = SqlServiceRepository(SessionFactory)
     cust_repo = SqlCustomerRepository(SessionFactory)
@@ -67,6 +127,12 @@ def build_services(email_sender: EmailSender) -> dict[str, Any]:
     outbox_repo = SqlOutboxRepository(SessionFactory)
     review_repo = SqlReviewRepository(SessionFactory)
     analytics_repo = SqlAnalyticsRepository(SessionFactory)
+    payment_repo = SqlPaymentRepository(SessionFactory)
+    billing_repo = SqlBillingRepository(SessionFactory)
+    google_repo = SqlGoogleTokenRepository(SessionFactory)
+    messaging_repo = SqlMessagingRepository(SessionFactory)
+    portfolio_repo = SqlPortfolioRepository(SessionFactory)
+    ai_repo = SqlAiRepository(SessionFactory)
 
     events = EventBus()
     organizations = OrganizationService(org_repo)
@@ -111,11 +177,42 @@ def build_services(email_sender: EmailSender) -> dict[str, Any]:
         catalog=catalog,
         personnel=personnel,
         organizations=organizations,
+        messaging=messaging_repo,
+        viber=adapters.viber,
     )
     integrations = IntegrationService(cal_repo)
     audit = AuditService(audit_repo)
     reviews = ReviewService(review_repo)
     analytics = AnalyticsService(organizations, analytics_repo)
+
+    # --- Phase 5 ---
+    payments = PaymentService(payment_repo, adapters.gateway, bookings, notifications)
+    billing = BillingService(billing_repo, adapters.gateway, organizations, notifications)
+    ai = AiService(ai_repo, adapters.gateway, adapters.storage, adapters.image_provider)
+    stripe_webhooks = StripeWebhookService(
+        payment_repo, adapters.gateway, payments, billing, ai
+    )
+    google = GoogleCalendarService(
+        google_repo,
+        adapters.google_api,
+        bookings,
+        catalog,
+        customers,
+        personnel,
+        notifications,
+    )
+    viber = ViberService(messaging_repo)
+    telegram = TelegramSupportService(
+        messaging_repo, adapters.telegram or _NoTelegram()
+    )
+    portfolio = PortfolioService(personnel, portfolio_repo, adapters.storage)
+
+    def booking_gate(org_id: Any, payment_type: str) -> None:
+        billing.ensure_can_book(org_id, payment_type)
+        if payment_type != "none":
+            payments.require_online_payments(org_id)
+
+    bookings.set_gate(booking_gate)
 
     # Handlers run ONLY in the relay (worker process), never inside a request, and
     # must be idempotent — see EventBus.
@@ -123,6 +220,18 @@ def build_services(email_sender: EmailSender) -> dict[str, Any]:
         events.subscribe(event_name, notifications.handle)
         events.subscribe(event_name, integrations.handle)
         events.subscribe(event_name, audit.handle)
+    for event_name in ("booking.cancelled", "booking.expired"):
+        events.subscribe(event_name, payments.handle)
+    for event_name in (
+        "booking.confirmed",
+        "booking.rescheduled",
+        "booking.cancelled",
+        "booking.expired",
+    ):
+        events.subscribe(event_name, google.handle)
+    events.subscribe("organization.registered", billing.handle)
+    events.subscribe("stripe.event", stripe_webhooks.handle)
+    events.subscribe("storage.object_deleted", portfolio.handle)
     events.subscribe("user.registered", notifications.handle)
     # Integration clean-up (Stripe, Google, S3 — phase 5) will subscribe here as well.
     events.subscribe("organization.deleted", audit.handle)
@@ -147,6 +256,15 @@ def build_services(email_sender: EmailSender) -> dict[str, Any]:
         "audit": audit,
         "reviews": reviews,
         "analytics": analytics,
+        "payments": payments,
+        "billing": billing,
+        "stripe_webhooks": stripe_webhooks,
+        "google": google,
+        "viber": viber,
+        "telegram": telegram,
+        "portfolio": portfolio,
+        "ai": ai,
+        "storage": adapters.storage,
         "auth": auth,
         "email": email,
         "events": events,

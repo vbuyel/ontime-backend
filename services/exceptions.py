@@ -47,3 +47,15 @@ class PermissionDeniedError(DomainError):
 
 class ValidationError(DomainError):
     """Raised when business-rule validation fails (not schema validation)."""
+
+
+class PaymentRequiredError(DomainError):
+    """Raised when a plan limit / unpaid subscription blocks an action (HTTP 402)."""
+
+
+class ExternalServiceError(DomainError):
+    """Raised when a third-party provider (Stripe, Google, S3...) is unavailable (HTTP 502/503)."""
+
+
+class QuotaExceededError(DomainError):
+    """Raised when a usage quota is exhausted (HTTP 429)."""

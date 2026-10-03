@@ -5,6 +5,18 @@ from .audit import AuditLogRow
 from .booking import BookingRow, DomainOutboxRow
 from .catalog import ServiceRow
 from .customer import CustomerRow, OrganizationCustomerRow
+from .features import (
+    AiGenerationRow,
+    CustomerSubscriptionRow,
+    GoogleOAuthStateRow,
+    GoogleOAuthTokenRow,
+    InvoiceRow,
+    NotificationPreferenceRow,
+    StripeEventRow,
+    SubscriptionRow,
+    TelegramMessageRow,
+    ViberLinkTokenRow,
+)
 from .integration import CalendarSyncRow
 from .misc import PaymentTransactionRow, PortfolioItemRow
 from .notification import NotificationRow
@@ -25,6 +37,16 @@ from .user import (
 )
 
 __all__ = [
+    "AiGenerationRow",
+    "CustomerSubscriptionRow",
+    "GoogleOAuthStateRow",
+    "GoogleOAuthTokenRow",
+    "InvoiceRow",
+    "NotificationPreferenceRow",
+    "StripeEventRow",
+    "SubscriptionRow",
+    "TelegramMessageRow",
+    "ViberLinkTokenRow",
     "Base",
     "OrganizationRow",
     "ServiceRow",

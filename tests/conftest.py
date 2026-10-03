@@ -182,7 +182,34 @@ def email_sender(monkeypatch: pytest.MonkeyPatch) -> FakeEmailSender:
 
 
 @pytest.fixture
-def client(email_sender: FakeEmailSender) -> Iterator[Any]:
+def adapters(monkeypatch: pytest.MonkeyPatch) -> Any:
+    """Fake Stripe / S3 / Google / Viber / Telegram / AI, injected into the composition root."""
+    from fakes import (
+        FakeGateway,
+        FakeGoogleApi,
+        FakeImageProvider,
+        FakeStorage,
+        FakeTelegram,
+        FakeViber,
+    )
+
+    import main
+    from container import Adapters
+
+    fakes = Adapters(
+        gateway=FakeGateway(),
+        storage=FakeStorage(),
+        image_provider=FakeImageProvider(),
+        google_api=FakeGoogleApi(),
+        viber=FakeViber(),
+        telegram=FakeTelegram(),
+    )
+    monkeypatch.setattr(main, "default_adapters", lambda: fakes)
+    return fakes
+
+
+@pytest.fixture
+def client(email_sender: FakeEmailSender, adapters: Any) -> Iterator[Any]:
     from fastapi.testclient import TestClient
 
     from main import create_app

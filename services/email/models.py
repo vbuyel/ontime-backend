@@ -16,6 +16,7 @@ class EmailTemplate(StrEnum):
     PASSWORD_RESET = "password_reset"
     INVITATION = "invitation"
     EMAIL_CHANGE = "email_change"
+    NOTICE = "notice"  # generic payment / billing message: {subject, message}
 
 
 class EmailMessage(BaseModel):

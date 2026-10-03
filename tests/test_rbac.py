@@ -120,7 +120,7 @@ ADMIN_ONLY_STUBS = [
     ("GET", "/api/v1/audit", 200),
     ("GET", "/api/v1/integrations/calendar-events", 200),
     ("GET", "/api/v1/analytics/dashboard", 200),
-    ("GET", "/api/v1/billing/subscription", 501),
+    ("GET", "/api/v1/billing/subscription", 200),
 ]
 
 

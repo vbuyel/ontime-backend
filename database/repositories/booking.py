@@ -72,8 +72,16 @@ class SqlBookingRepository(BaseSqlRepository):
         service_version: int,
         initial_status: str = "held",
         held_until: datetime | None = None,
+        payment: dict | None = None,
     ) -> dict:
+        payment = payment or {}
         row = BookingRow(
+            payment_type=payment.get("payment_type", "none"),
+            service_amount=payment.get("service_amount", price_amount),
+            platform_fee_amount=payment.get("platform_fee_amount", Decimal("0")),
+            total_amount=payment.get("total_amount", price_amount),
+            payment_status=payment.get("payment_status", "not_required"),
+            remember_card=payment.get("remember_card", False),
             id=booking_id,
             organization_id=organization_id,
             customer_id=customer_id,
@@ -438,6 +446,12 @@ class SqlBookingRepository(BaseSqlRepository):
             "cancelled_by": r.cancelled_by,
             "cancellation_reason": r.cancellation_reason,
             "price_amount": float(r.price_amount),
+            "payment_type": r.payment_type,
+            "service_amount": r.service_amount,
+            "platform_fee_amount": r.platform_fee_amount,
+            "total_amount": r.total_amount,
+            "payment_status": r.payment_status,
+            "remember_card": r.remember_card,
             "price_currency": r.price_currency,
             "created_at": r.created_at,
         }

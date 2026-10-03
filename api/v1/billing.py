@@ -1,110 +1,115 @@
-"""Business Finance and Subscription API v1 endpoints."""
+"""Business billing API: subscription, invoices, payment method, Stripe Connect.
+
+Card data never reaches this backend: the payment method is added through Stripe Checkout
+(setup mode), invoices are paid through Stripe. Subscription state comes from webhooks.
+"""
 from __future__ import annotations
 
+import uuid
+from datetime import datetime
 from decimal import Decimal
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends
 from pydantic import BaseModel
 
-from api.guards import ADMIN, require_role
+from api.dependencies import get_billing_service
+from api.guards import ADMIN, require_role, tenant_id
 from services.auth.models import CurrentUser
+from services.billing.service import BillingService
 
 router = APIRouter(prefix="/billing", tags=["billing"])
 
 
 class SubscriptionStatusResponse(BaseModel):
-    """
-    Business subscription and overdue penalty details.
+    """Overdue scale: 0-6 days +20 %, 7-13 +40 %, 14-27 +60 %, 28+ the organization is deleted."""
 
-    Platform rules:
-    - Monthly subscription payment
-    - Delay < 7 days: +20% penalty surcharge
-    - Delay < 14 days: +40% penalty surcharge
-    - Delay < 21 days: +60% penalty surcharge
-    - Delay >= 28 days: All organization data is purged from the database.
-    """
     organization_id: str
-    monthly_fee: Decimal
-    currency: str = "USD"
-    due_date: str
+    status: str  # trialing | active | past_due | unpaid | canceled
+    tier: str
+    included_personnel: int
+    personnel_count: int
+    trial_end: datetime | None
+    current_period_end: datetime | None
     is_overdue: bool
     days_overdue: int
-    penalty_percentage: int  # 0, 20, 40, or 60
+    penalty_percentage: int
     penalty_amount: Decimal
     total_due_amount: Decimal
     days_until_data_deletion: int | None
-    status: str  # "active", "overdue", "pending_deletion"
 
 
 class InvoiceResponse(BaseModel):
-    id: str
-    organization_id: str
+    id: uuid.UUID
     billing_period: str
     base_amount: Decimal
+    penalty_percentage: int
     penalty_amount: Decimal
     total_amount: Decimal
-    currency: str = "USD"
-    status: str  # "paid", "pending", "overdue"
-    due_date: str
-    paid_at: str | None = None
+    currency: str
+    status: str
+    due_date: datetime | None
+    paid_at: datetime | None
+    hosted_invoice_url: str | None
 
 
-class PaymentMethodCreate(BaseModel):
-    token: str
-    provider: str = "stripe"
+class UrlResponse(BaseModel):
+    url: str
 
 
-class InvoicePayRequest(BaseModel):
-    payment_method_id: str | None = None
+class ConnectStatus(BaseModel):
+    connected: bool
+    charges_enabled: bool
+    payouts_enabled: bool
 
 
 @router.get("/subscription", response_model=SubscriptionStatusResponse)
 def get_subscription_status(
     user: CurrentUser = Depends(require_role(ADMIN)),
-) -> SubscriptionStatusResponse:
-    """
-    Retrieve current subscription status, due dates, late fees (+20%, +40%, +60%),
-    and countdown to 28-day data deletion.
-
-    NOTE: This endpoint has no realization yet.
-    """
-    raise HTTPException(status_code=501, detail="Endpoint has no realization yet")
+    service: BillingService = Depends(get_billing_service),
+) -> dict:
+    return service.subscription_status(tenant_id(user))
 
 
 @router.get("/invoices", response_model=list[InvoiceResponse])
 def list_invoices(
     user: CurrentUser = Depends(require_role(ADMIN)),
-) -> list[InvoiceResponse]:
-    """
-    List monthly subscription invoices for the organization.
-
-    NOTE: This endpoint has no realization yet.
-    """
-    raise HTTPException(status_code=501, detail="Endpoint has no realization yet")
+    service: BillingService = Depends(get_billing_service),
+) -> list[dict]:
+    return service.list_invoices(tenant_id(user))
 
 
 @router.post("/invoices/{invoice_id}/pay", response_model=InvoiceResponse)
 def pay_invoice(
     invoice_id: str,
-    data: InvoicePayRequest | None = None,
     user: CurrentUser = Depends(require_role(ADMIN)),
-) -> InvoiceResponse:
-    """
-    Pay a monthly subscription invoice including any accumulated overdue surcharges.
-
-    NOTE: This endpoint has no realization yet.
-    """
-    raise HTTPException(status_code=501, detail="Endpoint has no realization yet")
+    service: BillingService = Depends(get_billing_service),
+) -> dict:
+    """Pay an open invoice with the organization's default payment method (via Stripe)."""
+    return service.pay_invoice(tenant_id(user), invoice_id)
 
 
-@router.post("/payment-method", status_code=201)
+@router.post("/payment-method", response_model=UrlResponse, status_code=201)
 def set_payment_method(
-    data: PaymentMethodCreate,
     user: CurrentUser = Depends(require_role(ADMIN)),
-) -> dict[str, str]:
-    """
-    Set default auto-debit payment method for organization monthly billing.
+    service: BillingService = Depends(get_billing_service),
+) -> UrlResponse:
+    """Returns a Stripe Checkout (setup mode) URL; redirect the admin there to add a card."""
+    return UrlResponse(url=service.add_payment_method_session(tenant_id(user)))
 
-    NOTE: This endpoint has no realization yet.
-    """
-    raise HTTPException(status_code=501, detail="Endpoint has no realization yet")
+
+@router.post("/connect/onboarding-link", response_model=UrlResponse)
+def connect_onboarding_link(
+    user: CurrentUser = Depends(require_role(ADMIN)),
+    service: BillingService = Depends(get_billing_service),
+) -> UrlResponse:
+    """Stripe Connect onboarding link. Online payments open once ``charges_enabled`` is true
+    (set by the ``account.updated`` webhook)."""
+    return UrlResponse(url=service.onboarding_link(tenant_id(user), user.email))
+
+
+@router.get("/connect/status", response_model=ConnectStatus)
+def connect_status(
+    user: CurrentUser = Depends(require_role(ADMIN)),
+    service: BillingService = Depends(get_billing_service),
+) -> dict:
+    return service.connect_status(tenant_id(user))

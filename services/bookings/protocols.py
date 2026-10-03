@@ -37,6 +37,7 @@ class BookingStore(Protocol):
         service_version: int,
         initial_status: str,
         held_until: datetime | None = None,
+        payment: dict | None = None,
     ) -> dict: ...
 
     def get(self, booking_id: uuid.UUID) -> dict | None: ...

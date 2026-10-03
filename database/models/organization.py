@@ -4,7 +4,7 @@ from __future__ import annotations
 import uuid
 from datetime import datetime
 
-from sqlalchemy import CheckConstraint, DateTime, Integer, String, func, text
+from sqlalchemy import Boolean, CheckConstraint, DateTime, Integer, String, func, text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from database.base import Base
@@ -27,6 +27,14 @@ class OrganizationRow(Base):
     )
     min_lead_minutes: Mapped[int] = mapped_column(
         Integer, nullable=False, default=0, server_default=text("0")
+    )
+    # Stripe Connect (5.2): the business's connected account.
+    stripe_account_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    stripe_charges_enabled: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=text("false")
+    )
+    stripe_payouts_enabled: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=text("false")
     )
     # Soft delete (A.7): the row is archived, never removed — financial records keep
     # pointing at it.

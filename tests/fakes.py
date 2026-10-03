@@ -1,0 +1,229 @@
+"""In-memory stand-ins for every third-party edge (Stripe, S3, Google, Viber, Telegram, AI)."""
+from __future__ import annotations
+
+import json
+import uuid
+from datetime import UTC, datetime, timedelta
+from decimal import Decimal
+from typing import Any
+
+from services.ai.provider import GeneratedImage, PromptRejected
+from services.integrations.google import InvalidGrant, TokenSet
+from services.payments.protocols import Intent, InvalidSignature, InvoiceInfo, SubscriptionInfo
+
+VALID_SIGNATURE = "valid-signature"
+
+
+class FakeGateway:
+    configured = True
+
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, dict[str, Any]]] = []
+        self.fee_outcome = "succeeded"  # succeeded | failed | requires_action
+        self._idem: dict[str, Any] = {}
+
+    def _record(self, _op: str, **kw: Any) -> None:
+        self.calls.append((_op, kw))
+
+    def of(self, op: str) -> list[dict[str, Any]]:
+        return [kw for n, kw in self.calls if n == op]
+
+    def _once(self, key: str, make: Any) -> Any:
+        if key not in self._idem:
+            self._idem[key] = make()
+        return self._idem[key]
+
+    # customers / connect
+    def create_customer(self, **kw: Any) -> str:
+        self._record("create_customer", **kw)
+        return self._once(kw["idempotency_key"], lambda: f"cus_{uuid.uuid4().hex[:8]}")
+
+    def create_connect_account(self, **kw: Any) -> str:
+        self._record("create_connect_account", **kw)
+        return self._once(kw["idempotency_key"], lambda: f"acct_{uuid.uuid4().hex[:8]}")
+
+    def create_account_link(self, **kw: Any) -> str:
+        self._record("create_account_link", **kw)
+        return f"https://connect.stripe.test/{kw['account_id']}"
+
+    # intents
+    def create_payment_intent(self, **kw: Any) -> Intent:
+        self._record("create_payment_intent", **kw)
+        if kw.get("off_session"):
+            return self._once(
+                kw["idempotency_key"],
+                lambda: Intent(
+                    id=f"pi_{uuid.uuid4().hex[:8]}",
+                    status=self.fee_outcome,
+                    error=None if self.fee_outcome == "succeeded" else "card_declined",
+                ),
+            )
+        return self._once(
+            kw["idempotency_key"],
+            lambda: Intent(id=f"pi_{uuid.uuid4().hex[:8]}", status="requires_payment_method", client_secret="pi_secret"),
+        )
+
+    def create_setup_intent(self, **kw: Any) -> Intent:
+        self._record("create_setup_intent", **kw)
+        return self._once(
+            kw["idempotency_key"],
+            lambda: Intent(id=f"seti_{uuid.uuid4().hex[:8]}", status="requires_payment_method", client_secret="seti_secret"),
+        )
+
+    def cancel_payment_intent(self, intent_id: str) -> None:
+        self._record("cancel_payment_intent", intent_id=intent_id)
+
+    def create_refund(self, **kw: Any) -> str:
+        self._record("create_refund", **kw)
+        return self._once(kw["idempotency_key"], lambda: f"re_{uuid.uuid4().hex[:8]}")
+
+    def detach_payment_method(self, payment_method_id: str) -> None:
+        self._record("detach_payment_method", payment_method_id=payment_method_id)
+
+    # subscriptions / invoices
+    def create_subscription(self, **kw: Any) -> SubscriptionInfo:
+        self._record("create_subscription", **kw)
+        return self._once(
+            kw["idempotency_key"],
+            lambda: SubscriptionInfo(
+                id=f"sub_{uuid.uuid4().hex[:8]}",
+                status="trialing",
+                current_period_end=datetime.now(UTC) + timedelta(days=14),
+                trial_end=datetime.now(UTC) + timedelta(days=14),
+            ),
+        )
+
+    def create_invoice_item(self, **kw: Any) -> str:
+        self._record("create_invoice_item", **kw)
+        return self._once(kw["idempotency_key"], lambda: f"ii_{uuid.uuid4().hex[:8]}")
+
+    def pay_invoice(self, invoice_id: str, *, payment_method: str | None = None) -> InvoiceInfo:
+        self._record("pay_invoice", invoice_id=invoice_id)
+        return InvoiceInfo(id=invoice_id, status="paid")
+
+    def create_setup_checkout(self, **kw: Any) -> str:
+        self._record("create_setup_checkout", **kw)
+        return "https://checkout.stripe.test/setup"
+
+    def create_subscription_checkout(self, **kw: Any) -> str:
+        self._record("create_subscription_checkout", **kw)
+        return "https://checkout.stripe.test/subscribe"
+
+    def set_default_from_setup_intent(self, customer_id: str, setup_intent_id: str) -> None:
+        self._record("set_default", customer_id=customer_id, setup_intent_id=setup_intent_id)
+
+    def cancel_subscription(self, subscription_id: str) -> None:
+        self._record("cancel_subscription", subscription_id=subscription_id)
+
+    def verify_event(self, payload: bytes, signature: str | None) -> dict[str, Any]:
+        if signature != VALID_SIGNATURE:
+            raise InvalidSignature("bad signature")
+        return json.loads(payload)
+
+
+class FakeStorage:
+    def __init__(self) -> None:
+        self.objects: dict[str, bytes] = {}
+        self.deleted: list[str] = []
+
+    def presign_upload(self, key: str, content_type: str, max_bytes: int) -> dict[str, Any]:
+        return {"url": "https://s3.test/bucket", "fields": {"key": key, "Content-Type": content_type}}
+
+    def exists(self, key: str) -> bool:
+        return key in self.objects
+
+    def get(self, key: str) -> bytes:
+        return self.objects[key]
+
+    def put(self, key: str, data: bytes, content_type: str) -> None:
+        self.objects[key] = data
+
+    def delete(self, key: str) -> None:
+        self.objects.pop(key, None)
+        self.deleted.append(key)
+
+    def url(self, key: str) -> str:
+        return f"https://cdn.test/{key}"
+
+
+class FakeGoogleApi:
+    def __init__(self) -> None:
+        self.events: dict[str, dict[str, Any]] = {}
+        self.log: list[tuple[str, str, str]] = []  # (op, access_token, event_id)
+        self.valid_access = "access-1"
+        self.refresh_result: Any = TokenSet("access-2", None, 3600)
+        self.invalid_grant = False
+
+    def exchange_code(self, code: str) -> TokenSet:
+        if code == "bad":
+            raise InvalidGrant()
+        return TokenSet("access-1", "refresh-1", 3600, "calendar.events")
+
+    def refresh(self, refresh_token: str) -> TokenSet:
+        if self.invalid_grant:
+            raise InvalidGrant()
+        self.valid_access = self.refresh_result.access_token
+        return self.refresh_result
+
+    def _check(self, token: str) -> None:
+        if token != self.valid_access:
+            raise PermissionError("expired")
+
+    def insert_event(self, access_token: str, body: dict[str, Any]) -> bool:
+        self._check(access_token)
+        self.log.append(("insert", access_token, body["id"]))
+        if body["id"] in self.events:
+            return False
+        self.events[body["id"]] = body
+        return True
+
+    def patch_event(self, access_token: str, event_id: str, body: dict[str, Any]) -> bool:
+        self._check(access_token)
+        self.log.append(("patch", access_token, event_id))
+        if event_id not in self.events:
+            return False
+        self.events[event_id].update(body)
+        return True
+
+    def delete_event(self, access_token: str, event_id: str) -> None:
+        self._check(access_token)
+        self.log.append(("delete", access_token, event_id))
+        self.events.pop(event_id, None)
+
+
+class FakeViber:
+    def __init__(self) -> None:
+        self.sent: list[tuple[str, str]] = []
+        self.fail = False
+
+    def send(self, viber_user_id: str, text: str) -> None:
+        if self.fail:
+            raise RuntimeError("viber down")
+        self.sent.append((viber_user_id, text))
+
+
+class FakeTelegram:
+    def __init__(self) -> None:
+        self.forwarded: list[tuple[str, int, int]] = []
+        self.sent: list[tuple[Any, str]] = []
+        self._next = 5000
+
+    def forward_message(self, to_chat: str, from_chat: int, message_id: int) -> int:
+        self._next += 1
+        self.forwarded.append((to_chat, from_chat, message_id))
+        return self._next
+
+    def send_message(self, chat_id: Any, text: str) -> None:
+        self.sent.append((chat_id, text))
+
+
+class FakeImageProvider:
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, bool]] = []
+        self.reject = False
+
+    def generate(self, prompt: str, source_image: bytes | None) -> GeneratedImage:
+        self.calls.append((prompt, source_image is not None))
+        if self.reject:
+            raise PromptRejected("safety")
+        return GeneratedImage(b"\x89PNG\r\n\x1a\nresult", Decimal("0.04"))

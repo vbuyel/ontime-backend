@@ -1,6 +1,8 @@
 """FastAPI dependency providers for domain services."""
 from __future__ import annotations
 
+from typing import Any
+
 from fastapi import Depends, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
@@ -9,6 +11,7 @@ from services.audit.service import AuditService
 from services.auth.models import CurrentUser
 from services.auth.service import AuthService
 from services.availability.service import AvailabilityService
+from services.billing.service import BillingService
 from services.bookings.service import BookingService
 from services.catalog.service import CatalogService
 from services.customers.service import CustomerService
@@ -17,6 +20,7 @@ from services.exceptions import AuthenticationError
 from services.integrations.service import IntegrationService
 from services.notifications.service import NotificationService
 from services.organizations.service import OrganizationService
+from services.payments.service import PaymentService
 from services.personnel.service import PersonnelService
 from services.reviews.service import ReviewService
 
@@ -96,3 +100,35 @@ def get_review_service(request: Request) -> ReviewService:
 
 def get_analytics_service(request: Request) -> AnalyticsService:
     return request.app.state.services["analytics"]
+
+
+def get_payment_service(request: Request) -> PaymentService:
+    return request.app.state.services["payments"]
+
+
+def get_billing_service(request: Request) -> BillingService:
+    return request.app.state.services["billing"]
+
+
+def get_stripe_webhook_service(request: Request) -> Any:
+    return request.app.state.services["stripe_webhooks"]
+
+
+def get_google_service(request: Request) -> Any:
+    return request.app.state.services["google"]
+
+
+def get_viber_service(request: Request) -> Any:
+    return request.app.state.services["viber"]
+
+
+def get_telegram_service(request: Request) -> Any:
+    return request.app.state.services["telegram"]
+
+
+def get_portfolio_service(request: Request) -> Any:
+    return request.app.state.services["portfolio"]
+
+
+def get_ai_service(request: Request) -> Any:
+    return request.app.state.services["ai"]

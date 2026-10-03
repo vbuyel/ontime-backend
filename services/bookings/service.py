@@ -3,10 +3,11 @@ from __future__ import annotations
 
 import contextlib
 import uuid
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
+from core.config import settings
 from services.catalog.service import CatalogService
 from services.customers.service import CustomerService
 from services.exceptions import (
@@ -16,6 +17,7 @@ from services.exceptions import (
 )
 from services.logging import get_logger
 from services.pagination import DEFAULT_LIMIT, Page
+from services.payments.money import money, platform_fee
 from services.personnel.service import PersonnelService
 
 from .models import (
@@ -26,12 +28,15 @@ from .models import (
     BookingCreate,
     BookingStatus,
     CancelledBy,
+    PaymentType,
 )
 from .protocols import BookingStore, SlotValidator
 
 log = get_logger(__name__)
 
 DEFAULT_HOLD_TTL = timedelta(minutes=15)
+
+BookingGate = Callable[[uuid.UUID, str], None]
 
 
 class BookingService:
@@ -50,6 +55,15 @@ class BookingService:
         self.validate_slot = validate_slot
         self._store = store
         self._hold_ttl = hold_ttl
+        self._gate: BookingGate | None = None
+
+    def set_gate(self, gate: BookingGate) -> None:
+        """Late-bound policy (billing restrictions, online payments): ``gate(org_id, payment_type)``.
+
+        Raises to veto the booking. Wired in the composition root because the billing and
+        payment services themselves depend on this one.
+        """
+        self._gate = gate
 
     # ------------------------------------------------------------------
     # Public API
@@ -78,6 +92,15 @@ class BookingService:
         org_id = uuid.UUID(offered.organization_id)
         booking_id = uuid.uuid4()
 
+        if self._gate is not None:
+            self._gate(org_id, data.payment_type.value)
+        service_amount = money(Decimal(str(offered.cost)))
+        fee = (
+            Decimal("0.00")
+            if data.payment_type == PaymentType.NONE
+            else platform_fee(service_amount, settings.platform_fee_rate)
+        )
+
         # ACID write: booking row + outbox event in one transaction. Stale holds
         # on the same window are expired inside that transaction.
         raw = self._store.add(
@@ -93,6 +116,16 @@ class BookingService:
             service_version=offered.version,
             initial_status=BookingStatus.HELD,
             held_until=datetime.now(UTC) + self._hold_ttl,
+            payment={
+                "payment_type": data.payment_type.value,
+                "service_amount": service_amount,
+                "platform_fee_amount": fee,
+                "total_amount": money(service_amount + fee),
+                "payment_status": "not_required"
+                if data.payment_type == PaymentType.NONE
+                else "pending",
+                "remember_card": data.remember_card,
+            },
         )
 
         log.info(
@@ -313,4 +346,10 @@ class BookingService:
             cancelled_at=raw.get("cancelled_at"),
             cancelled_by=raw.get("cancelled_by"),
             cancellation_reason=raw.get("cancellation_reason"),
+            payment_type=raw.get("payment_type", "none"),
+            remember_card=raw.get("remember_card", False),
+            service_amount=raw.get("service_amount"),
+            platform_fee_amount=raw.get("platform_fee_amount"),
+            total_amount=raw.get("total_amount"),
+            payment_status=raw.get("payment_status", "not_required"),
         )

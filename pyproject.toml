@@ -29,6 +29,9 @@ dependencies = [
     "pyjwt>=2.15.1",
     "phonenumbers>=9.0.40",
     "slowapi>=0.1.10",
+    "stripe>=16.0.0",
+    "boto3>=1.43.108",
+    "cryptography>=50.0.2",
 ]
 
 [dependency-groups]

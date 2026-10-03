@@ -6,7 +6,12 @@ from datetime import date
 
 from fastapi import APIRouter, Depends, Query
 
-from api.dependencies import get_optional_user, get_personnel_service, get_review_service
+from api.dependencies import (
+    get_optional_user,
+    get_personnel_service,
+    get_portfolio_service,
+    get_review_service,
+)
 from api.guards import ADMIN, STAFF, ensure_same_organization, require_role, tenant_id
 from services.auth.models import CurrentUser
 from services.exceptions import NotFoundError
@@ -22,6 +27,13 @@ from services.personnel.models import (
     WorkingHoursReplace,
 )
 from services.personnel.service import PersonnelService
+from services.portfolio.service import (
+    PortfolioConfirm,
+    PortfolioItem,
+    PortfolioPatch,
+    PortfolioService,
+    UploadRequest,
+)
 from services.reviews.models import PublicReview
 from services.reviews.service import ReviewService
 
@@ -212,3 +224,74 @@ def delete_schedule_exception(
     """Delete a schedule exception (vacation / day-off override) for personnel."""
     pid = _own_personnel(service, user, personnel_id)
     service.delete_schedule_exception(pid, str(exception_id))
+
+
+# --- Portfolio (5.9) -------------------------------------------------------------------
+def _portfolio_owner(
+    personnel: PersonnelService, user: CurrentUser, personnel_id: uuid.UUID
+) -> str:
+    """Admin: any master of the organization; master: only themselves."""
+    pid = _own_personnel(personnel, user, personnel_id)
+    if user.role == STAFF and user.personnel_id != pid:
+        raise NotFoundError("Personnel not found")
+    return pid
+
+
+@router.post("/{personnel_id}/portfolio/upload-url")
+def portfolio_upload_url(
+    personnel_id: uuid.UUID,
+    data: UploadRequest | None = None,
+    user: CurrentUser = Depends(require_role(ADMIN, STAFF)),
+    personnel: PersonnelService = Depends(get_personnel_service),
+    portfolio: PortfolioService = Depends(get_portfolio_service),
+) -> dict:
+    """A presigned POST: the browser uploads straight to object storage (JPEG/PNG, size-capped)."""
+    pid = _portfolio_owner(personnel, user, personnel_id)
+    return portfolio.upload_url(pid, (data or UploadRequest()).content_type)
+
+
+@router.post("/{personnel_id}/portfolio", response_model=PortfolioItem, status_code=201)
+def portfolio_confirm(
+    personnel_id: uuid.UUID,
+    data: PortfolioConfirm,
+    user: CurrentUser = Depends(require_role(ADMIN, STAFF)),
+    personnel: PersonnelService = Depends(get_personnel_service),
+    portfolio: PortfolioService = Depends(get_portfolio_service),
+) -> PortfolioItem:
+    """Confirm an uploaded file: the type is verified from its bytes and EXIF is removed."""
+    pid = _portfolio_owner(personnel, user, personnel_id)
+    return portfolio.confirm(pid, data)
+
+
+@router.get("/{personnel_id}/portfolio", response_model=list[PortfolioItem])
+def portfolio_list(
+    personnel_id: uuid.UUID,
+    portfolio: PortfolioService = Depends(get_portfolio_service),
+) -> list[PortfolioItem]:
+    """Public, ordered by ``position``."""
+    return portfolio.list_items(str(personnel_id))
+
+
+@router.patch("/{personnel_id}/portfolio/{item_id}", response_model=PortfolioItem)
+def portfolio_update(
+    personnel_id: uuid.UUID,
+    item_id: str,
+    data: PortfolioPatch,
+    user: CurrentUser = Depends(require_role(ADMIN, STAFF)),
+    personnel: PersonnelService = Depends(get_personnel_service),
+    portfolio: PortfolioService = Depends(get_portfolio_service),
+) -> PortfolioItem:
+    pid = _portfolio_owner(personnel, user, personnel_id)
+    return portfolio.update(pid, item_id, data)
+
+
+@router.delete("/{personnel_id}/portfolio/{item_id}", status_code=204)
+def portfolio_delete(
+    personnel_id: uuid.UUID,
+    item_id: str,
+    user: CurrentUser = Depends(require_role(ADMIN, STAFF)),
+    personnel: PersonnelService = Depends(get_personnel_service),
+    portfolio: PortfolioService = Depends(get_portfolio_service),
+) -> None:
+    pid = _portfolio_owner(personnel, user, personnel_id)
+    portfolio.delete(pid, item_id)

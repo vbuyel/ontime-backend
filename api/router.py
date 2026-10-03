@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from fastapi import APIRouter
 
+from .v1.ai import router as ai_router
 from .v1.analytics import router as analytics_router
 from .v1.audit import router as audit_router
 from .v1.auth import router as auth_router
@@ -17,6 +18,7 @@ from .v1.notifications import router as notification_router
 from .v1.organizations import router as organization_router
 from .v1.personnel import router as personnel_router
 from .v1.reviews import router as review_router
+from .v1.webhooks import router as webhook_router
 
 # Unified v1 router
 api_v1_router = APIRouter()
@@ -34,6 +36,8 @@ api_v1_router.include_router(integration_router)
 api_v1_router.include_router(audit_router)
 api_v1_router.include_router(analytics_router)
 api_v1_router.include_router(billing_router)
+api_v1_router.include_router(webhook_router)
+api_v1_router.include_router(ai_router)
 
 # Root API router
 api_router = APIRouter()

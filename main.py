@@ -7,7 +7,7 @@ from fastapi.responses import JSONResponse
 from slowapi.errors import RateLimitExceeded
 
 from api.router import api_v1_router
-from container import build_services
+from container import build_services, default_adapters
 from core.config import settings
 from core.rate_limit import (
     TooManyRequestsError,
@@ -21,8 +21,11 @@ from services.exceptions import (
     AuthenticationError,
     ConflictError,
     DomainError,
+    ExternalServiceError,
     NotFoundError,
+    PaymentRequiredError,
     PermissionDeniedError,
+    QuotaExceededError,
     SlotConflictError,
     StateTransitionError,
 )
@@ -112,6 +115,18 @@ def create_app() -> FastAPI:
     async def handle_conflict_error(request: Request, exc: ConflictError):
         return JSONResponse(status_code=409, content={"detail": str(exc)})
 
+    @app.exception_handler(PaymentRequiredError)
+    async def handle_payment_required(request: Request, exc: PaymentRequiredError):
+        return JSONResponse(status_code=402, content={"detail": str(exc)})
+
+    @app.exception_handler(QuotaExceededError)
+    async def handle_quota_exceeded(request: Request, exc: QuotaExceededError):
+        return JSONResponse(status_code=429, content={"detail": str(exc)})
+
+    @app.exception_handler(ExternalServiceError)
+    async def handle_external_service_error(request: Request, exc: ExternalServiceError):
+        return JSONResponse(status_code=502, content={"detail": str(exc)})
+
     @app.exception_handler(DomainValidationError)
     async def handle_validation_error(request: Request, exc: DomainValidationError):
         return JSONResponse(status_code=422, content={"detail": str(exc)})
@@ -125,7 +140,7 @@ def create_app() -> FastAPI:
     # are NOT dispatched here: they sit in the transactional outbox and are delivered
     # by the worker process (``python -m workers``).
     # ------------------------------------------------------------------
-    services = build_services(SmtpEmailSender())
+    services = build_services(SmtpEmailSender(), default_adapters())
 
     # Store domain services in state for FastAPI Depends() injection in api/v1
     app.state.services = services

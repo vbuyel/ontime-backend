@@ -20,6 +20,7 @@ from api.dependencies import (
     get_booking_service,
     get_catalog_service,
     get_customer_service,
+    get_payment_service,
     get_review_service,
 )
 from api.guards import ADMIN, CUSTOMER, STAFF, require_role, tenant_id
@@ -28,14 +29,18 @@ from services.bookings.models import (
     Booking,
     BookingCancel,
     BookingCreate,
+    BookingCreated,
     BookingStatus,
     CancelledBy,
+    PaymentInstructions,
+    PaymentType,
 )
 from services.bookings.service import BookingService
 from services.catalog.service import CatalogService
 from services.customers.service import CustomerService
-from services.exceptions import NotFoundError, PermissionDeniedError
+from services.exceptions import ConflictError, NotFoundError, PermissionDeniedError
 from services.pagination import DEFAULT_LIMIT, MAX_LIMIT, Page
+from services.payments.service import PaymentService
 from services.reviews.models import Review, ReviewCreate
 from services.reviews.service import ReviewService
 
@@ -70,14 +75,21 @@ def _load_visible(service: BookingService, user: CurrentUser, booking_id: str) -
     return booking
 
 
-@router.post("", response_model=Booking, status_code=201)
+@router.post("", response_model=BookingCreated, status_code=201)
 def create_booking(
     data: BookingCreate,
     user: CurrentUser = Depends(require_role(CUSTOMER, STAFF, ADMIN)),
     service: BookingService = Depends(get_booking_service),
     catalog: CatalogService = Depends(get_catalog_service),
     customers: CustomerService = Depends(get_customer_service),
-) -> Booking:
+    payments: PaymentService = Depends(get_payment_service),
+) -> BookingCreated:
+    """Create a ``held`` booking.
+
+    With ``payment_type`` ``pay_now`` the response carries a PaymentIntent client secret, with
+    ``pay_later`` / ``cash`` a SetupIntent one (save the card). The booking is confirmed by the
+    Stripe webhook, never by this request.
+    """
     if user.role == CUSTOMER:
         if data.customer_id != user.customer_id:
             raise PermissionDeniedError("Customers can only book for themselves")
@@ -92,7 +104,15 @@ def create_booking(
 
     # A customer booking at a business becomes part of that business's client base.
     customers.ensure_linked(booking.organization_id, booking.customer_id)
-    return booking
+    result = BookingCreated(**booking.model_dump())
+    if booking.payment_type != PaymentType.NONE:
+        started = payments.start(booking.id)
+        if started["client_secret"]:
+            result.payment = PaymentInstructions(
+                intent_type=str(started["intent_type"]), client_secret=started["client_secret"]
+            )
+            result.payment_status = "pending"
+    return result
 
 
 @router.get("", response_model=Page[Booking])
@@ -181,9 +201,11 @@ def transition_booking(
     user: CurrentUser = Depends(require_role(CUSTOMER, STAFF, ADMIN)),
     service: BookingService = Depends(get_booking_service),
 ) -> Booking:
-    _load_visible(service, user, str(booking_id))
+    booking = _load_visible(service, user, str(booking_id))
     if status not in _ALLOWED_TRANSITIONS[user.role]:
         raise PermissionDeniedError("Insufficient permissions")
+    if status == BookingStatus.CONFIRMED and booking.payment_type != PaymentType.NONE:
+        raise ConflictError("A prepaid booking is confirmed by the payment, not manually")
     return service.transition(str(booking_id), status, cancelled_by=_cancelled_by(user))
 
 

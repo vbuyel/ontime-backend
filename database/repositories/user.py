@@ -115,6 +115,19 @@ class SqlUserRepository(BaseSqlRepository):
                 s.add(row)
                 s.flush()
                 s.add(self._registered_event(row, organization_name))
+                s.add(
+                    outbox_event(
+                        aggregate_type="organization",
+                        aggregate_id=organization_id,
+                        organization_id=organization_id,
+                        event_type="organization.registered",
+                        payload={
+                            "organization_id": str(organization_id),
+                            "email": email,
+                            "name": organization_name,
+                        },
+                    )
+                )
                 return self._user_dict(row)
         except IntegrityError as exc:
             conflict = _conflict_from(exc)

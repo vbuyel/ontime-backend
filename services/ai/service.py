@@ -1,0 +1,199 @@
+"""AI Result: visualise the outcome of a service from a text prompt and/or the client's photo.
+
+* needs an active customer subscription (Stripe; status mirrored from webhooks);
+* quotas (A.15: 70 / month, plus a daily cap) are checked under a row lock;
+* generation takes 10-30 s -> a queue processed by the worker, never an API thread;
+* a client photo is biometric data: explicit consent is required and the uploaded original
+  is deleted as soon as the job finishes.
+"""
+from __future__ import annotations
+
+import re
+import uuid
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
+from pydantic import BaseModel, Field
+
+from core.config import settings
+from database.repositories.ai import QuotaExceeded
+from services.exceptions import (
+    ConflictError,
+    NotFoundError,
+    PaymentRequiredError,
+    QuotaExceededError,
+    ValidationError,
+)
+from services.logging import get_logger
+from services.payments.protocols import PaymentGateway
+from services.storage.service import StorageService, new_upload, validate_uploaded_image
+
+from .provider import ImageProvider, PromptRejected
+
+log = get_logger(__name__)
+
+MAX_ATTEMPTS = 3
+STALE_RUNNING = timedelta(minutes=10)
+# A deliberately small first line of defence; the provider has its own safety system.
+_BLOCKED = re.compile(r"\b(nude|naked|nsfw|porn|gore|child\s*abuse)\b", re.IGNORECASE)
+
+
+class GenerationCreate(BaseModel):
+    prompt: str = Field(min_length=3, max_length=1000)
+    service_id: str | None = None
+    source_storage_key: str | None = Field(default=None, max_length=500)
+    # Required when a photo is used (biometric data).
+    consent_photo_processing: bool = False
+
+
+class Generation(BaseModel):
+    id: str
+    status: str
+    prompt: str
+    result_url: str | None = None
+    error: str | None = None
+    created_at: datetime
+
+
+class AiService:
+    def __init__(
+        self,
+        store: Any,
+        gateway: PaymentGateway,
+        storage: StorageService,
+        provider: ImageProvider,
+    ) -> None:
+        self._store = store
+        self._gateway = gateway
+        self._storage = storage
+        self._provider = provider
+
+    # --- subscription (Stripe Checkout, status from webhooks) ---
+    def subscription_checkout(self, customer_id: str) -> str:
+        if not settings.stripe_ai_price_id:
+            raise ConflictError("The AI subscription is not available")
+        pk = uuid.UUID(customer_id)
+        info = self._store.customer_stripe(pk)
+        if info is None:
+            raise NotFoundError("Customer not found")
+        stripe_id = info["stripe_customer_id"]
+        if not stripe_id:
+            created = self._gateway.create_customer(
+                email=info["email"],
+                name=info["name"],
+                metadata={"customer_id": customer_id},
+                idempotency_key=f"customer:{customer_id}",
+            )
+            stripe_id = self._store.set_customer_stripe_id(pk, created)
+        return self._gateway.create_subscription_checkout(
+            customer_id=stripe_id,
+            price_id=settings.stripe_ai_price_id,
+            success_url=f"{settings.frontend_url}/ai?subscribed=1",
+            cancel_url=f"{settings.frontend_url}/ai",
+            metadata={"kind": "ai", "customer_id": customer_id},
+        )
+
+    def on_subscription_event(self, obj: dict[str, Any]) -> None:
+        customer_id = (obj.get("metadata") or {}).get("customer_id")
+        if not customer_id:
+            return
+        period_end = obj.get("current_period_end")
+        if period_end is None:
+            items = (obj.get("items") or {}).get("data") or []
+            period_end = items[0].get("current_period_end") if items else None
+        self._store.upsert_subscription(
+            uuid.UUID(customer_id),
+            obj["id"],
+            obj.get("status", "canceled"),
+            datetime.fromtimestamp(period_end, UTC) if period_end else None,
+        )
+
+    def status(self, customer_id: str) -> dict[str, Any]:
+        pk = uuid.UUID(customer_id)
+        sub = self._store.active_subscription(pk)
+        usage = self._store.usage(pk, datetime.now(UTC))
+        return {
+            "active": sub is not None,
+            "monthly_quota": settings.ai_monthly_quota,
+            "used_this_month": usage["used_this_month"],
+        }
+
+    # --- generations ---
+    def upload_url(self, customer_id: str, content_type: str) -> dict[str, Any]:
+        return new_upload(f"ai-src/{customer_id}/", content_type, self._storage)
+
+    def create(self, customer_id: str, data: GenerationCreate) -> Generation:
+        pk = uuid.UUID(customer_id)
+        if self._store.active_subscription(pk) is None:
+            raise PaymentRequiredError("An active AI subscription is required")
+        if _BLOCKED.search(data.prompt):
+            raise ValidationError("This prompt is not allowed")
+        if data.source_storage_key:
+            if not data.consent_photo_processing:
+                raise ValidationError("Consent to process the photo is required")
+            validate_uploaded_image(
+                self._storage, data.source_storage_key, f"ai-src/{customer_id}/"
+            )
+        try:
+            row = self._store.create_generation(
+                pk,
+                uuid.UUID(data.service_id) if data.service_id else None,
+                data.prompt.strip(),
+                data.source_storage_key,
+                settings.ai_daily_quota,
+                settings.ai_monthly_quota,
+                datetime.now(UTC),
+            )
+        except QuotaExceeded as exc:
+            raise QuotaExceededError(f"The {exc.scope} AI quota is used up") from None
+        return self._to_model(row)
+
+    def get(self, customer_id: str, generation_id: str) -> Generation:
+        try:
+            row = self._store.get_generation(uuid.UUID(generation_id))
+        except ValueError:
+            row = None
+        if row is None or str(row["customer_id"]) != customer_id:
+            raise NotFoundError("Generation not found")
+        return self._to_model(row)
+
+    # --- worker ---
+    def process_queue(self, limit: int = 5) -> int:
+        done = 0
+        for job in self._store.claim_queued(limit, STALE_RUNNING):
+            self._run(job)
+            done += 1
+        return done
+
+    def _run(self, job: dict) -> None:
+        source: bytes | None = None
+        try:
+            if job["source_storage_key"]:
+                source = self._storage.get(job["source_storage_key"])
+            image = self._provider.generate(job["prompt"], source)
+            key = f"ai/{job['customer_id']}/{job['id']}.png"
+            self._storage.put(key, image.data, "image/png")
+            self._store.finish(job["id"], status="succeeded", storage_key=key, cost=image.cost)
+        except PromptRejected as exc:
+            self._store.finish(job["id"], status="failed", error=f"rejected: {exc}"[:500])
+        except Exception as exc:
+            log.warning("ai.generation_failed", generation_id=str(job["id"]), error=str(exc))
+            final = job["attempts"] >= MAX_ATTEMPTS
+            self._store.finish(
+                job["id"], status="failed" if final else "queued", error=str(exc)[:500]
+            )
+            if not final:
+                return
+        # Retention: the client's original photo does not outlive the job.
+        if job["source_storage_key"]:
+            self._storage.delete(job["source_storage_key"])
+
+    def _to_model(self, row: dict) -> Generation:
+        return Generation(
+            id=str(row["id"]),
+            status=row["status"],
+            prompt=row["prompt"],
+            result_url=self._storage.url(row["storage_key"]) if row.get("storage_key") else None,
+            error=row.get("error"),
+            created_at=row["created_at"],
+        )

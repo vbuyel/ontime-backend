@@ -7,9 +7,11 @@ from datetime import UTC, date, datetime, time
 from typing import Any
 
 from sqlalchemy import and_, delete, func, or_, select
+from sqlalchemy.orm import Session
 
 from database.models.booking import BookingRow
 from database.models.catalog import ServiceRow
+from database.models.features import SubscriptionRow
 from database.models.personnel import (
     PersonnelRow,
     PersonnelServiceRow,
@@ -17,7 +19,7 @@ from database.models.personnel import (
     WorkingHoursRow,
 )
 from database.models.user import InvitationRow, UserRow
-from services.exceptions import ConflictError, ValidationError
+from services.exceptions import ConflictError, PaymentRequiredError, ValidationError
 from services.pagination import DEFAULT_LIMIT, clamp_limit, decode_cursor, encode_cursor
 
 from .base import BaseSqlRepository
@@ -49,6 +51,7 @@ class SqlPersonnelRepository(BaseSqlRepository):
             bio="",
         )
         with self._transaction() as s:
+            self._enforce_plan_limit(s, organization_id)
             s.add(row)
             s.flush()
 
@@ -76,6 +79,34 @@ class SqlPersonnelRepository(BaseSqlRepository):
 
             sids = list(service_ids)
             return self._make_dict(row, work_start, work_end, sids)
+
+    @staticmethod
+    def _enforce_plan_limit(s: Session, organization_id: uuid.UUID) -> None:
+        """A.10: no masters beyond the plan. The subscription row is locked (``FOR UPDATE``)
+        so two concurrent inserts cannot both squeeze under the limit.
+        Organizations without a subscription row are not limited.
+        """
+        sub = s.execute(
+            select(SubscriptionRow)
+            .where(SubscriptionRow.organization_id == organization_id)
+            .with_for_update()
+        ).scalar_one_or_none()
+        if sub is None:
+            return
+        if sub.status in ("past_due", "unpaid", "canceled"):
+            raise PaymentRequiredError("The subscription is overdue; adding masters is blocked")
+        live = s.execute(
+            select(func.count())
+            .select_from(PersonnelRow)
+            .where(
+                PersonnelRow.organization_id == organization_id,
+                PersonnelRow.deleted_at.is_(None),
+            )
+        ).scalar_one()
+        if live >= sub.included_personnel:
+            raise PaymentRequiredError(
+                f"The plan includes {sub.included_personnel} masters; upgrade to add more"
+            )
 
     def get(self, item_id: uuid.UUID, include_deleted: bool = False) -> dict | None:
         with self._session() as s:

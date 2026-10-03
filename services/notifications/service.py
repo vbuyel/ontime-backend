@@ -66,8 +66,12 @@ class NotificationService:
         *,
         batch_size: int | None = None,
         max_attempts: int | None = None,
+        messaging: Any = None,
+        viber: Any = None,
     ) -> None:
         self._store = store
+        self._messaging = messaging  # SqlMessagingRepository: contact + preferences
+        self._viber = viber  # ViberSender | None
         self._email_service = email_service
         self._bookings = bookings
         self._customers = customers
@@ -128,6 +132,12 @@ class NotificationService:
             # Permanent: the booking / client is gone — retrying cannot help.
             log.info("notification.skip_email", booking_id=str(booking_id), reason=str(exc))
             return
+        context = self._booking_context(booking, customer)
+        contact = self._contact(customer.id)
+        if self._send_viber(event, booking_id, org_id, contact, context):
+            return
+        if not contact["email_enabled"]:
+            return
         if not customer.email:
             log.info("notification.skip_email_no_recipient", booking_id=str(booking_id))
             return
@@ -136,11 +146,53 @@ class NotificationService:
             kind=event.name,
             to_email=customer.email,
             template=template,
-            context=self._booking_context(booking, customer),
+            context=context,
             organization_id=org_id,
             booking_id=booking_id,
             dedupe_key=self._dedupe(event, "email"),
         )
+
+    # ------------------------------------------------------------------
+    # Viber channel (5.6): preferred when linked and enabled, e-mail is the fallback
+    # ------------------------------------------------------------------
+    def _contact(self, customer_id: str) -> dict[str, Any]:
+        default = {"viber_user_id": None, "email_enabled": True, "viber_enabled": True}
+        if self._messaging is None:
+            return default
+        try:
+            return self._messaging.get_contact(uuid.UUID(customer_id))
+        except ValueError:
+            return default
+
+    def _send_viber(
+        self,
+        event: DomainEvent,
+        booking_id: uuid.UUID,
+        org_id: uuid.UUID | None,
+        contact: dict[str, Any],
+        context: dict[str, str],
+    ) -> bool:
+        """``True`` when the message was (or already had been) delivered via Viber."""
+        if not (self._viber and contact["viber_user_id"] and contact["viber_enabled"]):
+            return False
+        dedupe = self._dedupe(event, "viber")
+        if dedupe and self._store.exists_dedupe_key(dedupe):
+            return True
+        title = event.name.removeprefix("booking.").replace("_", " ").capitalize()
+        text = (
+            f"{title}: {context['service_name']} with {context['personnel_name']}, "
+            f"{context['date']} {context['time']}"
+        )
+        try:
+            self._viber.send(contact["viber_user_id"], text)
+        except Exception as exc:  # fall back to e-mail; never fail the whole event
+            log.warning("notification.viber_failed", booking_id=str(booking_id), error=str(exc))
+            return False
+        self._store.add(
+            uuid.uuid4(), org_id, booking_id, event.name,
+            channel="viber", status="sent", dedupe_key=dedupe,
+        )
+        return True
 
     # ------------------------------------------------------------------
     # Queueing (cheap INSERTs — safe to call from a request)
@@ -170,6 +222,27 @@ class NotificationService:
             dedupe_key=dedupe_key,
         )
         return created is not None
+
+    def queue_notice(
+        self,
+        *,
+        to_email: str,
+        subject: str,
+        message: str,
+        dedupe_key: str,
+        organization_id: uuid.UUID | None = None,
+        booking_id: uuid.UUID | None = None,
+    ) -> bool:
+        """A short transactional message (payments, billing)."""
+        return self.queue_email(
+            kind="notice",
+            to_email=to_email,
+            template=EmailTemplate.NOTICE,
+            context={"subject": subject, "message": message},
+            organization_id=organization_id,
+            booking_id=booking_id,
+            dedupe_key=dedupe_key,
+        )
 
     def queue_password_reset(self, to_email: str, reset_link: str, expiry_minutes: int) -> None:
         self.queue_email(

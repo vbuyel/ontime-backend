@@ -6,6 +6,7 @@ missing or invalid.
 """
 from __future__ import annotations
 
+from decimal import Decimal
 from typing import Annotated
 
 from pydantic import Field, field_validator
@@ -52,6 +53,50 @@ class Settings(BaseSettings):
     smtp_use_tls: bool = False
     smtp_use_ssl: bool = False
     smtp_timeout: int = 10
+
+    # --- Phase 5: payments / billing (Stripe) ---
+    # Empty keys disable the integration: billing then runs in "local" mode (trial row,
+    # personnel limit) and every Stripe call fails with 503.
+    stripe_secret_key: str = ""
+    stripe_webhook_secret: str = ""
+    stripe_subscription_price_id: str = ""  # per-master recurring price
+    stripe_ai_price_id: str = ""  # customer "AI Result" subscription
+    platform_fee_rate: Decimal = Decimal("0.025")
+    fee_charge_lead_hours: int = Field(default=5, ge=1)  # pay_later: charge T-5h
+    subscription_trial_days: int = Field(default=14, ge=0)
+    default_included_personnel: int = Field(default=10, ge=1)
+    overdue_deletion_days: int = Field(default=28, ge=1)
+
+    # --- Google Calendar ---
+    # Fernet key (urlsafe base64, 32 bytes). Several keys, comma separated, enable
+    # rotation: the first encrypts, all of them decrypt.
+    token_encryption_key: str = ""
+    google_client_id: str = ""
+    google_client_secret: str = ""
+    google_redirect_uri: str = "http://localhost:8000/api/v1/integrations/google/callback"
+
+    # --- Messengers ---
+    viber_auth_token: str = ""
+    viber_bot_uri: str = ""  # e.g. "ontime" -> viber://pa?chatURI=ontime&context=<token>
+    telegram_bot_token: str = ""
+    telegram_webhook_secret: str = ""
+    telegram_admin_chat_id: str = ""
+
+    # --- Object storage (S3-compatible; MinIO locally) ---
+    s3_endpoint_url: str = ""
+    s3_region: str = "us-east-1"
+    s3_bucket: str = "ontime-media"
+    s3_access_key: str = ""
+    s3_secret_key: str = ""
+    s3_public_base_url: str = ""  # CDN / bucket URL used to build public links
+    upload_max_bytes: int = Field(default=10 * 1024 * 1024, ge=1)
+    upload_url_ttl_seconds: int = Field(default=600, ge=60)
+
+    # --- AI Result ---
+    openai_api_key: str = ""
+    ai_image_model: str = "gpt-image-1"
+    ai_monthly_quota: int = Field(default=70, ge=0)  # A.15
+    ai_daily_quota: int = Field(default=10, ge=0)
 
     @field_validator("cors_origins", mode="before")
     @classmethod
