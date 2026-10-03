@@ -274,13 +274,31 @@ X-Request-ID: 7b9b9c10-3473-4b13-a554-d015270a2892
   - **Allowed Statuses**:
     - `confirmed`: Transition from `held`
     - `cancelled`: Transition from `held` or `confirmed`
-    - `completed`: Transition from `confirmed`
+    - `completed`: Transition from `confirmed`, only once the appointment has started
+    - `no_show`: Transition from `confirmed`, only once the appointment has started
+    - (`held` and `expired` are never a manual target → 422)
   - **Response (200)**: Updated `Booking` object
-  - **Error (409)**: If the state transition is illegal (e.g. attempting to cancel an already completed booking).
+  - **Error (409)**: If the state transition is illegal (e.g. attempting to cancel an already completed booking), the visit has not started yet, or a `held` booking's hold (`held_until`) has expired (it becomes `expired`).
+
+- **`POST /api/v1/bookings/{booking_id}/cancel`** — Cancel Booking (customer / admin)
+  - **Body (optional)**: `{ "reason": "..." }`
+  - **Response (200)**: `Booking` with `status=cancelled`, `cancelled_at`, `cancelled_by` (`customer` | `business` | `system`), `cancellation_reason`.
+  - `DELETE /api/v1/bookings/{booking_id}` is an alias (204); bookings are never physically deleted.
 
 - **`POST /api/v1/bookings/{booking_id}/reschedule`** — Reschedule Booking
   - **Query Param / JSON**: `start=2026-10-01T14:00:00Z`
   - **Response (200)**: Updated `Booking` object with new start/end times.
+  - Same validation as creation: past start → 422, inactive service → 422, outside working hours / day off / occupied → 409.
+
+- **Booking creation** (`POST /api/v1/bookings`): a new booking is `held` and carries `held_until` (default TTL 15 min, `BOOKING_HOLD_TTL_MINUTES`). A `held` booking past `held_until` no longer blocks the slot.
+
+- **Availability** (`GET /api/v1/availability?service_id=&day=`): `day` is a date in the organization's timezone; slots carry the organization's UTC offset, follow `slot_step_minutes`, skip the past and `min_lead_minutes`, and respect working hours and schedule exceptions.
+
+- **Organization settings**: `PATCH /api/v1/organizations/{id}/settings` (admin) — `slot_step_minutes` ∈ {5,10,15,20,30,60}, `min_lead_minutes` ≥ 0.
+
+- **Personnel schedule** (admin; `GET` also staff):
+  - `GET|PUT /api/v1/personnel/{id}/working-hours` — `PUT` replaces the whole weekly schedule (`{"hours": [{weekday, work_start, work_end}]}`); `DELETE .../working-hours/{entry_id}`.
+  - `GET|POST /api/v1/personnel/{id}/schedule-exceptions`, `DELETE .../{exception_id}` — day off (`unavailable: true`) or alternate hours for one date; 409 if active bookings would fall outside the new schedule.
 
 ---
 

@@ -6,7 +6,7 @@ import uuid
 from services.exceptions import NotFoundError
 from services.pagination import DEFAULT_LIMIT, Page
 
-from .models import Organization, OrganizationCreate
+from .models import Organization, OrganizationCreate, OrganizationSettingsUpdate
 from .protocols import OrganizationStore
 
 
@@ -37,6 +37,20 @@ class OrganizationService:
             raise NotFoundError("Organization not found") from None
         return self._to_domain(raw)
 
+    def update_settings(self, item_id: str, data: OrganizationSettingsUpdate) -> Organization:
+        try:
+            pk = uuid.UUID(item_id)
+        except ValueError:
+            raise NotFoundError("Organization not found") from None
+        raw = self._store.update_settings(
+            pk,
+            slot_step_minutes=data.slot_step_minutes,
+            min_lead_minutes=data.min_lead_minutes,
+        )
+        if raw is None:
+            raise NotFoundError("Organization not found")
+        return self._to_domain(raw)
+
     def list_all(
         self,
         cursor: str | None = None,
@@ -51,4 +65,10 @@ class OrganizationService:
 
     @staticmethod
     def _to_domain(raw: dict) -> Organization:
-        return Organization(id=str(raw["id"]), name=raw["name"], timezone=raw["timezone"])
+        return Organization(
+            id=str(raw["id"]),
+            name=raw["name"],
+            timezone=raw["timezone"],
+            slot_step_minutes=raw.get("slot_step_minutes", 15),
+            min_lead_minutes=raw.get("min_lead_minutes", 0),
+        )

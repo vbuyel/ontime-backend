@@ -7,8 +7,9 @@ from datetime import UTC, datetime
 from decimal import Decimal
 
 from psycopg.errors import ExclusionViolation
-from sqlalchemy import and_, or_, select
+from sqlalchemy import and_, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session
 
 from database.models.booking import BookingRow, DomainOutboxRow
 from services.exceptions import (
@@ -19,6 +20,31 @@ from services.exceptions import (
 from services.pagination import DEFAULT_LIMIT, clamp_limit, decode_cursor, encode_cursor
 
 from .base import BaseSqlRepository
+
+
+def _is_live():
+    """SQL predicate: the booking still blocks its slot.
+
+    ``confirmed`` always does; ``held`` only until ``held_until``. The EXCLUDE
+    constraint cannot reference ``now()``, so a stale ``held`` row keeps blocking at
+    the storage level until its status is physically changed — see
+    ``_expire_stale_holds`` — but it is already invisible to availability queries.
+    """
+    return or_(
+        BookingRow.status == "confirmed",
+        and_(BookingRow.status == "held", BookingRow.held_until >= func.now()),
+    )
+
+
+def _outbox(row_id: uuid.UUID, organization_id: uuid.UUID, event_type: str) -> DomainOutboxRow:
+    return DomainOutboxRow(
+        id=uuid.uuid4(),
+        organization_id=organization_id,
+        aggregate_type="booking",
+        aggregate_id=row_id,
+        event_type=event_type,
+        payload={"booking_id": str(row_id), "organization_id": str(organization_id)},
+    )
 
 
 class SqlBookingRepository(BaseSqlRepository):
@@ -44,6 +70,7 @@ class SqlBookingRepository(BaseSqlRepository):
         price_currency: str,
         service_version: int,
         initial_status: str = "held",
+        held_until: datetime | None = None,
     ) -> dict:
         row = BookingRow(
             id=booking_id,
@@ -54,23 +81,17 @@ class SqlBookingRepository(BaseSqlRepository):
             starts_at=starts_at,
             ends_at=ends_at,
             status=initial_status,
+            held_until=held_until,
             price_amount=price_amount,
             price_currency=price_currency,
             service_version=service_version,
         )
-        outbox = DomainOutboxRow(
-            id=uuid.uuid4(),
-            organization_id=organization_id,
-            aggregate_type="booking",
-            aggregate_id=booking_id,
-            event_type=f"booking.{initial_status}",
-            payload={
-                "booking_id": str(booking_id),
-                "organization_id": str(organization_id),
-            },
-        )
+        outbox = _outbox(booking_id, organization_id, f"booking.{initial_status}")
         try:
             with self._transaction() as s:
+                # A stale hold must never block a new booking, even if no
+                # background job has expired it yet.
+                self._expire_stale_holds(s, personnel_id, starts_at, ends_at)
                 # Both rows committed atomically — the ACID guarantee.
                 s.add(row)
                 s.add(outbox)
@@ -139,6 +160,10 @@ class SqlBookingRepository(BaseSqlRepository):
         booking_id: uuid.UUID,
         new_status: str,
         allowed_from: set[str],
+        *,
+        require_started: bool = False,
+        cancelled_by: str | None = None,
+        cancellation_reason: str | None = None,
     ) -> dict:
         """
         Atomic check-and-set with pessimistic lock (SELECT FOR UPDATE).
@@ -146,7 +171,14 @@ class SqlBookingRepository(BaseSqlRepository):
         Verifies the current status is in *allowed_from* before transitioning —
         concurrent requests will block until the lock is released, preventing
         split-brain state machines.
+
+        * ``require_started`` — outcomes such as ``completed`` / ``no_show`` are only
+          valid once the appointment has begun;
+        * confirming a ``held`` booking whose hold ran out marks it ``expired`` and
+          fails with a conflict (the slot may already be offered to someone else).
         """
+        now = datetime.now(UTC)
+        hold_expired = False
         with self._transaction() as s:
             row = s.get(BookingRow, booking_id, with_for_update=True)
             if row is None:
@@ -155,24 +187,30 @@ class SqlBookingRepository(BaseSqlRepository):
                 raise StateTransitionError(
                     f"Cannot change '{row.status}' to '{new_status}'"
                 )
-            row.status = new_status
-            if new_status == "completed":
-                row.completed_at = datetime.now(UTC)
-            s.add(
-                DomainOutboxRow(
-                    id=uuid.uuid4(),
-                    organization_id=row.organization_id,
-                    aggregate_type="booking",
-                    aggregate_id=row.id,
-                    event_type=f"booking.{new_status}",
-                    payload={
-                        "booking_id": str(row.id),
-                        "organization_id": str(row.organization_id),
-                    },
-                )
-            )
+            if new_status == "confirmed" and self._hold_ran_out(row, now):
+                row.status = "expired"
+                s.add(_outbox(row.id, row.organization_id, "booking.expired"))
+                hold_expired = True
+            else:
+                if require_started and now < row.starts_at:
+                    raise StateTransitionError(
+                        f"Cannot mark a booking '{new_status}' before it starts"
+                    )
+                row.status = new_status
+                if new_status == "completed":
+                    row.completed_at = now
+                if new_status == "cancelled":
+                    row.cancelled_at = now
+                    row.cancelled_by = cancelled_by
+                    row.cancellation_reason = cancellation_reason
+                s.add(_outbox(row.id, row.organization_id, f"booking.{new_status}"))
             s.flush()
-            return self._to_dict(row)
+            result = self._to_dict(row)
+
+        if hold_expired:
+            # Raised after the commit so the 'expired' status is persisted.
+            raise StateTransitionError("The hold on this booking has expired")
+        return result
 
     def reschedule(
         self,
@@ -180,27 +218,35 @@ class SqlBookingRepository(BaseSqlRepository):
         new_starts_at: datetime,
         new_ends_at: datetime,
     ) -> dict:
-        with self._transaction() as s:
-            row = s.get(BookingRow, booking_id, with_for_update=True)
-            if row is None:
-                raise NotFoundError("Booking not found")
-            row.starts_at = new_starts_at
-            row.ends_at = new_ends_at
-            s.add(
-                DomainOutboxRow(
-                    id=uuid.uuid4(),
-                    organization_id=row.organization_id,
-                    aggregate_type="booking",
-                    aggregate_id=row.id,
-                    event_type="booking.rescheduled",
-                    payload={
-                        "booking_id": str(row.id),
-                        "organization_id": str(row.organization_id),
-                    },
-                )
-            )
-            s.flush()
-            return self._to_dict(row)
+        hold_expired = False
+        try:
+            with self._transaction() as s:
+                row = s.get(BookingRow, booking_id, with_for_update=True)
+                if row is None:
+                    raise NotFoundError("Booking not found")
+                if row.status not in ("held", "confirmed"):
+                    raise StateTransitionError("Only active bookings can be rescheduled")
+                if self._hold_ran_out(row, datetime.now(UTC)):
+                    row.status = "expired"
+                    s.add(_outbox(row.id, row.organization_id, "booking.expired"))
+                    hold_expired = True
+                else:
+                    self._expire_stale_holds(
+                        s, row.personnel_id, new_starts_at, new_ends_at, exclude_id=row.id
+                    )
+                    row.starts_at = new_starts_at
+                    row.ends_at = new_ends_at
+                    s.add(_outbox(row.id, row.organization_id, "booking.rescheduled"))
+                s.flush()
+                result = self._to_dict(row)
+        except IntegrityError as exc:
+            if isinstance(exc.orig, ExclusionViolation):
+                raise SlotConflictError("Time slot is no longer available") from exc
+            raise
+
+        if hold_expired:
+            raise StateTransitionError("The hold on this booking has expired")
+        return result
 
     def is_occupied(
         self,
@@ -210,7 +256,7 @@ class SqlBookingRepository(BaseSqlRepository):
         exclude_booking_id: uuid.UUID | None = None,
     ) -> bool:
         """
-        Check for any active (held/confirmed) booking that overlaps the window.
+        Check for any live (confirmed / unexpired held) booking overlapping the window.
 
         Uses a SQL query with an indexed range predicate — O(log n) vs the
         previous O(n) in-memory scan.
@@ -218,7 +264,7 @@ class SqlBookingRepository(BaseSqlRepository):
         with self._session() as s:
             conditions = [
                 BookingRow.personnel_id == personnel_id,
-                BookingRow.status.in_(["held", "confirmed"]),
+                _is_live(),
                 BookingRow.starts_at < ends_at,
                 BookingRow.ends_at > starts_at,
             ]
@@ -234,9 +280,10 @@ class SqlBookingRepository(BaseSqlRepository):
         personnel_ids: list[uuid.UUID],
         starts_at: datetime,
         ends_at: datetime,
+        exclude_booking_id: uuid.UUID | None = None,
     ) -> dict[uuid.UUID, list[tuple[datetime, datetime]]]:
         """
-        Batch query to retrieve all active (held/confirmed) booking windows
+        Batch query to retrieve all live (confirmed / unexpired held) booking windows
         for multiple personnel within a given time range in a single DB round trip.
         Uses ix_bookings_active_personnel_window for an Index Only Scan.
         """
@@ -251,16 +298,57 @@ class SqlBookingRepository(BaseSqlRepository):
                 )
                 .where(
                     BookingRow.personnel_id.in_(personnel_ids),
-                    BookingRow.status.in_(["held", "confirmed"]),
+                    _is_live(),
                     BookingRow.starts_at < ends_at,
                     BookingRow.ends_at > starts_at,
                 )
             )
+            if exclude_booking_id is not None:
+                stmt = stmt.where(BookingRow.id != exclude_booking_id)
             rows = s.execute(stmt).all()
             intervals: dict[uuid.UUID, list[tuple[datetime, datetime]]] = defaultdict(list)
             for pid, b_start, b_end in rows:
                 intervals[pid].append((b_start, b_end))
             return dict(intervals)
+
+    # ------------------------------------------------------------------
+    # Helpers
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _hold_ran_out(row: BookingRow, now: datetime) -> bool:
+        return row.status == "held" and row.held_until is not None and row.held_until < now
+
+    @staticmethod
+    def _expire_stale_holds(
+        s: Session,
+        personnel_id: uuid.UUID,
+        starts_at: datetime,
+        ends_at: datetime,
+        exclude_id: uuid.UUID | None = None,
+    ) -> None:
+        """Physically expire ``held`` bookings of *personnel_id* that overlap the window.
+
+        Runs inside the caller's transaction, right before the insert / move, so the
+        EXCLUDE constraint never trips over a hold that has already timed out.
+        """
+        stmt = (
+            update(BookingRow)
+            .where(
+                BookingRow.personnel_id == personnel_id,
+                BookingRow.status == "held",
+                BookingRow.held_until < func.now(),
+                BookingRow.starts_at < ends_at,
+                BookingRow.ends_at > starts_at,
+            )
+            .values(status="expired")
+            .returning(BookingRow.id, BookingRow.organization_id)
+            .execution_options(synchronize_session=False)
+        )
+        if exclude_id is not None:
+            stmt = stmt.where(BookingRow.id != exclude_id)
+        for booking_id, organization_id in s.execute(stmt).all():
+            s.add(_outbox(booking_id, organization_id, "booking.expired"))
 
     @staticmethod
     def _to_dict(r: BookingRow) -> dict:
@@ -273,6 +361,10 @@ class SqlBookingRepository(BaseSqlRepository):
             "start": r.starts_at,
             "end": r.ends_at,
             "status": r.status,
+            "held_until": r.held_until,
+            "cancelled_at": r.cancelled_at,
+            "cancelled_by": r.cancelled_by,
+            "cancellation_reason": r.cancellation_reason,
             "price_amount": float(r.price_amount),
             "price_currency": r.price_currency,
             "created_at": r.created_at,

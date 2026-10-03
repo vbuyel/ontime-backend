@@ -121,7 +121,6 @@ ADMIN_ONLY_STUBS = [
     ("GET", "/api/v1/integrations/calendar-events", 200),
     ("GET", "/api/v1/analytics/dashboard", 501),
     ("GET", "/api/v1/billing/subscription", 501),
-    ("DELETE", "/api/v1/bookings/{booking}", 501),
 ]
 
 
@@ -271,7 +270,7 @@ def test_foreign_bookings_are_404_not_403(client, world):
         assert resp.status_code == 404
 
 
-def test_transition_rules_per_role(client, world):
+def test_transition_rules_per_role(client, world, start_booking_now):
     cu = world["customer_user"]
     own = book(client, world, cu["headers"], customer_id=cu["user"]["customer_id"], hour=10).json()
     url = f"/api/v1/bookings/{own['id']}/status"
@@ -284,6 +283,7 @@ def test_transition_rules_per_role(client, world):
     assert client.post(f"{url}/cancelled", headers=world["staff"]["headers"]).status_code == 403
     # admin: confirm, then staff may complete
     assert client.post(f"{url}/confirmed", headers=world["a"]["headers"]).status_code == 200
+    start_booking_now(own["id"])
     assert client.post(f"{url}/completed", headers=world["staff"]["headers"]).status_code == 200
 
     second = book(client, world, cu["headers"], customer_id=cu["user"]["customer_id"], hour=12).json()

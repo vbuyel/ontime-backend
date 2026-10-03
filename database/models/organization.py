@@ -4,7 +4,7 @@ from __future__ import annotations
 import uuid
 from datetime import datetime
 
-from sqlalchemy import DateTime, String, func, text
+from sqlalchemy import CheckConstraint, DateTime, Integer, String, func, text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from database.base import Base
@@ -12,10 +12,22 @@ from database.base import Base
 
 class OrganizationRow(Base):
     __tablename__ = "organizations"
+    __table_args__ = (
+        CheckConstraint(
+            "slot_step_minutes IN (5, 10, 15, 20, 30, 60)", name="ck_organizations_slot_step"
+        ),
+        CheckConstraint("min_lead_minutes >= 0", name="ck_organizations_min_lead"),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
     name: Mapped[str] = mapped_column(String(200), nullable=False)
     timezone: Mapped[str] = mapped_column(String(100), nullable=False)
+    slot_step_minutes: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=15, server_default=text("15")
+    )
+    min_lead_minutes: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default=text("0")
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=text("now()")
     )

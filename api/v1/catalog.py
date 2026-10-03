@@ -1,6 +1,8 @@
 """Catalog (Services) API v1 endpoints."""
 from __future__ import annotations
 
+import uuid
+
 from fastapi import APIRouter, Depends, HTTPException, Query
 
 from api.dependencies import get_catalog_service, get_optional_user
@@ -25,29 +27,30 @@ def create_service(
 
 @router.get("", response_model=Page[OfferedService])
 def list_services(
-    organization_id: str | None = None,
+    organization_id: uuid.UUID | None = None,
     cursor: str | None = None,
     limit: int = Query(default=DEFAULT_LIMIT, ge=1, le=MAX_LIMIT),
     user: CurrentUser | None = Depends(get_optional_user),
     service: CatalogService = Depends(get_catalog_service),
 ) -> Page[OfferedService]:
     """Public storefront listing. Signed-in admin/staff are pinned to their own organization."""
+    org = str(organization_id) if organization_id else None
     if user is not None and user.organization_id is not None:
-        organization_id = user.organization_id
-    return service.list_all(organization_id=organization_id, cursor=cursor, limit=limit)
+        org = user.organization_id
+    return service.list_all(organization_id=org, cursor=cursor, limit=limit)
 
 
 @router.get("/{service_id}", response_model=OfferedService)
 def get_service(
-    service_id: str,
+    service_id: uuid.UUID,
     service: CatalogService = Depends(get_catalog_service),
 ) -> OfferedService:
-    return service.get(service_id)
+    return service.get(str(service_id))
 
 
 @router.delete("/{service_id}", status_code=204)
 def delete_service(
-    service_id: str,
+    service_id: uuid.UUID,
     user: CurrentUser = Depends(require_role(ADMIN)),
 ) -> None:
     """

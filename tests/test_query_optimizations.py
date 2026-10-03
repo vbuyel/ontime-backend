@@ -12,6 +12,7 @@ from database.models.personnel import PersonnelRow, PersonnelServiceRow
 from database.models.user import PasswordResetTokenRow, RefreshTokenRow
 from services.availability.service import AvailabilityService
 from services.catalog.models import OfferedService
+from services.organizations.models import Organization
 from services.personnel.models import Personnel
 
 
@@ -52,10 +53,11 @@ def test_model_indexes_defined() -> None:
 
 def test_availability_service_batch_query_execution() -> None:
     """Verify AvailabilityService uses get_occupied_intervals in 1 batch call instead of N per-slot calls."""
+    org_id = str(uuid.uuid4())
     catalog = MagicMock()
     catalog.get.return_value = OfferedService(
         id=str(uuid.uuid4()),
-        organization_id=str(uuid.uuid4()),
+        organization_id=org_id,
         name="Haircut",
         duration_minutes=60,
         cost=50.0,
@@ -70,7 +72,7 @@ def test_availability_service_batch_query_execution() -> None:
     personnel.eligible.return_value = [
         Personnel(
             id=p1_id,
-            organization_id="org1",
+            organization_id=org_id,
             name="Alice",
             service_ids=set(),
             work_start=time(9, 0),
@@ -78,7 +80,7 @@ def test_availability_service_batch_query_execution() -> None:
         ),
         Personnel(
             id=p2_id,
-            organization_id="org1",
+            organization_id=org_id,
             name="Bob",
             service_ids=set(),
             work_start=time(9, 0),
@@ -86,7 +88,10 @@ def test_availability_service_batch_query_execution() -> None:
         ),
     ]
 
-    is_occupied_mock = MagicMock()
+    organizations = MagicMock()
+    organizations.get.return_value = Organization(
+        id=org_id, name="Salon", timezone="UTC", slot_step_minutes=30
+    )
 
     target_day = date(2026, 10, 1)
     # Alice has a booking from 10:00 to 11:00
@@ -95,9 +100,12 @@ def test_availability_service_batch_query_execution() -> None:
 
     batch_called = False
 
-    def fake_get_occupied_intervals(pids, start, end):
-        nonlocal batch_called
+    calls = 0
+
+    def fake_get_occupied_intervals(pids, start, end, exclude_booking_id=None):
+        nonlocal batch_called, calls
         batch_called = True
+        calls += 1
         assert p1_id in pids and p2_id in pids
         return {
             p1_id: [(b_start, b_end)],
@@ -107,16 +115,16 @@ def test_availability_service_batch_query_execution() -> None:
     service = AvailabilityService(
         catalog=catalog,
         personnel=personnel,
-        is_occupied=is_occupied_mock,
+        organizations=organizations,
         get_occupied_intervals=fake_get_occupied_intervals,
+        clock=lambda: datetime(2026, 9, 1, tzinfo=UTC),
     )
 
     slots = service.slots(service_id="svc1", day=target_day)
 
-    # Must have used batch path
+    # Exactly one batch lookup for all personnel (no per-slot queries).
     assert batch_called is True
-    # is_occupied must NOT have been called at all!
-    assert is_occupied_mock.call_count == 0
+    assert calls == 1
 
     # Alice should have:
     # 9:00 - 10:00 (free)

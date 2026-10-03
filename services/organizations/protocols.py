@@ -11,6 +11,12 @@ from services.pagination import DEFAULT_LIMIT
 class OrganizationStore(Protocol):
     def add(self, organization_id: uuid.UUID, name: str, timezone_: str) -> dict: ...
     def get(self, item_id: uuid.UUID) -> dict | None: ...
+    def update_settings(
+        self,
+        item_id: uuid.UUID,
+        slot_step_minutes: int | None,
+        min_lead_minutes: int | None,
+    ) -> dict | None: ...
     def list_all(
         self,
         cursor: str | None = None,

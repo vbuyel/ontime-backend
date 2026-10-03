@@ -3,21 +3,29 @@
 Access rules (see docs/api.md):
 
 * ``customer`` — books for and sees only their own bookings, may only cancel;
-* ``staff`` — sees bookings of their own master profile, may only complete them;
+* ``staff`` — sees bookings of their own master profile, may only complete them
+  or mark them ``no_show`` (both only once the appointment has started);
 * ``admin`` — everything within their organization.
 
 A booking outside the caller's scope is reported as 404 (never 403).
 """
 from __future__ import annotations
 
+import uuid
 from datetime import datetime
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, Query
 
 from api.dependencies import get_booking_service, get_catalog_service, get_customer_service
 from api.guards import ADMIN, CUSTOMER, STAFF, require_role, tenant_id
 from services.auth.models import CurrentUser
-from services.bookings.models import Booking, BookingCreate, BookingStatus
+from services.bookings.models import (
+    Booking,
+    BookingCancel,
+    BookingCreate,
+    BookingStatus,
+    CancelledBy,
+)
 from services.bookings.service import BookingService
 from services.catalog.service import CatalogService
 from services.customers.service import CustomerService
@@ -29,9 +37,13 @@ router = APIRouter(prefix="/bookings", tags=["bookings"])
 # Which target statuses each role may request.
 _ALLOWED_TRANSITIONS: dict[str, set[BookingStatus]] = {
     CUSTOMER: {BookingStatus.CANCELLED},
-    STAFF: {BookingStatus.COMPLETED},
+    STAFF: {BookingStatus.COMPLETED, BookingStatus.NO_SHOW},
     ADMIN: set(BookingStatus),
 }
+
+
+def _cancelled_by(user: CurrentUser) -> CancelledBy:
+    return CancelledBy.CUSTOMER if user.role == CUSTOMER else CancelledBy.BUSINESS
 
 
 def _is_visible(user: CurrentUser, booking: Booking) -> bool:
@@ -95,45 +107,57 @@ def list_bookings(
 
 @router.get("/{booking_id}", response_model=Booking)
 def get_booking(
-    booking_id: str,
+    booking_id: uuid.UUID,
     user: CurrentUser = Depends(require_role(CUSTOMER, STAFF, ADMIN)),
     service: BookingService = Depends(get_booking_service),
 ) -> Booking:
-    return _load_visible(service, user, booking_id)
+    return _load_visible(service, user, str(booking_id))
 
 
 @router.post("/{booking_id}/status/{status}", response_model=Booking)
 def transition_booking(
-    booking_id: str,
+    booking_id: uuid.UUID,
     status: BookingStatus,
     user: CurrentUser = Depends(require_role(CUSTOMER, STAFF, ADMIN)),
     service: BookingService = Depends(get_booking_service),
 ) -> Booking:
-    _load_visible(service, user, booking_id)
+    _load_visible(service, user, str(booking_id))
     if status not in _ALLOWED_TRANSITIONS[user.role]:
         raise PermissionDeniedError("Insufficient permissions")
-    return service.transition(booking_id, status)
+    return service.transition(str(booking_id), status, cancelled_by=_cancelled_by(user))
+
+
+@router.post("/{booking_id}/cancel", response_model=Booking)
+def cancel_booking(
+    booking_id: uuid.UUID,
+    data: BookingCancel | None = None,
+    user: CurrentUser = Depends(require_role(CUSTOMER, ADMIN)),
+    service: BookingService = Depends(get_booking_service),
+) -> Booking:
+    """Cancel a booking (it is kept, with ``cancelled_at/by`` and the optional reason)."""
+    _load_visible(service, user, str(booking_id))
+    return service.cancel(
+        str(booking_id), _cancelled_by(user), data.reason if data is not None else None
+    )
 
 
 @router.post("/{booking_id}/reschedule", response_model=Booking)
 def reschedule_booking(
-    booking_id: str,
+    booking_id: uuid.UUID,
     start: datetime,
     user: CurrentUser = Depends(require_role(CUSTOMER, ADMIN)),
     service: BookingService = Depends(get_booking_service),
 ) -> Booking:
-    _load_visible(service, user, booking_id)
-    return service.reschedule(booking_id, start)
+    _load_visible(service, user, str(booking_id))
+    return service.reschedule(str(booking_id), start)
 
 
 @router.delete("/{booking_id}", status_code=204)
 def delete_booking(
-    booking_id: str,
-    user: CurrentUser = Depends(require_role(ADMIN)),
+    booking_id: uuid.UUID,
+    user: CurrentUser = Depends(require_role(CUSTOMER, ADMIN)),
+    service: BookingService = Depends(get_booking_service),
 ) -> None:
-    """
-    Cancel / delete a booking.
-
-    NOTE: This endpoint has no realization yet.
-    """
-    raise HTTPException(status_code=501, detail="Endpoint has no realization yet")
+    """Alias of ``POST /bookings/{id}/cancel``: bookings are never physically deleted."""
+    _load_visible(service, user, str(booking_id))
+    service.cancel(str(booking_id), _cancelled_by(user))

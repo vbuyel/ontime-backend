@@ -7,6 +7,7 @@ from pydantic import BaseModel
 
 
 class EmailTemplate(StrEnum):
+    BOOKING_HELD = "booking_held"
     BOOKING_CONFIRMED = "booking_confirmed"
     BOOKING_CANCELLED = "booking_cancelled"
     BOOKING_RESCHEDULED = "booking_rescheduled"

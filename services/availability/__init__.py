@@ -1,8 +1,8 @@
-from .models import IsOccupied, Slot
+from .models import GetOccupiedIntervals, Slot
 from .service import AvailabilityService
 
 __all__ = [
     "AvailabilityService",
-    "IsOccupied",
+    "GetOccupiedIntervals",
     "Slot",
 ]

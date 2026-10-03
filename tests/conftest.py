@@ -81,6 +81,67 @@ def _truncate_tables() -> Iterator[None]:
 
 
 # ---------------------------------------------------------------------------
+# Time travel: the API refuses past bookings, so tests that need a booking which
+# has already started (or a hold that ran out) adjust the row directly.
+# ---------------------------------------------------------------------------
+def _db_execute(sql: str, **params: Any) -> None:
+    from sqlalchemy import text
+
+    from database import engine
+
+    with engine.begin() as conn:
+        conn.execute(text(sql), params)
+
+
+@pytest.fixture
+def db_execute() -> Callable[..., None]:
+    """Run a raw SQL statement (``:name`` parameters)."""
+    return _db_execute
+
+
+@pytest.fixture
+def db_query() -> Callable[..., list[Any]]:
+    """Run a raw SELECT and return its rows."""
+
+    def run(sql: str, **params: Any) -> list[Any]:
+        from sqlalchemy import text
+
+        from database import engine
+
+        with engine.begin() as conn:
+            return list(conn.execute(text(sql), params).all())
+
+    return run
+
+
+@pytest.fixture
+def start_booking_now() -> Callable[[str], None]:
+    """Make a booking look like it started 30 minutes ago (and ends in 30)."""
+
+    def apply(booking_id: str) -> None:
+        _db_execute(
+            "UPDATE bookings SET starts_at = now() - interval '30 minutes', "
+            "ends_at = now() + interval '30 minutes' WHERE id = :id",
+            id=booking_id,
+        )
+
+    return apply
+
+
+@pytest.fixture
+def expire_hold() -> Callable[[str], None]:
+    """Make a ``held`` booking's TTL run out (without any background job)."""
+
+    def apply(booking_id: str) -> None:
+        _db_execute(
+            "UPDATE bookings SET held_until = now() - interval '1 minute' WHERE id = :id",
+            id=booking_id,
+        )
+
+    return apply
+
+
+# ---------------------------------------------------------------------------
 # Fake e-mail transport
 # ---------------------------------------------------------------------------
 class FakeEmailSender:

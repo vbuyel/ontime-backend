@@ -23,6 +23,9 @@ class Settings(BaseSettings):
     refresh_token_expire_days: int = 7
     invitation_expire_hours: int = 72
 
+    # How long a freshly created ``held`` booking blocks its slot (minutes).
+    booking_hold_ttl_minutes: int = Field(default=15, ge=1)
+
     # Rate limiting. "memory://" counts per worker process -> run a single worker
     # or point this at Redis (e.g. "redis://redis:6379/0") in production.
     rate_limit_enabled: bool = True

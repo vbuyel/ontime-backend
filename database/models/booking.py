@@ -15,6 +15,7 @@ from sqlalchemy import (
     Integer,
     Numeric,
     String,
+    Text,
     func,
     text,
 )
@@ -41,8 +42,15 @@ class BookingRow(Base):
         CheckConstraint("starts_at < ends_at", name="ck_bookings_range"),
         CheckConstraint("price_amount >= 0", name="ck_bookings_price"),
         CheckConstraint(
-            "status IN ('held','confirmed','cancelled','completed')",
+            "status IN ('held','confirmed','cancelled','completed','expired','no_show')",
             name="ck_bookings_status",
+        ),
+        CheckConstraint(
+            "status <> 'held' OR held_until IS NOT NULL", name="ck_bookings_held_until"
+        ),
+        CheckConstraint(
+            "cancelled_by IS NULL OR cancelled_by IN ('customer','business','system')",
+            name="ck_bookings_cancelled_by",
         ),
         Index("ix_bookings_personnel_start", "personnel_id", "starts_at"),
         Index("ix_bookings_customer_start", "customer_id", "starts_at"),
@@ -77,6 +85,14 @@ class BookingRow(Base):
     completed_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
+    held_until: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    cancelled_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    cancelled_by: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    cancellation_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=text("now()")
     )

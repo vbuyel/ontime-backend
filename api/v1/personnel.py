@@ -1,16 +1,35 @@
 """Personnel API v1 endpoints."""
 from __future__ import annotations
 
+import uuid
+from datetime import date
+
 from fastapi import APIRouter, Depends, HTTPException, Query
 
 from api.dependencies import get_optional_user, get_personnel_service
-from api.guards import ADMIN, ensure_same_organization, require_role
+from api.guards import ADMIN, STAFF, ensure_same_organization, require_role, tenant_id
 from services.auth.models import CurrentUser
+from services.exceptions import NotFoundError
 from services.pagination import DEFAULT_LIMIT, MAX_LIMIT, Page
-from services.personnel.models import Personnel, PersonnelCreate
+from services.personnel.models import (
+    Personnel,
+    PersonnelCreate,
+    ScheduleException,
+    ScheduleExceptionCreate,
+    WorkingHours,
+    WorkingHoursReplace,
+)
 from services.personnel.service import PersonnelService
 
 router = APIRouter(prefix="/personnel", tags=["personnel"])
+
+
+def _own_personnel(service: PersonnelService, user: CurrentUser, personnel_id: uuid.UUID) -> str:
+    """404 unless the master belongs to the caller's organization."""
+    member = service.get(str(personnel_id))
+    if member.organization_id != tenant_id(user):
+        raise NotFoundError("Personnel not found")
+    return member.id
 
 
 @router.post("", response_model=Personnel, status_code=201)
@@ -25,29 +44,30 @@ def create_personnel(
 
 @router.get("", response_model=Page[Personnel])
 def list_personnel(
-    organization_id: str | None = None,
+    organization_id: uuid.UUID | None = None,
     cursor: str | None = None,
     limit: int = Query(default=DEFAULT_LIMIT, ge=1, le=MAX_LIMIT),
     user: CurrentUser | None = Depends(get_optional_user),
     service: PersonnelService = Depends(get_personnel_service),
 ) -> Page[Personnel]:
     """Public storefront listing. Signed-in admin/staff are pinned to their own organization."""
+    org = str(organization_id) if organization_id else None
     if user is not None and user.organization_id is not None:
-        organization_id = user.organization_id
-    return service.list_all(organization_id=organization_id, cursor=cursor, limit=limit)
+        org = user.organization_id
+    return service.list_all(organization_id=org, cursor=cursor, limit=limit)
 
 
 @router.get("/{personnel_id}", response_model=Personnel)
 def get_personnel(
-    personnel_id: str,
+    personnel_id: uuid.UUID,
     service: PersonnelService = Depends(get_personnel_service),
 ) -> Personnel:
-    return service.get(personnel_id)
+    return service.get(str(personnel_id))
 
 
 @router.delete("/{personnel_id}", status_code=204)
 def delete_personnel(
-    personnel_id: str,
+    personnel_id: uuid.UUID,
     user: CurrentUser = Depends(require_role(ADMIN)),
 ) -> None:
     """
@@ -58,38 +78,87 @@ def delete_personnel(
     raise HTTPException(status_code=501, detail="Endpoint has no realization yet")
 
 
+# --------------------------------------------------------------- working hours
+@router.get("/{personnel_id}/working-hours", response_model=list[WorkingHours])
+def list_working_hours(
+    personnel_id: uuid.UUID,
+    user: CurrentUser = Depends(require_role(ADMIN, STAFF)),
+    service: PersonnelService = Depends(get_personnel_service),
+) -> list[WorkingHours]:
+    pid = _own_personnel(service, user, personnel_id)
+    return service.list_working_hours(pid)
+
+
+@router.put("/{personnel_id}/working-hours", response_model=list[WorkingHours])
+def replace_working_hours(
+    personnel_id: uuid.UUID,
+    data: WorkingHoursReplace,
+    user: CurrentUser = Depends(require_role(ADMIN)),
+    service: PersonnelService = Depends(get_personnel_service),
+) -> list[WorkingHours]:
+    """Replace the whole weekly schedule; weekdays that are absent become days off."""
+    pid = _own_personnel(service, user, personnel_id)
+    return service.replace_working_hours(pid, data)
+
+
 @router.delete("/{personnel_id}/working-hours/{working_hour_id}", status_code=204)
 def delete_working_hours(
-    personnel_id: str,
-    working_hour_id: str,
+    personnel_id: uuid.UUID,
+    working_hour_id: uuid.UUID,
     user: CurrentUser = Depends(require_role(ADMIN)),
+    service: PersonnelService = Depends(get_personnel_service),
 ) -> None:
-    """
-    Delete a working hours schedule entry for personnel.
+    """Delete one weekday entry (that weekday becomes a day off)."""
+    pid = _own_personnel(service, user, personnel_id)
+    service.delete_working_hours(pid, str(working_hour_id))
 
-    NOTE: This endpoint has no realization yet.
+
+# ----------------------------------------------------------- schedule exceptions
+@router.post(
+    "/{personnel_id}/schedule-exceptions", response_model=ScheduleException, status_code=201
+)
+def create_schedule_exception(
+    personnel_id: uuid.UUID,
+    data: ScheduleExceptionCreate,
+    user: CurrentUser = Depends(require_role(ADMIN)),
+    service: PersonnelService = Depends(get_personnel_service),
+) -> ScheduleException:
+    """Day off or alternate hours for one date (replaces an existing exception of that date).
+
+    409 when active bookings would end up outside the new schedule.
     """
-    raise HTTPException(status_code=501, detail="Endpoint has no realization yet")
+    pid = _own_personnel(service, user, personnel_id)
+    return service.add_schedule_exception(pid, data)
+
+
+@router.get("/{personnel_id}/schedule-exceptions", response_model=list[ScheduleException])
+def list_schedule_exceptions(
+    personnel_id: uuid.UUID,
+    from_day: date | None = None,
+    to_day: date | None = None,
+    user: CurrentUser = Depends(require_role(ADMIN, STAFF)),
+    service: PersonnelService = Depends(get_personnel_service),
+) -> list[ScheduleException]:
+    pid = _own_personnel(service, user, personnel_id)
+    return service.list_schedule_exceptions(pid, from_day, to_day)
 
 
 @router.delete("/{personnel_id}/schedule-exceptions/{exception_id}", status_code=204)
 def delete_schedule_exception(
-    personnel_id: str,
-    exception_id: str,
+    personnel_id: uuid.UUID,
+    exception_id: uuid.UUID,
     user: CurrentUser = Depends(require_role(ADMIN)),
+    service: PersonnelService = Depends(get_personnel_service),
 ) -> None:
-    """
-    Delete a schedule exception (vacation / day-off override) for personnel.
-
-    NOTE: This endpoint has no realization yet.
-    """
-    raise HTTPException(status_code=501, detail="Endpoint has no realization yet")
+    """Delete a schedule exception (vacation / day-off override) for personnel."""
+    pid = _own_personnel(service, user, personnel_id)
+    service.delete_schedule_exception(pid, str(exception_id))
 
 
 @router.delete("/{personnel_id}/services/{service_id}", status_code=204)
 def unassign_service_from_personnel(
-    personnel_id: str,
-    service_id: str,
+    personnel_id: uuid.UUID,
+    service_id: uuid.UUID,
     user: CurrentUser = Depends(require_role(ADMIN)),
 ) -> None:
     """
@@ -98,4 +167,3 @@ def unassign_service_from_personnel(
     NOTE: This endpoint has no realization yet.
     """
     raise HTTPException(status_code=501, detail="Endpoint has no realization yet")
-

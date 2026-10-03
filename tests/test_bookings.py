@@ -118,7 +118,7 @@ def test_booked_slot_disappears_from_availability(client, booking_setup):
 
 
 # ------------------------------------------------------------ transitions
-def test_held_to_confirmed_to_completed(client, booking_setup):
+def test_held_to_confirmed_to_completed(client, booking_setup, start_booking_now):
     booking = create_booking(client, booking_setup, at(10)).json()
     url = f"/api/v1/bookings/{booking['id']}/status"
 
@@ -126,6 +126,7 @@ def test_held_to_confirmed_to_completed(client, booking_setup):
     assert confirmed.status_code == 200
     assert confirmed.json()["status"] == "confirmed"
 
+    start_booking_now(booking["id"])  # completion is only valid once the visit started
     completed = client.post(f"{url}/completed")
     assert completed.status_code == 200
     assert completed.json()["status"] == "completed"
@@ -160,7 +161,7 @@ def test_transition_to_held_is_rejected(client, booking_setup):
 def test_transition_unknown_booking_returns_404(client, booking_setup):
     missing = "00000000-0000-0000-0000-000000000000"
     assert client.post(f"/api/v1/bookings/{missing}/status/confirmed").status_code == 404
-    assert client.post("/api/v1/bookings/not-a-uuid/status/confirmed").status_code == 404
+    assert client.post("/api/v1/bookings/not-a-uuid/status/confirmed").status_code == 422
 
 
 # -------------------------------------------------------------- reschedule
@@ -211,6 +212,8 @@ def test_list_bookings_returns_the_organization_bookings(client, booking_setup):
     assert len(resp.json()["items"]) == 2
 
 
-def test_delete_booking_is_not_implemented(client, booking_setup):
+def test_delete_booking_cancels_instead_of_deleting(client, booking_setup):
     booking = create_booking(client, booking_setup, at(10)).json()
-    assert client.delete(f"/api/v1/bookings/{booking['id']}").status_code == 501
+    assert client.delete(f"/api/v1/bookings/{booking['id']}").status_code == 204
+    kept = client.get(f"/api/v1/bookings/{booking['id']}").json()
+    assert kept["status"] == "cancelled"

@@ -1,6 +1,7 @@
 """Availability API v1 endpoints."""
 from __future__ import annotations
 
+import uuid
 from datetime import date
 
 from fastapi import APIRouter, Depends, Query
@@ -14,8 +15,9 @@ router = APIRouter(prefix="/availability", tags=["availability"])
 
 @router.get("", response_model=list[Slot])
 def list_slots(
-    service_id: str,
-    day: date = Query(),
+    service_id: uuid.UUID,
+    day: date = Query(description="Calendar day in the organization's timezone"),
     service: AvailabilityService = Depends(get_availability_service),
 ) -> list[Slot]:
-    return service.slots(service_id, day)
+    """Free slots of a day; times carry the organization's UTC offset."""
+    return service.slots(str(service_id), day)

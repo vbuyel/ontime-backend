@@ -1,5 +1,5 @@
 import uuid
-from datetime import datetime
+from datetime import datetime, timedelta
 
 import structlog
 from fastapi import Depends, FastAPI, Request, Response
@@ -172,8 +172,16 @@ def create_app() -> FastAPI:
 
     availability: AvailabilityService
 
-    def validate_slot(service_id: str, resource_id: str, start: datetime) -> Slot:
-        return availability.require_slot(service_id, resource_id, start)
+    def validate_slot(
+        service_id: str,
+        personnel_id: str,
+        start: datetime,
+        *,
+        exclude_booking_id: str | None = None,
+    ) -> Slot:
+        return availability.require_slot(
+            service_id, personnel_id, start, exclude_booking_id=exclude_booking_id
+        )
 
     bookings = BookingService(
         catalog=catalog,
@@ -182,11 +190,12 @@ def create_app() -> FastAPI:
         events=events,
         validate_slot=validate_slot,
         store=booking_repo,
+        hold_ttl=timedelta(minutes=settings.booking_hold_ttl_minutes),
     )
     availability = AvailabilityService(
         catalog,
         personnel,
-        bookings.is_occupied,
+        organizations,
         bookings.get_occupied_intervals,
     )
     notifications = NotificationService(
@@ -194,6 +203,9 @@ def create_app() -> FastAPI:
         email_service=email,
         bookings=bookings,
         customers=customers,
+        catalog=catalog,
+        personnel=personnel,
+        organizations=organizations,
     )
     integrations = IntegrationService(cal_repo)
     audit = AuditService(audit_repo)
@@ -207,6 +219,7 @@ def create_app() -> FastAPI:
         "booking.rescheduled",
         "booking.cancelled",
         "booking.completed",
+        "booking.no_show",
     )
     for event_name in booking_events:
         events.subscribe(event_name, notifications.handle)

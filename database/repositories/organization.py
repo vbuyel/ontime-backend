@@ -15,8 +15,20 @@ class SqlOrganizationRepository(BaseSqlRepository):
     """
     PostgreSQL repository for Organization aggregate root.
 
-    ISP: exposes add / get / list_all — exactly what OrganizationService needs.
+    ISP: exposes add / get / update_settings / list_all — exactly what
+    OrganizationService needs.
     """
+
+    @staticmethod
+    def _to_dict(row: OrganizationRow) -> dict:
+        return {
+            "id": row.id,
+            "name": row.name,
+            "timezone": row.timezone,
+            "slot_step_minutes": row.slot_step_minutes,
+            "min_lead_minutes": row.min_lead_minutes,
+            "created_at": row.created_at,
+        }
 
     # --- write ---
 
@@ -25,12 +37,26 @@ class SqlOrganizationRepository(BaseSqlRepository):
         with self._transaction() as s:
             s.add(row)
             s.flush()
-            return {
-                "id": row.id,
-                "name": row.name,
-                "timezone": row.timezone,
-                "created_at": row.created_at,
-            }
+            s.refresh(row)
+            return self._to_dict(row)
+
+    def update_settings(
+        self,
+        item_id: uuid.UUID,
+        slot_step_minutes: int | None,
+        min_lead_minutes: int | None,
+    ) -> dict | None:
+        with self._transaction() as s:
+            row = s.get(OrganizationRow, item_id, with_for_update=True)
+            if row is None:
+                return None
+            if slot_step_minutes is not None:
+                row.slot_step_minutes = slot_step_minutes
+            if min_lead_minutes is not None:
+                row.min_lead_minutes = min_lead_minutes
+            s.flush()
+            s.refresh(row)
+            return self._to_dict(row)
 
     # --- read ---
 
@@ -39,12 +65,7 @@ class SqlOrganizationRepository(BaseSqlRepository):
             row = s.get(OrganizationRow, item_id)
             if row is None:
                 return None
-            return {
-                "id": row.id,
-                "name": row.name,
-                "timezone": row.timezone,
-                "created_at": row.created_at,
-            }
+            return self._to_dict(row)
 
     def list_all(
         self,
@@ -80,12 +101,4 @@ class SqlOrganizationRepository(BaseSqlRepository):
             else:
                 items = rows
 
-            return [
-                {
-                    "id": r.id,
-                    "name": r.name,
-                    "timezone": r.timezone,
-                    "created_at": r.created_at,
-                }
-                for r in items
-            ], next_cursor
+            return [self._to_dict(r) for r in items], next_cursor

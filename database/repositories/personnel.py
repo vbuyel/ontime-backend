@@ -3,13 +3,15 @@ from __future__ import annotations
 
 import uuid
 from collections import defaultdict
-from datetime import date, time
+from datetime import date, datetime, time
 
-from sqlalchemy import and_, or_, select
+from sqlalchemy import and_, delete, func, or_, select
 
+from database.models.booking import BookingRow
 from database.models.personnel import (
     PersonnelRow,
     PersonnelServiceRow,
+    ScheduleExceptionRow,
     WorkingHoursRow,
 )
 from services.pagination import DEFAULT_LIMIT, clamp_limit, decode_cursor, encode_cursor
@@ -196,8 +198,8 @@ class SqlPersonnelRepository(BaseSqlRepository):
             )
             personnel_map = {r.id: r for r in p_rows}
 
-            # 3. Batch fetch working hours
-            hours_by_pid: dict[uuid.UUID, WorkingHoursRow] = {}
+            # 3. Batch fetch working hours (+ schedule exceptions for *day*)
+            hours_by_pid: dict[uuid.UUID, tuple[time, time]] = {}
             if day is not None:
                 weekday = day.weekday()
                 hours_rows = s.execute(
@@ -208,8 +210,23 @@ class SqlPersonnelRepository(BaseSqlRepository):
                         )
                     )
                 ).scalars().all()
-                hours_by_pid = {h.personnel_id: h for h in hours_rows}
-                # Filter down to personnel available on this weekday
+                hours_by_pid = {h.personnel_id: (h.work_start, h.work_end) for h in hours_rows}
+
+                # One query for every exception on that day: it overrides the weekly
+                # schedule (day off, or alternate hours even on a normally free weekday).
+                exceptions = s.execute(
+                    select(ScheduleExceptionRow).where(
+                        ScheduleExceptionRow.personnel_id.in_(personnel_ids),
+                        ScheduleExceptionRow.day == day,
+                    )
+                ).scalars().all()
+                for exc in exceptions:
+                    if exc.unavailable or exc.work_start is None or exc.work_end is None:
+                        hours_by_pid.pop(exc.personnel_id, None)
+                    else:
+                        hours_by_pid[exc.personnel_id] = (exc.work_start, exc.work_end)
+
+                # Filter down to personnel working on this day
                 active_pids = [pid for pid in personnel_ids if pid in hours_by_pid]
             else:
                 hours_rows = s.execute(
@@ -219,7 +236,7 @@ class SqlPersonnelRepository(BaseSqlRepository):
                 ).scalars().all()
                 for h in hours_rows:
                     if h.personnel_id not in hours_by_pid:
-                        hours_by_pid[h.personnel_id] = h
+                        hours_by_pid[h.personnel_id] = (h.work_start, h.work_end)
                 active_pids = personnel_ids
 
             if not active_pids:
@@ -242,13 +259,158 @@ class SqlPersonnelRepository(BaseSqlRepository):
                 row = personnel_map.get(pid)
                 if row is None:
                     continue
-                hours = hours_by_pid.get(pid)
-                work_start = hours.work_start if hours else time(9, 0)
-                work_end = hours.work_end if hours else time(17, 0)
+                work_start, work_end = hours_by_pid.get(pid, (time(9, 0), time(17, 0)))
                 sids = services_by_pid.get(pid, [])
                 result.append(self._make_dict(row, work_start, work_end, sids))
 
             return result
+
+    # ------------------------------------------------------------------
+    # Working hours
+    # ------------------------------------------------------------------
+
+    def list_working_hours(self, personnel_id: uuid.UUID) -> list[dict]:
+        with self._session() as s:
+            rows = s.execute(
+                select(WorkingHoursRow)
+                .where(WorkingHoursRow.personnel_id == personnel_id)
+                .order_by(WorkingHoursRow.weekday)
+            ).scalars().all()
+            return [self._hours_dict(r) for r in rows]
+
+    def replace_working_hours(
+        self, personnel_id: uuid.UUID, entries: list[tuple[int, time, time]]
+    ) -> list[dict]:
+        """Atomically replace the whole weekly schedule."""
+        with self._transaction() as s:
+            s.execute(
+                delete(WorkingHoursRow).where(WorkingHoursRow.personnel_id == personnel_id)
+            )
+            rows = [
+                WorkingHoursRow(
+                    id=uuid.uuid4(),
+                    personnel_id=personnel_id,
+                    weekday=weekday,
+                    work_start=start,
+                    work_end=end,
+                )
+                for weekday, start, end in sorted(entries)
+            ]
+            s.add_all(rows)
+            s.flush()
+            return [self._hours_dict(r) for r in rows]
+
+    def delete_working_hours(self, personnel_id: uuid.UUID, hour_id: uuid.UUID) -> bool:
+        with self._transaction() as s:
+            deleted = s.execute(
+                delete(WorkingHoursRow)
+                .where(
+                    WorkingHoursRow.id == hour_id,
+                    WorkingHoursRow.personnel_id == personnel_id,
+                )
+                .returning(WorkingHoursRow.id)
+            ).first()
+            return deleted is not None
+
+    # ------------------------------------------------------------------
+    # Schedule exceptions
+    # ------------------------------------------------------------------
+
+    def add_schedule_exception(
+        self,
+        personnel_id: uuid.UUID,
+        day: date,
+        unavailable: bool,
+        work_start: time | None,
+        work_end: time | None,
+    ) -> dict | None:
+        """Upsert the exception of *day*; returns ``None`` for an unknown personnel."""
+        with self._transaction() as s:
+            if s.get(PersonnelRow, personnel_id) is None:
+                return None
+            row = s.execute(
+                select(ScheduleExceptionRow).where(
+                    ScheduleExceptionRow.personnel_id == personnel_id,
+                    ScheduleExceptionRow.day == day,
+                )
+            ).scalar_one_or_none()
+            if row is None:
+                row = ScheduleExceptionRow(id=uuid.uuid4(), personnel_id=personnel_id, day=day)
+                s.add(row)
+            row.unavailable = unavailable
+            row.work_start = work_start
+            row.work_end = work_end
+            s.flush()
+            return self._exception_dict(row)
+
+    def list_schedule_exceptions(
+        self,
+        personnel_id: uuid.UUID,
+        from_day: date | None = None,
+        to_day: date | None = None,
+    ) -> list[dict]:
+        stmt = select(ScheduleExceptionRow).where(
+            ScheduleExceptionRow.personnel_id == personnel_id
+        )
+        if from_day is not None:
+            stmt = stmt.where(ScheduleExceptionRow.day >= from_day)
+        if to_day is not None:
+            stmt = stmt.where(ScheduleExceptionRow.day <= to_day)
+        with self._session() as s:
+            rows = s.execute(stmt.order_by(ScheduleExceptionRow.day)).scalars().all()
+            return [self._exception_dict(r) for r in rows]
+
+    def delete_schedule_exception(self, personnel_id: uuid.UUID, exception_id: uuid.UUID) -> bool:
+        with self._transaction() as s:
+            deleted = s.execute(
+                delete(ScheduleExceptionRow)
+                .where(
+                    ScheduleExceptionRow.id == exception_id,
+                    ScheduleExceptionRow.personnel_id == personnel_id,
+                )
+                .returning(ScheduleExceptionRow.id)
+            ).first()
+            return deleted is not None
+
+    def has_active_bookings(
+        self, personnel_id: uuid.UUID, starts_at: datetime, ends_at: datetime
+    ) -> bool:
+        """Is there a live (confirmed / unexpired held) booking overlapping the window?"""
+        with self._session() as s:
+            found = s.execute(
+                select(BookingRow.id)
+                .where(
+                    BookingRow.personnel_id == personnel_id,
+                    or_(
+                        BookingRow.status == "confirmed",
+                        and_(BookingRow.status == "held", BookingRow.held_until >= func.now()),
+                    ),
+                    BookingRow.starts_at < ends_at,
+                    BookingRow.ends_at > starts_at,
+                )
+                .limit(1)
+            ).scalar_one_or_none()
+            return found is not None
+
+    @staticmethod
+    def _hours_dict(r: WorkingHoursRow) -> dict:
+        return {
+            "id": r.id,
+            "weekday": r.weekday,
+            "work_start": r.work_start,
+            "work_end": r.work_end,
+        }
+
+    @staticmethod
+    def _exception_dict(r: ScheduleExceptionRow) -> dict:
+        return {
+            "id": r.id,
+            "personnel_id": r.personnel_id,
+            "day": r.day,
+            "unavailable": r.unavailable,
+            "work_start": r.work_start,
+            "work_end": r.work_end,
+        }
 
     @staticmethod
     def _make_dict(

@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import uuid
-from collections.abc import Callable
 from datetime import datetime
 from decimal import Decimal
 from typing import Protocol
@@ -10,7 +9,16 @@ from typing import Protocol
 from services.availability.models import Slot
 from services.pagination import DEFAULT_LIMIT
 
-SlotValidator = Callable[[str, str, datetime], Slot]
+
+class SlotValidator(Protocol):
+    def __call__(
+        self,
+        service_id: str,
+        personnel_id: str,
+        start: datetime,
+        *,
+        exclude_booking_id: str | None = None,
+    ) -> Slot: ...
 
 
 class BookingStore(Protocol):
@@ -27,6 +35,7 @@ class BookingStore(Protocol):
         price_currency: str,
         service_version: int,
         initial_status: str,
+        held_until: datetime | None = None,
     ) -> dict: ...
 
     def get(self, booking_id: uuid.UUID) -> dict | None: ...
@@ -45,6 +54,10 @@ class BookingStore(Protocol):
         booking_id: uuid.UUID,
         new_status: str,
         allowed_from: set[str],
+        *,
+        require_started: bool = False,
+        cancelled_by: str | None = None,
+        cancellation_reason: str | None = None,
     ) -> dict: ...
 
     def reschedule(
@@ -67,4 +80,5 @@ class BookingStore(Protocol):
         personnel_ids: list[uuid.UUID],
         starts_at: datetime,
         ends_at: datetime,
+        exclude_booking_id: uuid.UUID | None = None,
     ) -> dict[uuid.UUID, list[tuple[datetime, datetime]]]: ...

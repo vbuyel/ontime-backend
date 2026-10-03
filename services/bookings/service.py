@@ -6,13 +6,11 @@ import uuid
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
-from services.availability.models import Slot
 from services.catalog.service import CatalogService
 from services.customers.service import CustomerService
 from services.exceptions import (
     ConflictError,
     NotFoundError,
-    SlotConflictError,
     ValidationError,
 )
 from services.logging import get_logger
@@ -20,10 +18,20 @@ from services.pagination import DEFAULT_LIMIT, Page
 from services.personnel.service import PersonnelService
 from services.shared.events import EventBus
 
-from .models import Booking, BookingCreate, BookingStatus
+from .models import (
+    ACTIVE_STATUSES,
+    ALLOWED_TRANSITIONS,
+    STARTED_ONLY,
+    Booking,
+    BookingCreate,
+    BookingStatus,
+    CancelledBy,
+)
 from .protocols import BookingStore, SlotValidator
 
 log = get_logger(__name__)
+
+DEFAULT_HOLD_TTL = timedelta(minutes=15)
 
 
 class BookingService:
@@ -35,6 +43,7 @@ class BookingService:
         events: EventBus,
         validate_slot: SlotValidator,
         store: BookingStore,
+        hold_ttl: timedelta = DEFAULT_HOLD_TTL,
     ) -> None:
         self.catalog = catalog
         self.customers = customers
@@ -42,6 +51,7 @@ class BookingService:
         self.events = events
         self.validate_slot = validate_slot
         self._store = store
+        self._hold_ttl = hold_ttl
 
     # ------------------------------------------------------------------
     # Public API
@@ -53,32 +63,38 @@ class BookingService:
         self.customers.get(data.customer_id)
         resource = self.personnel.get(data.personnel_id)
 
+        if not offered.active:
+            raise ValidationError("Service is not active")
+
         # Service and personnel must belong to the same org.
         if offered.organization_id != resource.organization_id:
             raise ValidationError(
                 "Service and personnel belong to different organizations"
             )
 
-        # Validate that the slot is free (pre-check for a user-friendly error;
-        # the EXCLUDE constraint is the true ACID guarantee).
+        # Validate that the slot is free, in the future and within working hours
+        # (pre-check for a user-friendly error; the EXCLUDE constraint is the true
+        # ACID guarantee).
         slot = self.validate_slot(data.service_id, data.personnel_id, data.start)
 
         org_id = uuid.UUID(offered.organization_id)
         booking_id = uuid.uuid4()
 
-        # ACID write: booking row + outbox event in one transaction.
+        # ACID write: booking row + outbox event in one transaction. Stale holds
+        # on the same window are expired inside that transaction.
         raw = self._store.add(
             booking_id=booking_id,
             organization_id=org_id,
             customer_id=uuid.UUID(data.customer_id),
             service_id=uuid.UUID(data.service_id),
             personnel_id=uuid.UUID(data.personnel_id),
-            starts_at=data.start.astimezone(UTC),
+            starts_at=slot.start.astimezone(UTC),
             ends_at=slot.end.astimezone(UTC),
             price_amount=Decimal(str(offered.cost)),
             price_currency=offered.currency,
             service_version=offered.version,
             initial_status=BookingStatus.HELD,
+            held_until=datetime.now(UTC) + self._hold_ttl,
         )
 
         log.info(
@@ -97,22 +113,30 @@ class BookingService:
         )
         return self._to_domain(raw)
 
-    def transition(self, booking_id: str, status: BookingStatus) -> Booking:
-        allowed: dict[BookingStatus, set[str]] = {
-            BookingStatus.CONFIRMED: {"held"},
-            BookingStatus.CANCELLED: {"held", "confirmed"},
-            BookingStatus.COMPLETED: {"confirmed"},
-        }
-        if status not in allowed:
+    def transition(
+        self,
+        booking_id: str,
+        status: BookingStatus,
+        cancelled_by: CancelledBy | None = None,
+        reason: str | None = None,
+    ) -> Booking:
+        allowed = ALLOWED_TRANSITIONS.get(status)
+        if allowed is None:
             raise ValidationError(f"Unknown target status '{status}'")
 
-        try:
-            pk = uuid.UUID(booking_id)
-        except ValueError:
-            raise NotFoundError("Booking not found") from None
+        pk = self._parse_id(booking_id)
+
+        is_cancel = status == BookingStatus.CANCELLED
 
         # Atomic check-and-set with SELECT FOR UPDATE.
-        raw = self._store.set_status(pk, status, allowed[status])
+        raw = self._store.set_status(
+            pk,
+            status,
+            {s.value for s in allowed},
+            require_started=status in STARTED_ONLY,
+            cancelled_by=(cancelled_by or CancelledBy.BUSINESS).value if is_cancel else None,
+            cancellation_reason=reason if is_cancel else None,
+        )
 
         log.info(
             "booking.transitioned",
@@ -128,32 +152,41 @@ class BookingService:
         )
         return self._to_domain(raw)
 
+    def cancel(
+        self,
+        booking_id: str,
+        cancelled_by: CancelledBy,
+        reason: str | None = None,
+    ) -> Booking:
+        """Cancel (never delete) a booking; the slot is freed and ``booking.cancelled`` fires."""
+        return self.transition(
+            booking_id, BookingStatus.CANCELLED, cancelled_by=cancelled_by, reason=reason
+        )
+
     def reschedule(self, booking_id: str, start: datetime) -> Booking:
-        try:
-            pk = uuid.UUID(booking_id)
-        except ValueError:
-            raise NotFoundError("Booking not found") from None
+        pk = self._parse_id(booking_id)
 
         raw = self._store.get(pk)
         if raw is None:
             raise NotFoundError("Booking not found") from None
 
         current_status = BookingStatus(raw["status"])
-        if current_status not in {BookingStatus.HELD, BookingStatus.CONFIRMED}:
+        if current_status not in ACTIVE_STATUSES:
             raise ConflictError("Only active bookings can be rescheduled")
 
-        # Validate new slot, excluding the current booking from the overlap check.
-        new_slot = self._require_slot_for_reschedule(
-            booking_id=pk,
-            service_id=str(raw["service_id"]),
-            personnel_id=str(raw["personnel_id"]),
-            start=start,
+        # Same rules as creation (past, active service, working hours, days off,
+        # overlaps) — the booking being moved is excluded from the overlap check.
+        new_slot = self.validate_slot(
+            str(raw["service_id"]),
+            str(raw["personnel_id"]),
+            start,
+            exclude_booking_id=booking_id,
         )
 
         updated = self._store.reschedule(
             booking_id=pk,
-            new_starts_at=new_slot.start,
-            new_ends_at=new_slot.end,
+            new_starts_at=new_slot.start.astimezone(UTC),
+            new_ends_at=new_slot.end.astimezone(UTC),
         )
 
         log.info(
@@ -172,10 +205,7 @@ class BookingService:
         return self._to_domain(updated)
 
     def get(self, booking_id: str) -> Booking:
-        try:
-            pk = uuid.UUID(booking_id)
-        except ValueError:
-            raise NotFoundError("Booking not found") from None
+        pk = self._parse_id(booking_id)
         raw = self._store.get(pk)
         if raw is None:
             raise NotFoundError("Booking not found") from None
@@ -206,7 +236,7 @@ class BookingService:
     def is_occupied(
         self, resource_id: str, start: datetime, end: datetime
     ) -> bool:
-        """Indexed SQL query — called by AvailabilityService as a callback."""
+        """Indexed SQL query: does a live booking overlap the window?"""
         try:
             pid = uuid.UUID(resource_id)
         except ValueError:
@@ -218,6 +248,7 @@ class BookingService:
         resource_ids: list[str],
         start: datetime,
         end: datetime,
+        exclude_booking_id: str | None = None,
     ) -> dict[str, list[tuple[datetime, datetime]]]:
         """Batch-retrieves occupied booking windows for multiple personnel in 1 SQL query."""
         p_uuids = []
@@ -226,39 +257,20 @@ class BookingService:
                 p_uuids.append(uuid.UUID(rid))
         if not p_uuids:
             return {}
-        raw = self._store.get_occupied_intervals(p_uuids, start, end)
+        exclude = uuid.UUID(exclude_booking_id) if exclude_booking_id else None
+        raw = self._store.get_occupied_intervals(p_uuids, start, end, exclude)
         return {str(pid): intervals for pid, intervals in raw.items()}
 
     # ------------------------------------------------------------------
     # Private helpers
     # ------------------------------------------------------------------
 
-    def _require_slot_for_reschedule(
-        self,
-        booking_id: uuid.UUID,
-        service_id: str,
-        personnel_id: str,
-        start: datetime,
-    ) -> Slot:
-        """Validate a new slot, ignoring the booking being rescheduled."""
-        if start.tzinfo is None:
-            raise ValidationError("start must include a timezone") from None
-        normalized = start.astimezone(UTC)
-
-        offered = self.catalog.get(service_id)
-        end = normalized + timedelta(minutes=offered.duration_minutes)
-
-        # Check conflicts excluding the current booking.
+    @staticmethod
+    def _parse_id(booking_id: str) -> uuid.UUID:
         try:
-            pid = uuid.UUID(personnel_id)
+            return uuid.UUID(booking_id)
         except ValueError:
-            raise NotFoundError("Personnel not found") from None
-
-        occupied = self._store.is_occupied(pid, normalized, end, exclude_booking_id=booking_id)
-        if occupied:
-            raise SlotConflictError("Time slot is unavailable")
-
-        return Slot(personnel_id=personnel_id, start=normalized, end=end)
+            raise NotFoundError("Booking not found") from None
 
     @staticmethod
     def _to_domain(raw: dict) -> Booking:
@@ -271,4 +283,8 @@ class BookingService:
             start=raw["start"],
             end=raw["end"],
             status=BookingStatus(raw["status"]),
+            held_until=raw.get("held_until"),
+            cancelled_at=raw.get("cancelled_at"),
+            cancelled_by=raw.get("cancelled_by"),
+            cancellation_reason=raw.get("cancellation_reason"),
         )

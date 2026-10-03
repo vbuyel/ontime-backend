@@ -1,6 +1,9 @@
 """Email domain service."""
 from __future__ import annotations
 
+import html as html_lib
+import re
+from collections.abc import Iterable, Mapping
 from pathlib import Path
 
 from services.logging import get_logger
@@ -12,6 +15,36 @@ log = get_logger(__name__)
 
 # Templates directory
 TEMPLATE_DIR = Path(__file__).parent / "templates"
+
+_BOOKING_PLACEHOLDERS = (
+    "customer_name",
+    "service_name",
+    "personnel_name",
+    "date",
+    "time",
+    "booking_id",
+    "new_date",
+    "new_time",
+)
+_PLACEHOLDER_RE = re.compile(r"\{(\w+)\}")
+
+
+def _render(template: str, values: Mapping[str, object], allowed: Iterable[str]) -> str:
+    """Fill ``{name}`` placeholders, HTML-escaping every value.
+
+    One pass over the template: a substituted value is never re-scanned, so user
+    input cannot inject markup or smuggle in other placeholders. Placeholders that
+    are not in *allowed* (e.g. CSS braces) are left untouched.
+    """
+    names = set(allowed)
+
+    def substitute(match: re.Match[str]) -> str:
+        name = match.group(1)
+        if name not in names:
+            return match.group(0)
+        return html_lib.escape(str(values.get(name, "")), quote=True)
+
+    return _PLACEHOLDER_RE.sub(substitute, template)
 
 class EmailService:
     def __init__(self, sender: EmailSender) -> None:
@@ -26,17 +59,8 @@ class EmailService:
             return f"<html><body><h1>Fallback Template: {template.value}</h1></body></html>"
 
     def send_booking_notification(self, to_email: str, booking_data: dict, template: EmailTemplate) -> bool:
-        html = self._load_template(template)
-        # Simple string replacement
-        html = html.replace("{customer_name}", booking_data.get("customer_name", ""))
-        html = html.replace("{service_name}", booking_data.get("service_name", ""))
-        html = html.replace("{personnel_name}", booking_data.get("personnel_name", ""))
-        html = html.replace("{date}", booking_data.get("date", ""))
-        html = html.replace("{time}", booking_data.get("time", ""))
-        html = html.replace("{booking_id}", booking_data.get("booking_id", ""))
-        html = html.replace("{new_date}", booking_data.get("new_date", ""))
-        html = html.replace("{new_time}", booking_data.get("new_time", ""))
-        
+        html = _render(self._load_template(template), booking_data, _BOOKING_PLACEHOLDERS)
+
         subject = f"Booking Notification: {template.value.replace('_', ' ').title()}"
         
         message = EmailMessage(
@@ -55,7 +79,7 @@ class EmailService:
 
     def send_welcome_email(self, to_email: str, user_name: str) -> bool:
         html = self._load_template(EmailTemplate.WELCOME)
-        html = html.replace("{user_name}", user_name)
+        html = _render(html, {"user_name": user_name}, ("user_name",))
         
         message = EmailMessage(
             to_email=to_email,

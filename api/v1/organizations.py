@@ -5,6 +5,8 @@ with their first admin), so there is no public create endpoint.
 """
 from __future__ import annotations
 
+import uuid
+
 from fastapi import APIRouter, Depends, HTTPException
 
 from api.dependencies import (
@@ -17,7 +19,7 @@ from core.config import settings
 from services.auth.models import CurrentUser, InvitationCreate, InvitationResponse
 from services.auth.service import AuthService
 from services.email.service import EmailService
-from services.organizations.models import Organization
+from services.organizations.models import Organization, OrganizationSettingsUpdate
 from services.organizations.service import OrganizationService
 from services.pagination import Page
 
@@ -35,11 +37,23 @@ def list_organizations(
 
 @router.get("/{organization_id}", response_model=Organization)
 def get_organization(
-    organization_id: str,
+    organization_id: uuid.UUID,
     service: OrganizationService = Depends(get_organization_service),
 ) -> Organization:
-    """Public storefront data (name, timezone) of an organization."""
-    return service.get(organization_id)
+    """Public storefront data (name, timezone, slot settings) of an organization."""
+    return service.get(str(organization_id))
+
+
+@router.patch("/{organization_id}/settings", response_model=Organization)
+def update_organization_settings(
+    organization_id: str,
+    data: OrganizationSettingsUpdate,
+    user: CurrentUser = Depends(require_role(ADMIN)),
+    service: OrganizationService = Depends(get_organization_service),
+) -> Organization:
+    """Change booking settings: slot step and minimum lead time."""
+    ensure_same_organization(user, organization_id)
+    return service.update_settings(organization_id, data)
 
 
 @router.post(
