@@ -32,6 +32,7 @@ dependencies = [
     "stripe>=16.0.0",
     "boto3>=1.43.108",
     "cryptography>=50.0.2",
+    "httpx>=0.27.0",
 ]
 
 [dependency-groups]
@@ -40,7 +41,6 @@ dev = [
     "pytest-asyncio>=0.24.0",
     "pytest-cov>=5.0.0",
     "testcontainers[postgres]>=4.8.0",
-    "httpx>=0.27.0",
     "ruff>=0.6.0",
     "mypy>=1.11.0",
 ]
