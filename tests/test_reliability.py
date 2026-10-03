@@ -458,15 +458,14 @@ def test_reminders_for_confirmed_bookings_only_and_only_once(
     assert notifications.queue_reminders(now=start - timedelta(hours=23, minutes=50)) == 1
     # Re-scans (every 5 minutes) must not queue it again.
     assert notifications.queue_reminders(now=start - timedelta(hours=23, minutes=45)) == 0
-    # 1h55m before: the 2h reminder.
-    assert notifications.queue_reminders(now=start - timedelta(hours=1, minutes=55)) == 1
-    assert notifications.queue_reminders(now=start - timedelta(hours=1, minutes=50)) == 0
+    # Decision A.6: there is no 2h reminder.
+    assert notifications.queue_reminders(now=start - timedelta(hours=1, minutes=55)) == 0
 
     run_worker()
     reminders = [m for m in email_sender.sent_messages if "Reminder" in m.subject]
-    assert len(reminders) == 2
+    assert len(reminders) == 1
     kinds = db_query("SELECT kind FROM notifications WHERE kind LIKE 'booking.reminder.%' ORDER BY kind")
-    assert [k[0] for k in kinds] == ["booking.reminder.24h", "booking.reminder.2h"]
+    assert [k[0] for k in kinds] == ["booking.reminder.24h"]
     # The held (unconfirmed) booking at 12:00 never got one.
     assert count(
         db_query, "SELECT count(*) FROM notifications WHERE booking_id = :id AND kind LIKE 'booking.reminder.%'",
@@ -478,7 +477,7 @@ def test_no_stale_reminder_for_a_booking_made_at_the_last_minute(client, booking
     notifications = services(client)["notifications"]
     booking = book(client, booking_setup, at(10)).json()
     client.post(f"/api/v1/bookings/{booking['id']}/status/confirmed")
-    # Only 3h before the start: the 24h moment is long gone, the 2h one is not yet here.
+    # Only 3h before the start: the 24h moment is long gone.
     assert notifications.queue_reminders(now=start_dt(10) - timedelta(hours=3)) == 0
 
 

@@ -33,11 +33,9 @@ if TYPE_CHECKING:
 
 log = get_logger(__name__)
 
-# Reminders go out this long before the start (label -> lead time). Open question A.6.
-REMINDER_LEADS: tuple[tuple[str, timedelta], ...] = (
-    ("24h", timedelta(hours=24)),
-    ("2h", timedelta(hours=2)),
-)
+# Reminders go out this long before the start (label -> lead time). Decision A.6: 24h only.
+# Add e.g. ("2h", timedelta(hours=2)) to send a second one.
+REMINDER_LEADS: tuple[tuple[str, timedelta], ...] = (("24h", timedelta(hours=24)),)
 # A reminder is sent once the start is within `lead`, but only while that moment is
 # recent: a booking made 3 hours before it starts never gets a "24h" reminder. This
 # window is also how long the worker may be down without losing reminders.
@@ -229,7 +227,7 @@ class NotificationService:
             raise EmailDeliveryError("mail transport rejected the message")
 
     def queue_reminders(self, now: datetime | None = None) -> int:
-        """Queue 24h / 2h reminders for confirmed bookings; returns how many were new.
+        """Queue reminders (see ``REMINDER_LEADS``) for confirmed bookings; returns how many were new.
 
         Idempotent: the dedupe key is ``booking + lead + start time`` so a re-scan
         never double-sends, while a rescheduled booking is reminded again.
