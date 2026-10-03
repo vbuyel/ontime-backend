@@ -9,8 +9,8 @@ OOP & SOLID architecture:
 from __future__ import annotations
 
 from abc import ABC
+from collections.abc import Generator
 from contextlib import contextmanager
-from typing import Generator
 
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -28,19 +28,18 @@ class BaseSqlRepository(ABC):
         self._sf = session_factory
 
     @contextmanager
-    def _session(self) -> Generator[Session, None, None]:
+    def _session(self) -> Generator[Session]:
         """Provide a scoped session context for reads or manual commit management."""
         with self._sf() as session:
             yield session
 
     @contextmanager
-    def _transaction(self) -> Generator[Session, None, None]:
+    def _transaction(self) -> Generator[Session]:
         """
         Provide an atomic transaction context.
 
         Automatically begins a transaction, commits on successful block exit,
         or rolls back if an exception occurs.
         """
-        with self._sf() as session:
-            with session.begin():
-                yield session
+        with self._sf() as session, session.begin():
+            yield session

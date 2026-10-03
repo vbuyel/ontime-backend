@@ -4,7 +4,6 @@ from __future__ import annotations
 import uuid
 from datetime import datetime
 from decimal import Decimal
-from typing import Optional
 
 from sqlalchemy import (
     CheckConstraint,
@@ -69,7 +68,7 @@ class PaymentTransactionRow(Base):
     currency: Mapped[str] = mapped_column(String(3), nullable=False)
     status: Mapped[str] = mapped_column(String(20), nullable=False)
     idempotency_key: Mapped[str] = mapped_column(String(255), nullable=False)
-    provider_reference: Mapped[Optional[str]] = mapped_column(
+    provider_reference: Mapped[str | None] = mapped_column(
         String(255), nullable=True
     )
     created_at: Mapped[datetime] = mapped_column(

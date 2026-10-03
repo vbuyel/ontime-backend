@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import uuid
 from datetime import date, datetime, time
-from typing import Optional
 
 from sqlalchemy import (
     Boolean,
@@ -115,8 +114,8 @@ class ScheduleExceptionRow(Base):
     )
     day: Mapped[date] = mapped_column(Date, nullable=False)
     unavailable: Mapped[bool] = mapped_column(Boolean, nullable=False)
-    work_start: Mapped[Optional[time]] = mapped_column(Time, nullable=True)
-    work_end: Mapped[Optional[time]] = mapped_column(Time, nullable=True)
+    work_start: Mapped[time | None] = mapped_column(Time, nullable=True)
+    work_end: Mapped[time | None] = mapped_column(Time, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=text("now()")
     )

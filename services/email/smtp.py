@@ -1,11 +1,11 @@
 """SMTP email sender implementation."""
 from __future__ import annotations
 
-import os
 import smtplib
 from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
 
+from core.config import settings
 from services.logging import get_logger
 
 from .models import EmailMessage
@@ -14,15 +14,14 @@ log = get_logger(__name__)
 
 class SmtpEmailSender:
     def __init__(self) -> None:
-        self.host = os.environ.get("SMTP_HOST", "localhost")
-        self.port = int(os.environ.get("SMTP_PORT", "587"))
-        self.username = os.environ.get("SMTP_USERNAME", "")
-        self.password = os.environ.get("SMTP_PASSWORD", "")
-        self.from_email = os.environ.get("SMTP_FROM_EMAIL", "noreply@ontime.app")
-        default_tls = "false" if self.port in (1025, 25) or self.host in ("mailpit", "localhost") else "true"
-        self.use_tls = os.environ.get("SMTP_USE_TLS", default_tls).lower() in ("true", "1", "yes")
-        self.use_ssl = os.environ.get("SMTP_USE_SSL", "false").lower() in ("true", "1", "yes") or self.port == 465
-        self.timeout = int(os.environ.get("SMTP_TIMEOUT", "10"))
+        self.host = settings.smtp_host
+        self.port = settings.smtp_port
+        self.username = settings.smtp_username
+        self.password = settings.smtp_password
+        self.from_email = settings.smtp_from_email
+        self.use_tls = settings.smtp_use_tls
+        self.use_ssl = settings.smtp_use_ssl or self.port == 465
+        self.timeout = settings.smtp_timeout
 
     def send(self, message: EmailMessage) -> bool:
         try:
@@ -38,6 +37,7 @@ class SmtpEmailSender:
             part2 = MIMEText(message.html_body, "html")
             msg.attach(part2)
             
+            server_ctx: smtplib.SMTP
             if self.use_ssl:
                 server_ctx = smtplib.SMTP_SSL(self.host, self.port, timeout=self.timeout)
             else:

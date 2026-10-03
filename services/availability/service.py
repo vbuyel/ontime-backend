@@ -1,12 +1,13 @@
 """Availability domain service."""
 from __future__ import annotations
 
-from datetime import date, datetime, time, timedelta, timezone
+from datetime import UTC, date, datetime, time, timedelta
 
 from services.catalog.service import CatalogService
 from services.exceptions import SlotConflictError, ValidationError
 from services.personnel.models import Personnel
 from services.personnel.service import PersonnelService
+
 from .models import GetOccupiedIntervals, IsOccupied, Slot
 
 
@@ -39,8 +40,8 @@ class AvailabilityService:
         # If batch interval lookup is available, fetch all active booking windows in 1 query
         if self._get_occupied_intervals is not None:
             pids = [r.id for r in eligible_personnel]
-            day_start = datetime.combine(day, time.min, timezone.utc)
-            day_end = datetime.combine(day, time.max, timezone.utc)
+            day_start = datetime.combine(day, time.min, UTC)
+            day_end = datetime.combine(day, time.max, UTC)
             occupied_map = self._get_occupied_intervals(pids, day_start, day_end)
             for resource in eligible_personnel:
                 result.extend(
@@ -62,8 +63,8 @@ class AvailabilityService:
         length: timedelta,
         occupied_intervals: list[tuple[datetime, datetime]],
     ) -> list[Slot]:
-        current = datetime.combine(day, personnel.work_start, timezone.utc)
-        work_end = datetime.combine(day, personnel.work_end, timezone.utc)
+        current = datetime.combine(day, personnel.work_start, UTC)
+        work_end = datetime.combine(day, personnel.work_end, UTC)
         slots: list[Slot] = []
         while current + length <= work_end:
             end = current + length
@@ -81,8 +82,8 @@ class AvailabilityService:
     def _resource_slots(
         self, personnel: Personnel, day: date, length: timedelta
     ) -> list[Slot]:
-        current = datetime.combine(day, personnel.work_start, timezone.utc)
-        work_end = datetime.combine(day, personnel.work_end, timezone.utc)
+        current = datetime.combine(day, personnel.work_start, UTC)
+        work_end = datetime.combine(day, personnel.work_end, UTC)
         slots: list[Slot] = []
         while current + length <= work_end:
             end = current + length
@@ -98,7 +99,7 @@ class AvailabilityService:
     ) -> Slot:
         if start.tzinfo is None:
             raise ValidationError("start must include a timezone")
-        normalized = start.astimezone(timezone.utc)
+        normalized = start.astimezone(UTC)
         for slot in self.slots(service_id, normalized.date()):
             if slot.personnel_id == personnel_id and slot.start == normalized:
                 return slot

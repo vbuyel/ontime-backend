@@ -204,7 +204,9 @@ def test_auth_service_register_and_login():
     assert claims["type"] == "access"
 
     # Verify last_login_at was updated
-    assert store.get_by_email("testuser@example.com")["last_login_at"] is not None
+    stored = store.get_by_email("testuser@example.com")
+    assert stored is not None
+    assert stored["last_login_at"] is not None
 
     # 4. Login with incorrect password -> Throws ValidationError
     with pytest.raises(ValidationError, match="Invalid email or password"):

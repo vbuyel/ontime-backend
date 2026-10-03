@@ -1,4 +1,3 @@
-import os
 import uuid
 from datetime import datetime
 
@@ -8,6 +7,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 from api.router import api_v1_router
+from core.config import settings
 from database import (
     SessionFactory,
     SqlAuditRepository,
@@ -34,6 +34,8 @@ from services.exceptions import (
     NotFoundError,
     SlotConflictError,
     StateTransitionError,
+)
+from services.exceptions import (
     ValidationError as DomainValidationError,
 )
 from services.integrations import IntegrationService
@@ -60,11 +62,9 @@ def create_app() -> FastAPI:
     # ------------------------------------------------------------------
     # CORS Middleware
     # ------------------------------------------------------------------
-    origins_raw = os.getenv("CORS_ORIGINS", "*")
-    origins = [o.strip() for o in origins_raw.split(",") if o.strip()]
     app.add_middleware(
         CORSMiddleware,
-        allow_origins=origins,
+        allow_origins=settings.cors_origins,
         allow_credentials=True,
         allow_methods=["*"],
         allow_headers=["*"],

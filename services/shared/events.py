@@ -4,7 +4,7 @@ from __future__ import annotations
 from collections import defaultdict
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any
 
 
@@ -26,6 +26,6 @@ class EventBus:
         self._handlers[event_name].append(handler)
 
     def publish(self, name: str, **data: Any) -> None:
-        event = DomainEvent(name, data, datetime.now(timezone.utc))
+        event = DomainEvent(name, data, datetime.now(UTC))
         for handler in self._handlers[name]:
             handler(event)

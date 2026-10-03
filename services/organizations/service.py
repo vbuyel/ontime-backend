@@ -5,6 +5,7 @@ import uuid
 
 from services.exceptions import NotFoundError
 from services.pagination import DEFAULT_LIMIT, Page
+
 from .models import Organization, OrganizationCreate
 from .protocols import OrganizationStore
 
@@ -30,10 +31,10 @@ class OrganizationService:
         try:
             pk = uuid.UUID(item_id)
         except ValueError:
-            raise NotFoundError("Organization not found")
+            raise NotFoundError("Organization not found") from None
         raw = self._store.get(pk)
         if raw is None:
-            raise NotFoundError("Organization not found")
+            raise NotFoundError("Organization not found") from None
         return self._to_domain(raw)
 
     def list_all(

@@ -8,22 +8,15 @@ regardless of what the application sees between its read and write steps.
 """
 from __future__ import annotations
 
-import os
-
-from dotenv import load_dotenv
 from sqlalchemy import Engine, create_engine
 from sqlalchemy.orm import Session, sessionmaker
 
-load_dotenv()
+from core.config import settings
 
 
 def _build_engine() -> Engine:
-    url = os.environ.get(
-        "DATABASE_URL",
-        "postgresql+psycopg://localhost/on_time",
-    )
     return create_engine(
-        url,
+        settings.database_url,
         # Keep a small pool — each sync worker thread reuses one connection.
         pool_size=5,
         max_overflow=10,

@@ -8,6 +8,7 @@ from sqlalchemy import and_, or_, select
 
 from database.models.catalog import ServiceRow
 from services.pagination import DEFAULT_LIMIT, clamp_limit, decode_cursor, encode_cursor
+
 from .base import BaseSqlRepository
 
 
@@ -20,7 +21,7 @@ class SqlServiceRepository(BaseSqlRepository):
         organization_id: uuid.UUID,
         name: str,
         duration_minutes: int,
-        cost: Decimal,
+        cost: Decimal | float,
         currency: str,
     ) -> dict:
         row = ServiceRow(

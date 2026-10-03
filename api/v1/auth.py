@@ -1,12 +1,11 @@
 """Authentication API v1 endpoints."""
 from __future__ import annotations
 
-import os
-
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 from api.dependencies import get_auth_service, get_email_service
+from core.config import settings
 from services.auth.models import (
     PasswordReset,
     PasswordResetRequest,
@@ -60,7 +59,7 @@ def forgot_password(
     """Request a password reset email. Always returns 202 to prevent email enumeration."""
     reset_token = service.request_password_reset(data)
     if reset_token:
-        frontend_url = os.environ.get("FRONTEND_URL", "http://localhost:3000")
+        frontend_url = settings.frontend_url
         reset_link = f"{frontend_url}/reset-password?token={reset_token}"
         email_service.send_password_reset_email(
             to_email=data.email, reset_link=reset_link, expiry_minutes=60

@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 from decimal import Decimal
-from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
@@ -43,7 +42,7 @@ class BookingsAnalyticsResponse(BaseModel):
 
 @router.get("/dashboard", response_model=DashboardStatsResponse)
 def get_admin_dashboard_stats(
-    organization_id: Optional[str] = Query(default=None, description="Organization ID"),
+    organization_id: str | None = Query(default=None, description="Organization ID"),
     credentials: HTTPAuthorizationCredentials = Depends(security),
 ) -> DashboardStatsResponse:
     """
@@ -59,8 +58,8 @@ def get_admin_dashboard_stats(
 
 @router.get("/revenue", response_model=RevenueAnalyticsResponse)
 def get_revenue_analytics(
-    organization_id: Optional[str] = Query(default=None, description="Organization ID"),
-    month: Optional[str] = Query(default=None, description="YYYY-MM"),
+    organization_id: str | None = Query(default=None, description="Organization ID"),
+    month: str | None = Query(default=None, description="YYYY-MM"),
     credentials: HTTPAuthorizationCredentials = Depends(security),
 ) -> RevenueAnalyticsResponse:
     """
@@ -73,9 +72,9 @@ def get_revenue_analytics(
 
 @router.get("/bookings", response_model=BookingsAnalyticsResponse)
 def get_bookings_analytics(
-    organization_id: Optional[str] = Query(default=None, description="Organization ID"),
-    from_date: Optional[str] = Query(default=None, description="Start date (YYYY-MM-DD)"),
-    to_date: Optional[str] = Query(default=None, description="End date (YYYY-MM-DD)"),
+    organization_id: str | None = Query(default=None, description="Organization ID"),
+    from_date: str | None = Query(default=None, description="Start date (YYYY-MM-DD)"),
+    to_date: str | None = Query(default=None, description="End date (YYYY-MM-DD)"),
     credentials: HTTPAuthorizationCredentials = Depends(security),
 ) -> BookingsAnalyticsResponse:
     """

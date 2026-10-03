@@ -2,49 +2,51 @@
 from __future__ import annotations
 
 import uuid
-from datetime import date, datetime, time, timedelta, timezone
+from datetime import UTC, date, datetime, time
+from typing import Any
 from unittest.mock import MagicMock
-
-import pytest
 
 from database.models.booking import BookingRow
 from database.models.catalog import ServiceRow
 from database.models.personnel import PersonnelRow, PersonnelServiceRow
 from database.models.user import PasswordResetTokenRow, RefreshTokenRow
-from services.availability.models import Slot
 from services.availability.service import AvailabilityService
 from services.catalog.models import OfferedService
 from services.personnel.models import Personnel
 
 
+def _indexes(model: type) -> set[Any]:
+    return model.__table__.indexes  # type: ignore[attr-defined]
+
+
 def test_model_indexes_defined() -> None:
     """Verify all new performance indexes exist on ORM metadata."""
     # 1. Refresh & Reset Token unique hash indexes
-    refresh_idx_names = {idx.name for idx in RefreshTokenRow.__table__.indexes}
+    refresh_idx_names = {idx.name for idx in _indexes(RefreshTokenRow)}
     assert "ix_refresh_tokens_hash" in refresh_idx_names
-    token_hash_idx = next(i for i in RefreshTokenRow.__table__.indexes if i.name == "ix_refresh_tokens_hash")
+    token_hash_idx = next(i for i in _indexes(RefreshTokenRow) if i.name == "ix_refresh_tokens_hash")
     assert token_hash_idx.unique is True
 
-    reset_idx_names = {idx.name for idx in PasswordResetTokenRow.__table__.indexes}
+    reset_idx_names = {idx.name for idx in _indexes(PasswordResetTokenRow)}
     assert "ix_password_reset_tokens_hash" in reset_idx_names
-    reset_hash_idx = next(i for i in PasswordResetTokenRow.__table__.indexes if i.name == "ix_password_reset_tokens_hash")
+    reset_hash_idx = next(i for i in _indexes(PasswordResetTokenRow) if i.name == "ix_password_reset_tokens_hash")
     assert reset_hash_idx.unique is True
 
     # 2. Bookings covering and pagination indexes
-    booking_idx_names = {idx.name for idx in BookingRow.__table__.indexes}
+    booking_idx_names = {idx.name for idx in _indexes(BookingRow)}
     assert "ix_bookings_active_personnel_window" in booking_idx_names
     assert "ix_bookings_org_created_id" in booking_idx_names
 
     # 3. Personnel pagination and service indexes
-    pers_idx_names = {idx.name for idx in PersonnelRow.__table__.indexes}
+    pers_idx_names = {idx.name for idx in _indexes(PersonnelRow)}
     assert "ix_personnel_org_created_id" in pers_idx_names
 
-    ps_idx_names = {idx.name for idx in PersonnelServiceRow.__table__.indexes}
+    ps_idx_names = {idx.name for idx in _indexes(PersonnelServiceRow)}
     assert "ix_personnel_services_service_id" in ps_idx_names
     assert "ix_personnel_services_service_personnel" in ps_idx_names
 
     # 4. Catalog pagination index
-    svc_idx_names = {idx.name for idx in ServiceRow.__table__.indexes}
+    svc_idx_names = {idx.name for idx in _indexes(ServiceRow)}
     assert "ix_services_org_created_id" in svc_idx_names
 
 
@@ -88,8 +90,8 @@ def test_availability_service_batch_query_execution() -> None:
 
     target_day = date(2026, 10, 1)
     # Alice has a booking from 10:00 to 11:00
-    b_start = datetime(2026, 10, 1, 10, 0, tzinfo=timezone.utc)
-    b_end = datetime(2026, 10, 1, 11, 0, tzinfo=timezone.utc)
+    b_start = datetime(2026, 10, 1, 10, 0, tzinfo=UTC)
+    b_end = datetime(2026, 10, 1, 11, 0, tzinfo=UTC)
 
     batch_called = False
 
@@ -161,7 +163,7 @@ def test_booking_repository_get_occupied_intervals_empty() -> None:
     mock_session_factory = MagicMock()
     repo = SqlBookingRepository(mock_session_factory)
 
-    result = repo.get_occupied_intervals([], datetime.now(timezone.utc), datetime.now(timezone.utc))
+    result = repo.get_occupied_intervals([], datetime.now(UTC), datetime.now(UTC))
     assert result == {}
     assert not mock_session_factory.called
 
@@ -176,8 +178,8 @@ def test_booking_repository_get_occupied_intervals_query_statement() -> None:
 
     pid1 = uuid.uuid4()
     pid2 = uuid.uuid4()
-    start_ts = datetime(2026, 10, 1, 9, 0, tzinfo=timezone.utc)
-    end_ts = datetime(2026, 10, 1, 17, 0, tzinfo=timezone.utc)
+    start_ts = datetime(2026, 10, 1, 9, 0, tzinfo=UTC)
+    end_ts = datetime(2026, 10, 1, 17, 0, tzinfo=UTC)
 
     # Return 1 booking for pid1
     mock_session.execute.return_value.all.return_value = [

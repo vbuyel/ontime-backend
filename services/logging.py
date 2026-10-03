@@ -15,15 +15,16 @@ Usage:
 from __future__ import annotations
 
 import logging
-import os
 import sys
 
 import structlog
 
+from core.config import settings
+
 
 def configure_logging() -> None:
     """Configure structlog. Call once at application startup."""
-    is_production = os.getenv("APP_ENV", "development") == "production"
+    is_production = settings.is_production
 
     shared_processors: list[structlog.types.Processor] = [
         structlog.contextvars.merge_contextvars,

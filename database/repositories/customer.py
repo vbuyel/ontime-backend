@@ -10,6 +10,7 @@ from sqlalchemy.exc import IntegrityError
 from database.models.customer import CustomerRow
 from services.exceptions import ConflictError
 from services.pagination import DEFAULT_LIMIT, clamp_limit, decode_cursor, encode_cursor
+
 from .base import BaseSqlRepository
 
 

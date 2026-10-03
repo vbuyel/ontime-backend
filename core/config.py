@@ -1,0 +1,56 @@
+"""Centralised application configuration.
+
+All environment access goes through the ``settings`` singleton. The application
+refuses to start when required values (``DATABASE_URL``, ``SECRET_KEY``) are
+missing or invalid.
+"""
+from __future__ import annotations
+
+from typing import Annotated
+
+from pydantic import Field, field_validator
+from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(env_file=".env", extra="ignore")
+
+    app_env: str = "development"
+    database_url: str
+    secret_key: str = Field(min_length=32)  # no default: startup fails without it
+    jwt_algorithm: str = "HS256"
+    access_token_expire_minutes: int = 30
+    refresh_token_expire_days: int = 7
+    # Comma-separated in the environment; never "*" by default.
+    cors_origins: Annotated[list[str], NoDecode] = []
+    frontend_url: str = "http://localhost:3000"
+
+    smtp_host: str = "localhost"
+    smtp_port: int = 1025
+    smtp_username: str = ""
+    smtp_password: str = ""
+    smtp_from_email: str = "noreply@ontime.app"
+    smtp_use_tls: bool = False
+    smtp_use_ssl: bool = False
+    smtp_timeout: int = 10
+
+    @field_validator("cors_origins", mode="before")
+    @classmethod
+    def _split_origins(cls, value: object) -> object:
+        if isinstance(value, str):
+            return [o.strip() for o in value.split(",") if o.strip()]
+        return value
+
+    @field_validator("cors_origins")
+    @classmethod
+    def _forbid_wildcard(cls, value: list[str]) -> list[str]:
+        if "*" in value:
+            raise ValueError("CORS_ORIGINS must list explicit origins; '*' is not allowed")
+        return value
+
+    @property
+    def is_production(self) -> bool:
+        return self.app_env == "production"
+
+
+settings = Settings()  # type: ignore[call-arg]  # values come from the environment

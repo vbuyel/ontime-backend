@@ -8,8 +8,9 @@ Create Date: 2026-09-16 14:59:41.940939
 from collections.abc import Sequence
 
 import sqlalchemy as sa
-from alembic import op
 from sqlalchemy.dialects import postgresql
+
+from alembic import op
 
 revision: str = "a94c08efc3da"
 down_revision: str | None = None
@@ -547,8 +548,9 @@ def downgrade() -> None:
     op.drop_index("ix_audit_actor_occurred", table_name="audit_log")
     op.drop_table("audit_log")
     op.drop_table("working_hours")
-    op.drop_index("ix_users_organization_role", table_name="users")
-    op.drop_table("users")
+    # Revision b23d5e7f12a4 replaces the legacy `users` table on upgrade and its
+    # downgrade drops the replacement, so the table may already be gone here.
+    op.execute("DROP TABLE IF EXISTS users CASCADE")
     op.drop_table("schedule_exceptions")
     op.drop_table("portfolio_items")
     op.drop_index("ix_personnel_services_service", table_name="personnel_services")

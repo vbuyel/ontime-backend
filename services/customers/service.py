@@ -5,6 +5,7 @@ import uuid
 
 from services.exceptions import NotFoundError
 from services.pagination import DEFAULT_LIMIT, Page
+
 from .models import Customer, CustomerCreate
 from .protocols import CustomerStore
 
@@ -27,10 +28,10 @@ class CustomerService:
         try:
             pk = uuid.UUID(item_id)
         except ValueError:
-            raise NotFoundError("Customer not found")
+            raise NotFoundError("Customer not found") from None
         raw = self._store.get(pk)
         if raw is None:
-            raise NotFoundError("Customer not found")
+            raise NotFoundError("Customer not found") from None
         return self._to_domain(raw)
 
     def list_all(

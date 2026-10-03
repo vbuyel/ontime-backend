@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import uuid
 from collections import defaultdict
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from decimal import Decimal
 
 from psycopg.errors import ExclusionViolation
@@ -17,6 +17,7 @@ from services.exceptions import (
     StateTransitionError,
 )
 from services.pagination import DEFAULT_LIMIT, clamp_limit, decode_cursor, encode_cursor
+
 from .base import BaseSqlRepository
 
 
@@ -39,7 +40,7 @@ class SqlBookingRepository(BaseSqlRepository):
         personnel_id: uuid.UUID,
         starts_at: datetime,
         ends_at: datetime,
-        price_amount: Decimal,
+        price_amount: Decimal | float,
         price_currency: str,
         service_version: int,
         initial_status: str = "held",
@@ -150,7 +151,7 @@ class SqlBookingRepository(BaseSqlRepository):
                 )
             row.status = new_status
             if new_status == "completed":
-                row.completed_at = datetime.now(timezone.utc)
+                row.completed_at = datetime.now(UTC)
             s.add(
                 DomainOutboxRow(
                     id=uuid.uuid4(),

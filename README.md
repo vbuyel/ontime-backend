@@ -35,24 +35,17 @@ cd on-time-backend
 ### 2. Create and Activate Virtual Environment
 
 ```bash
-python3 -m venv .venv
-source .venv/bin/activate
+# uv creates .venv automatically; activate only if you want to (source .venv/bin/activate)
 ```
 
 ### 3. Install Dependencies
 
-Upgrade pip and install the project dependencies:
+Dependencies are declared in `pyproject.toml` and locked in `uv.lock` (single source of truth). Install [uv](https://docs.astral.sh/uv/), then:
 
 ```bash
-pip install --upgrade pip
-
-# Option A: Install from requirements.txt (standard)
-pip install -r requirements.txt
-# (Optional: install test & linting tools)
-pip install -r requirements-dev.txt
-
-# Option B: Install in editable development mode
-pip install -e ".[dev]"
+uv sync            # runtime + dev dependencies into .venv
+uv sync --no-dev   # runtime only (what the Dockerfile does)
+uv lock            # re-lock after editing pyproject.toml
 ```
 
 ### 4. Configure Environment Variables
@@ -72,8 +65,11 @@ DATABASE_URL=postgresql+psycopg://localhost/on_time
 # Environment: "development" (pretty logs) or "production" (JSON logs)
 APP_ENV=development
 
-# CORS Allowed Origins (comma-separated or * for development)
-CORS_ORIGINS=*
+# Required, >= 32 chars (python -c "import secrets; print(secrets.token_urlsafe(48))")
+SECRET_KEY=
+
+# CORS Allowed Origins (comma-separated explicit origins; "*" is rejected)
+CORS_ORIGINS=http://localhost:3000
 ```
 
 > See [Database Connection & Access](#database-connection--access) below for credential formats, Docker setup, and GUI client configurations.
@@ -382,3 +378,14 @@ Comprehensive documentation for different roles is located in [`docs/`](docs/):
    ```bash
    git push origin feature/your-task-name
    ```
+
+---
+
+## Testing
+
+Tests run against PostgreSQL only. Either have Docker running (a `postgres:16-alpine` container is started via testcontainers), or point to an existing database:
+
+```bash
+TEST_DATABASE_URL=postgresql+psycopg://localhost/on_time_test uv run pytest --cov
+uv run ruff check . && uv run mypy .
+```

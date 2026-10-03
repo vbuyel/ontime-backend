@@ -1,8 +1,9 @@
 """Booking domain service."""
 from __future__ import annotations
 
+import contextlib
 import uuid
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
 from services.availability.models import Slot
@@ -12,13 +13,13 @@ from services.exceptions import (
     ConflictError,
     NotFoundError,
     SlotConflictError,
-    StateTransitionError,
     ValidationError,
 )
 from services.logging import get_logger
 from services.pagination import DEFAULT_LIMIT, Page
 from services.personnel.service import PersonnelService
 from services.shared.events import EventBus
+
 from .models import Booking, BookingCreate, BookingStatus
 from .protocols import BookingStore, SlotValidator
 
@@ -72,8 +73,8 @@ class BookingService:
             customer_id=uuid.UUID(data.customer_id),
             service_id=uuid.UUID(data.service_id),
             personnel_id=uuid.UUID(data.personnel_id),
-            starts_at=data.start.astimezone(timezone.utc),
-            ends_at=slot.end.astimezone(timezone.utc),
+            starts_at=data.start.astimezone(UTC),
+            ends_at=slot.end.astimezone(UTC),
             price_amount=Decimal(str(offered.cost)),
             price_currency=offered.currency,
             service_version=offered.version,
@@ -108,7 +109,7 @@ class BookingService:
         try:
             pk = uuid.UUID(booking_id)
         except ValueError:
-            raise NotFoundError("Booking not found")
+            raise NotFoundError("Booking not found") from None
 
         # Atomic check-and-set with SELECT FOR UPDATE.
         raw = self._store.set_status(pk, status, allowed[status])
@@ -131,11 +132,11 @@ class BookingService:
         try:
             pk = uuid.UUID(booking_id)
         except ValueError:
-            raise NotFoundError("Booking not found")
+            raise NotFoundError("Booking not found") from None
 
         raw = self._store.get(pk)
         if raw is None:
-            raise NotFoundError("Booking not found")
+            raise NotFoundError("Booking not found") from None
 
         current_status = BookingStatus(raw["status"])
         if current_status not in {BookingStatus.HELD, BookingStatus.CONFIRMED}:
@@ -174,10 +175,10 @@ class BookingService:
         try:
             pk = uuid.UUID(booking_id)
         except ValueError:
-            raise NotFoundError("Booking not found")
+            raise NotFoundError("Booking not found") from None
         raw = self._store.get(pk)
         if raw is None:
-            raise NotFoundError("Booking not found")
+            raise NotFoundError("Booking not found") from None
         return self._to_domain(raw)
 
     def list_all(
@@ -215,10 +216,8 @@ class BookingService:
         """Batch-retrieves occupied booking windows for multiple personnel in 1 SQL query."""
         p_uuids = []
         for rid in resource_ids:
-            try:
+            with contextlib.suppress(ValueError):
                 p_uuids.append(uuid.UUID(rid))
-            except ValueError:
-                pass
         if not p_uuids:
             return {}
         raw = self._store.get_occupied_intervals(p_uuids, start, end)
@@ -237,8 +236,8 @@ class BookingService:
     ) -> Slot:
         """Validate a new slot, ignoring the booking being rescheduled."""
         if start.tzinfo is None:
-            raise ValidationError("start must include a timezone")
-        normalized = start.astimezone(timezone.utc)
+            raise ValidationError("start must include a timezone") from None
+        normalized = start.astimezone(UTC)
 
         offered = self.catalog.get(service_id)
         end = normalized + timedelta(minutes=offered.duration_minutes)
@@ -247,7 +246,7 @@ class BookingService:
         try:
             pid = uuid.UUID(personnel_id)
         except ValueError:
-            raise NotFoundError("Personnel not found")
+            raise NotFoundError("Personnel not found") from None
 
         occupied = self._store.is_occupied(pid, normalized, end, exclude_booking_id=booking_id)
         if occupied:

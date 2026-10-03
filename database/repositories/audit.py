@@ -8,6 +8,7 @@ from sqlalchemy import and_, or_, select
 
 from database.models.audit import AuditLogRow
 from services.pagination import DEFAULT_LIMIT, clamp_limit, decode_cursor, encode_cursor
+
 from .base import BaseSqlRepository
 
 

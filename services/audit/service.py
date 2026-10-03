@@ -5,6 +5,7 @@ import uuid
 
 from services.pagination import DEFAULT_LIMIT, Page
 from services.shared.events import DomainEvent
+
 from .models import AuditEntry
 from .protocols import AuditStore
 

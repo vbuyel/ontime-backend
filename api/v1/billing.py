@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 from decimal import Decimal
-from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
@@ -32,7 +31,7 @@ class SubscriptionStatusResponse(BaseModel):
     penalty_percentage: int  # 0, 20, 40, or 60
     penalty_amount: Decimal
     total_due_amount: Decimal
-    days_until_data_deletion: Optional[int]
+    days_until_data_deletion: int | None
     status: str  # "active", "overdue", "pending_deletion"
 
 
@@ -46,7 +45,7 @@ class InvoiceResponse(BaseModel):
     currency: str = "USD"
     status: str  # "paid", "pending", "overdue"
     due_date: str
-    paid_at: Optional[str] = None
+    paid_at: str | None = None
 
 
 class PaymentMethodCreate(BaseModel):
@@ -55,12 +54,12 @@ class PaymentMethodCreate(BaseModel):
 
 
 class InvoicePayRequest(BaseModel):
-    payment_method_id: Optional[str] = None
+    payment_method_id: str | None = None
 
 
 @router.get("/subscription", response_model=SubscriptionStatusResponse)
 def get_subscription_status(
-    organization_id: Optional[str] = Query(default=None, description="Organization ID"),
+    organization_id: str | None = Query(default=None, description="Organization ID"),
     credentials: HTTPAuthorizationCredentials = Depends(security),
 ) -> SubscriptionStatusResponse:
     """
@@ -74,7 +73,7 @@ def get_subscription_status(
 
 @router.get("/invoices", response_model=list[InvoiceResponse])
 def list_invoices(
-    organization_id: Optional[str] = Query(default=None, description="Organization ID"),
+    organization_id: str | None = Query(default=None, description="Organization ID"),
     credentials: HTTPAuthorizationCredentials = Depends(security),
 ) -> list[InvoiceResponse]:
     """
@@ -88,7 +87,7 @@ def list_invoices(
 @router.post("/invoices/{invoice_id}/pay", response_model=InvoiceResponse)
 def pay_invoice(
     invoice_id: str,
-    data: Optional[InvoicePayRequest] = None,
+    data: InvoicePayRequest | None = None,
     credentials: HTTPAuthorizationCredentials = Depends(security),
 ) -> InvoiceResponse:
     """

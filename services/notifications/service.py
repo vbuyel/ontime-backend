@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING
 from services.logging import get_logger
 from services.pagination import DEFAULT_LIMIT, Page
 from services.shared.events import DomainEvent
+
 from .models import Notification
 from .protocols import NotificationStore
 
@@ -65,6 +66,9 @@ class NotificationService:
         }
         template = template_map.get(event.name)
         if not template:
+            return
+
+        if not (self._email_service and self._bookings and self._customers):
             return
 
         booking = self._bookings.get(booking_id)

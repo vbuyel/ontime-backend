@@ -7,6 +7,7 @@ from datetime import date
 from services.exceptions import NotFoundError
 from services.organizations.service import OrganizationService
 from services.pagination import DEFAULT_LIMIT, Page
+
 from .models import Personnel, PersonnelCreate
 from .protocols import PersonnelStore
 
@@ -34,10 +35,10 @@ class PersonnelService:
         try:
             pk = uuid.UUID(item_id)
         except ValueError:
-            raise NotFoundError("Personnel not found")
+            raise NotFoundError("Personnel not found") from None
         raw = self._store.get(pk)
         if raw is None:
-            raise NotFoundError("Personnel not found")
+            raise NotFoundError("Personnel not found") from None
         return self._to_domain(raw)
 
     def list_all(

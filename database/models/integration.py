@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import uuid
 from datetime import datetime
-from typing import Optional
 
 from sqlalchemy import DateTime, ForeignKey, Index, String
 from sqlalchemy.orm import Mapped, mapped_column
@@ -25,5 +24,5 @@ class CalendarSyncRow(Base):
         ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False
     )
     action: Mapped[str] = mapped_column(String(120), nullable=False)
-    provider_event_id: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    provider_event_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
     synced_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
