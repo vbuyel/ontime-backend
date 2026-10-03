@@ -55,7 +55,7 @@ ignore = ["E501", "B008", "B024", "UP046"]
 
 [tool.mypy]
 python_version = "3.13"
-# Baseline: lenient globally, tightened gradually (see docs/MVP_IMPLEMENTATION_PLAN.md, step 0.4).
+# Baseline: lenient globally, tightened gradually.
 strict = false
 ignore_missing_imports = true
 warn_unused_ignores = true

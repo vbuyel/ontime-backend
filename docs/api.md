@@ -1,459 +1,374 @@
 # API Specification & Frontend Integration Guide
 
-> **Audience**: Frontend Engineers & API Consumers  
-> **API Version**: `v1`  
-> **Base URL**: `http://localhost:8000/api/v1` (or relative `/api/v1`)  
-> **Interactive Documentation**: `http://localhost:8000/docs` (Swagger UI)
+> **Audience**: Frontend Engineers & API Consumers
+> **API Version**: `v1`
+> **Base URL**: `http://localhost:8000/api/v1`
+> **Interactive docs**: `http://localhost:8000/docs`
+
+Send `Authorization: Bearer <access_token>` on every route that is not listed as public. The organization of an `admin` or `staff` user always comes from the token.
 
 ---
 
-## 1. Minimal Schema of Dependencies & User Booking Flow
-
-This diagram illustrates the lifecycle of selecting, querying availability, booking, and confirming an appointment from a frontend client.
+## 1. Booking flow
 
 ```mermaid
 sequenceDiagram
-    autonumber
-    actor User as Client / User
-    participant App as Frontend Web/Mobile
-    participant API as On Time Backend (/api/v1)
+    actor User
+    participant App as Frontend
+    participant API as /api/v1
 
-    User->>App: 1. Selects Organization
-    App->>API: GET /organizations
-    API-->>App: Page[Organization]
+    User->>App: Opens a business
+    App->>API: GET /organizations/{id}
+    App->>API: GET /services?organization_id={id}
+    App->>API: GET /personnel/{id}/portfolio
+    User->>App: Picks a day
+    App->>API: GET /availability?service_id=&day=
+    API-->>App: Slot list
 
-    User->>App: 2. Selects Desired Service
-    App->>API: GET /services?organization_id={org_id}
-    API-->>App: Page[OfferedService]
-
-    User->>App: 3. Picks Date (e.g. 2026-10-01)
-    App->>API: GET /availability?service_id={svc_id}&day=2026-10-01
-    API-->>App: list[Slot] (personnel_id, start, end)
-
-    User->>App: 4. Clicks "Book Appointment"
-    App->>API: POST /bookings (customer_id, service_id, personnel_id, start)
-    alt Slot is Open
-        API-->>App: 201 Created (Booking in "held" status)
-        App-->>User: Show Payment / Confirmation Screen
-    else Slot Taken / Concurrent Conflict
-        API-->>App: 409 Conflict {"detail": "Time slot is no longer available"}
-        App-->>User: Display slot conflict message & refresh slots
+    User->>App: Books
+    App->>API: POST /bookings
+    alt Slot free
+        API-->>App: 201 held booking
+        opt payment_type is pay_now, pay_later, or cash
+            API-->>App: payment.client_secret
+            App->>App: Stripe.js confirmPayment or confirmSetup
+        end
+    else Slot taken
+        API-->>App: 409
     end
 
-    User->>App: 5. Confirms / Completes Booking
-    App->>API: POST /bookings/{id}/status/confirmed
-    API-->>App: 200 OK (Booking in "confirmed" status)
+    Note over API: Stripe webhook or the business confirms the hold.
+    Note over API: The worker sends mail, audit, and calendar updates.
 ```
+
+A new booking is `held` until `held_until` (default 15 minutes, `BOOKING_HOLD_TTL_MINUTES`). After that the worker marks it `expired` and the slot is free. `payment_type = none` is confirmed by the business with `POST /bookings/{id}/status/confirmed`. Online types are confirmed by the Stripe webhook, not by the create response.
 
 ---
 
-## 2. Core API Conventions & Design Structure
+## 2. Conventions
 
-### 2.1 Standard Keyset (Cursor-Based) Pagination
-All collection list endpoints return a standardized `Page[T]` envelope instead of unbounded arrays:
+### 2.1 Pagination
+
+Collection endpoints return:
 
 ```json
 {
-  "items": [ ... ],
+  "items": [],
   "next_cursor": "MjAyNi0wOS0yMlQxMjo0NjoyMC4wMDBafDgyYjNmMDc4...",
   "limit": 50
 }
 ```
 
-- **Query Parameters**:
-  - `limit`: *(Optional, default 50, max 200)* Number of records to return.
-  - `cursor`: *(Optional)* Pass the `next_cursor` string from the previous response to retrieve the next page.
-  - `organization_id`: *(Required/Recommended)* Scopes the query to a specific tenant organization.
-- **End of Results**: When `next_cursor` is `null`, there are no further records.
+`limit` defaults to 50 and maxes at 200. Pass `next_cursor` back as `cursor`. `null` means the last page.
 
-### 2.2 Error Handling & Status Codes
-All error responses adhere to the standard JSON error structure:
+### 2.2 Errors
+
+```json
+{ "detail": "Descriptive error message" }
+```
+
+| Status | When |
+| --- | --- |
+| 200 / 201 / 202 / 204 | Success. 202 is a queued AI generation. |
+| 400 | Malformed webhook body, or an uncategorised domain error |
+| 401 | Missing or invalid token. `WWW-Authenticate: Bearer` |
+| 402 | Plan limit or unpaid subscription blocks the action |
+| 403 | Authenticated, wrong role, or a bad webhook signature (Viber, Telegram) |
+| 404 | Unknown id, or a resource in another organization |
+| 409 | Slot taken, illegal status change, duplicate phone or e-mail |
+| 422 | Business-rule or schema validation |
+| 429 | Rate limit (`Retry-After`) or the AI monthly quota |
+| 502 | Stripe, storage, or another provider failed |
+| 503 | `GET /health/ready` and the database did not answer |
+
+### 2.3 Tracing
+
+Every response includes `X-Request-ID`. A value sent by the client is kept.
+
+---
+
+## 3. Health
+
+| Method | Path | Meaning |
+| --- | --- | --- |
+| `GET` | `/health`, `/health/live` | Process is up. Does not touch the database. |
+| `GET` | `/health/ready` | `SELECT 1`. Body `{"status":"ok","version":"v1","timestamp":"..."}`, or 503 `status=unavailable`. |
+
+---
+
+## 4. Organizations
+
+There is no public `POST /organizations`. A business is created only by `POST /auth/register/business`.
+
+| Method | Path | Who |
+| --- | --- | --- |
+| `GET` | `/organizations` | `admin` / `staff`. One-item page: their own organization. |
+| `PATCH` | `/organizations/me` | `admin`. `name`, `timezone`, `slot_step_minutes`, `min_lead_minutes`. |
+| `GET` | `/organizations/{id}` | Public storefront. |
+| `PATCH` | `/organizations/{id}/settings` | `admin`. `slot_step_minutes` ∈ {5,10,15,20,30,60}, `min_lead_minutes` ≥ 0. |
+| `POST` | `/organizations/{id}/invitations` | `admin`. `{"email","personnel_id"}`. Mail contains `{FRONTEND_URL}/accept-invitation?token=...` (default 72 h). 409 if the e-mail is already registered. |
+| `DELETE` | `/organizations/{id}` | `admin`. Archives the organization: live bookings cancelled with `organization_deleted`, accounts disabled, orphan client profiles erased, payments kept. |
+
+`PATCH` sends only the fields that change. An empty body or an unknown field is 422.
+
+---
+
+## 5. Catalog (`/services`)
+
+| Method | Path | Who | Notes |
+| --- | --- | --- | --- |
+| `POST` | `/services` | `admin` | Body includes `organization_id` (must be the caller's), `name`, `duration_minutes`, `cost`, `currency`. |
+| `GET` | `/services` | Public | `organization_id` selects the storefront for anonymous callers and is ignored for signed-in `admin` / `staff`. Filters: `active`, `q` (name substring), `limit`, `cursor`. |
+| `GET` | `/services/{id}` | Public | |
+| `PATCH` | `/services/{id}` | `admin` | `name`, `duration_minutes`, `cost`, `active`. A new cost or duration bumps `version`. A new duration moves future live bookings; 409 if that overlaps the master's next booking. Price snapshots on existing bookings stay. |
+| `DELETE` | `/services/{id}` | `admin` | Soft delete. History stays; new bookings are refused. |
+
+---
+
+## 6. Personnel, schedule, portfolio
+
+| Method | Path | Who |
+| --- | --- | --- |
+| `POST` | `/personnel` | `admin` |
+| `GET` | `/personnel` | Public, same `organization_id` rule as services |
+| `GET` | `/personnel/{id}` | Public. Includes `rating_avg` and `rating_count`. |
+| `PATCH` | `/personnel/{id}` | `admin`. `name`, `bio`. |
+| `DELETE` | `/personnel/{id}` | `admin`. 409 while live future bookings exist. Disables the staff account. |
+| `PUT` | `/personnel/{id}/services` | `admin`. `{"service_ids":[...]}` replaces the set. 409 if a removed service still has live future bookings. |
+| `DELETE` | `/personnel/{id}/services/{service_id}` | `admin` |
+| `GET` | `/personnel/{id}/reviews` | Public. Published reviews, newest first, author is a first name. |
+| `GET` | `/personnel/{id}/working-hours` | `admin` / `staff` of that organization |
+| `PUT` | `/personnel/{id}/working-hours` | `admin`. Replaces the week: `{"hours":[{"weekday","work_start","work_end"}]}`. Weekday 0 is Monday. |
+| `DELETE` | `/personnel/{id}/working-hours/{entry_id}` | `admin` |
+| `GET` | `/personnel/{id}/schedule-exceptions` | `admin` / `staff`. Optional `from_day`, `to_day`. |
+| `POST` | `/personnel/{id}/schedule-exceptions` | `admin`. Day off (`unavailable: true`) or alternate hours. 409 if active bookings would fall outside. |
+| `DELETE` | `/personnel/{id}/schedule-exceptions/{id}` | `admin` |
+| `GET` | `/personnel/{id}/portfolio` | Public, ordered by `position`. |
+| `POST` | `/personnel/{id}/portfolio/upload-url` | `admin`, or the master themselves. Presigned POST for a JPEG or PNG. |
+| `POST` | `/personnel/{id}/portfolio` | Same. Confirms the upload; type is taken from the bytes and EXIF is stripped. |
+| `PATCH` / `DELETE` | `/personnel/{id}/portfolio/{item_id}` | Same. |
+
+---
+
+## 7. Customers
+
+`admin` and `staff` only. The list is this organization's client base.
+
+| Method | Path | Notes |
+| --- | --- | --- |
+| `POST` | `/customers` | `first_name`, `last_name`, `phone`, `email`. Phone is stored as E.164. An existing global profile is reused and linked. 409 if already in this client base. |
+| `GET` | `/customers` | `phone` (exact, any format) and `q` (every word must match first name, last name, or e-mail). |
+| `GET` | `/customers/{id}` | 404 outside this organization. |
+| `PATCH` | `/customers/{id}` | `first_name`, `last_name`, `phone`, `email`. `email` may be null. 409 when the client has their own account or also belongs to another business. |
+| `DELETE` | `/customers/{id}` | 409 while they have active bookings. Unlinks them. The profile is erased only when no other business uses it, which frees the phone. |
+
+A customer who books at a business is linked automatically.
+
+---
+
+## 8. Availability
+
+`GET /availability?service_id=&day=`
+
+`day` is `YYYY-MM-DD` in the organization's timezone. Each slot is `{personnel_id, start, end}` with the organization's UTC offset. Slots follow `slot_step_minutes`, skip the past and `min_lead_minutes`, and respect working hours and schedule exceptions. Public.
+
+---
+
+## 9. Bookings
+
+### Create
+
+`POST /bookings` — `customer`, `staff`, or `admin`.
 
 ```json
 {
-  "detail": "Descriptive error message"
+  "customer_id": "...",
+  "service_id": "...",
+  "personnel_id": "...",
+  "start": "2026-10-01T09:00:00Z",
+  "payment_type": "none",
+  "remember_card": false
 }
 ```
 
-| HTTP Status | Meaning | Common Scenarios |
-| :--- | :--- | :--- |
-| **`200 OK`** | Success | Entity retrieved, state updated, list fetched |
-| **`201 Created`** | Created | Resource successfully created (`POST`) |
-| **`400 Bad Request`** | Bad Request | Malformed parameter or unparseable query |
-| **`404 Not Found`** | Not Found | Entity UUID not found in database |
-| **`409 Conflict`** | Conflict | **Slot conflict** (already booked) or **invalid state machine transition** |
-| **`422 Unprocessable`**| Validation Error | Missing required fields, schema mismatch, or missing timezone |
+`payment_type`: `none` (business confirms by hand), `pay_now` (service plus platform fee, confirmed when Stripe succeeds), `pay_later` (card saved now, platform fee charged about five hours before the visit, service paid at the venue), `cash` (same fee timing, service paid in cash).
 
-### 2.3 Distributed Tracing (`X-Request-ID`)
-Every HTTP response includes an `X-Request-ID` header. If your client sends an `X-Request-ID` in the request header, the backend preserves and correlates it across all service logs:
+A customer may only book with their own `customer_id`. Staff and admin may only book a client already in their organization, for a service of that organization.
 
-```http
-X-Request-ID: 7b9b9c10-3473-4b13-a554-d015270a2892
-```
+`201` is a `held` booking plus `held_until`, money snapshot fields, and optional `payment`:
 
----
-
-## 3. API Endpoints Reference
-
-### 3.1 Health Check
-- **`GET /api/v1/health`**
-  - **Response (200)**:
-    ```json
-    {
-      "status": "ok",
-      "timestamp": "2026-09-22T12:46:16.331808Z"
-    }
-    ```
-
----
-
-### 3.2 Organizations
-- **`POST /api/v1/organizations`** — *removed.* Organizations are created only by `POST /api/v1/auth/register/business` (organization + first admin in one transaction).
-
-- **`GET /api/v1/organizations`** — The caller's own organization (`admin`/`staff` only; returns a one-item page).
-
-- **`GET /api/v1/organizations/{organization_id}`** — Get Organization by ID (public storefront data)
-  - **Response (200)**: `Organization`
-  - **Error (404)**: If organization is not found.
-
-- **`POST /api/v1/organizations/{organization_id}/invitations`** (`admin` of that organization, `201`)
-  - **Request Body**: `{"email": "master@example.com", "personnel_id": "..."}`
-  - Sends an e-mail with a single-use link (`{FRONTEND_URL}/accept-invitation?token=...`, valid `INVITATION_EXPIRE_HOURS`, default 72). The master must already exist as `personnel` of the same organization.
-  - **Errors**: `404` other organization / unknown master, `409` e-mail already registered.
-
----
-
-### 3.3 Services (Catalog)
-- **`POST /api/v1/services`** — Create Catalog Service
-  - **Request Body**:
-    ```json
-    {
-      "organization_id": "3234dcb7-2fbf-4460-9169-b58a564f8f4a",
-      "name": "60-Min Physical Therapy",
-      "duration_minutes": 60,
-      "cost": 120.00,
-      "currency": "USD"
-    }
-    ```
-  - **Response (201)**:
-    ```json
-    {
-      "id": "1578b0e4-3789-4945-8dab-fc1b1fe120f3",
-      "organization_id": "3234dcb7-2fbf-4460-9169-b58a564f8f4a",
-      "name": "60-Min Physical Therapy",
-      "duration_minutes": 60,
-      "cost": 120.00,
-      "currency": "USD",
-      "version": 1,
-      "active": true
-    }
-    ```
-
-- **`GET /api/v1/services`** — List Services
-  - **Query Params**: `organization_id={org_id}`, `limit=50`, `cursor={token}`
-  - **Response (200)**: `Page[OfferedService]`
-
-- **`GET /api/v1/services/{service_id}`** — Get Service by ID
-  - **Response (200)**: `OfferedService`
-  - **Error (404)**: If service is not found.
-
----
-
-### 3.4 Personnel
-- **`POST /api/v1/personnel`** — Register Personnel / Staff
-  - **Request Body**:
-    ```json
-    {
-      "organization_id": "3234dcb7-2fbf-4460-9169-b58a564f8f4a",
-      "name": "Dr. Sarah Jenkins",
-      "service_ids": ["1578b0e4-3789-4945-8dab-fc1b1fe120f3"],
-      "work_start": "09:00:00",
-      "work_end": "17:00:00"
-    }
-    ```
-  - **Response (201)**: `Personnel` object
-
-- **`GET /api/v1/personnel`** — List Personnel
-  - **Query Params**: `organization_id={org_id}`, `limit=50`, `cursor={token}`
-  - **Response (200)**: `Page[Personnel]`
-
-- **`GET /api/v1/personnel/{personnel_id}`** — Get Personnel by ID
-  - **Response (200)**: `Personnel`
-  - **Error (404)**: If personnel is not found.
-
----
-
-### 3.5 Customers
-- **`POST /api/v1/customers`** — Add a client to your organization's client base (`admin`/`staff`)
-  - **Request Body**:
-    ```json
-    {
-      "first_name": "Jane",
-      "last_name": "Doe",
-      "phone": "+12125550199",
-      "email": "jane.doe@example.com"
-    }
-    ```
-  - **Response (201)**: `Customer` object
-  - Phone is normalised to E.164. If a global profile with this number already exists it is reused and linked to your organization.
-  - **Error (409)**: The number is already in your organization's client base.
-
-- **`GET /api/v1/customers`** — List your organization's clients (Paginated; never other organizations')
-  - **Query Params**: `limit=50`, `cursor={token}`
-  - **Response (200)**: `Page[Customer]`
-
-- **`GET /api/v1/customers/{customer_id}`** — Get Customer by ID
-  - **Response (200)**: `Customer`
-  - **Error (404)**: If customer is not found.
-
----
-
-### 3.6 Availability (Slots Engine)
-- **`GET /api/v1/availability`** — Query Open Appointment Slots
-  - **Query Params**:
-    - `service_id`: UUID of the catalog service *(Required)*
-    - `day`: Target date in `YYYY-MM-DD` format *(Required)*
-  - **Response (200)**:
-    ```json
-    [
-      {
-        "personnel_id": "0f58a39d-b9c6-4027-a919-6415d8e4191d",
-        "start": "2026-10-01T09:00:00Z",
-        "end": "2026-10-01T10:00:00Z"
-      },
-      {
-        "personnel_id": "0f58a39d-b9c6-4027-a919-6415d8e4191d",
-        "start": "2026-10-01T09:30:00Z",
-        "end": "2026-10-01T10:30:00Z"
-      }
-    ]
-    ```
-
----
-
-### 3.7 Bookings (Lifecycle Management)
-- **`POST /api/v1/bookings`** — Create Appointment (Initial `held` status)
-  - **Request Body**:
-    ```json
-    {
-      "customer_id": "946d61be-04cc-4822-a293-37d8be15dd88",
-      "service_id": "1578b0e4-3789-4945-8dab-fc1b1fe120f3",
-      "personnel_id": "0f58a39d-b9c6-4027-a919-6415d8e4191d",
-      "start": "2026-10-01T09:00:00Z"
-    }
-    ```
-  - **Response (201)**:
-    ```json
-    {
-      "id": "7b9b9c10-3473-4b13-a554-d015270a2892",
-      "organization_id": "3234dcb7-2fbf-4460-9169-b58a564f8f4a",
-      "customer_id": "946d61be-04cc-4822-a293-37d8be15dd88",
-      "service_id": "1578b0e4-3789-4945-8dab-fc1b1fe120f3",
-      "personnel_id": "0f58a39d-b9c6-4027-a919-6415d8e4191d",
-      "start": "2026-10-01T09:00:00Z",
-      "end": "2026-10-01T10:00:00Z",
-      "status": "held"
-    }
-    ```
-  - **Conflict Response (409)**:
-    ```json
-    {
-      "detail": "Time slot is no longer available"
-    }
-    ```
-
-- **`GET /api/v1/bookings`** — List Bookings
-  - **Query Params**: `organization_id={org_id}`, `limit=50`, `cursor={token}`
-  - **Response (200)**: `Page[Booking]`
-
-- **`GET /api/v1/bookings/{booking_id}`** — Get Booking by ID
-  - **Response (200)**: `Booking`
-  - **Error (404)**: If booking is not found.
-
-- **`POST /api/v1/bookings/{booking_id}/status/{status}`** — State Machine Transition
-  - **Allowed Statuses**:
-    - `confirmed`: Transition from `held`
-    - `cancelled`: Transition from `held` or `confirmed`
-    - `completed`: Transition from `confirmed`, only once the appointment has started
-    - `no_show`: Transition from `confirmed`, only once the appointment has started
-    - (`held` and `expired` are never a manual target → 422)
-  - **Response (200)**: Updated `Booking` object
-  - **Error (409)**: If the state transition is illegal (e.g. attempting to cancel an already completed booking), the visit has not started yet, or a `held` booking's hold (`held_until`) has expired (it becomes `expired`).
-
-- **`POST /api/v1/bookings/{booking_id}/cancel`** — Cancel Booking (customer / admin)
-  - **Body (optional)**: `{ "reason": "..." }`
-  - **Response (200)**: `Booking` with `status=cancelled`, `cancelled_at`, `cancelled_by` (`customer` | `business` | `system`), `cancellation_reason`.
-  - `DELETE /api/v1/bookings/{booking_id}` is an alias (204); bookings are never physically deleted.
-
-- **`POST /api/v1/bookings/{booking_id}/reschedule`** — Reschedule Booking
-  - **Query Param / JSON**: `start=2026-10-01T14:00:00Z`
-  - **Response (200)**: Updated `Booking` object with new start/end times.
-  - Same validation as creation: past start → 422, inactive service → 422, outside working hours / day off / occupied → 409.
-
-- **Booking creation** (`POST /api/v1/bookings`): a new booking is `held` and carries `held_until` (default TTL 15 min, `BOOKING_HOLD_TTL_MINUTES`). A `held` booking past `held_until` no longer blocks the slot.
-
-- **Availability** (`GET /api/v1/availability?service_id=&day=`): `day` is a date in the organization's timezone; slots carry the organization's UTC offset, follow `slot_step_minutes`, skip the past and `min_lead_minutes`, and respect working hours and schedule exceptions.
-
-- **Organization settings**: `PATCH /api/v1/organizations/{id}/settings` (admin) — `slot_step_minutes` ∈ {5,10,15,20,30,60}, `min_lead_minutes` ≥ 0.
-
-- **Resource management** (admin unless noted; a resource of another organization is always `404`):
-  - **PATCH** sends only the fields to change (`null` is accepted only for `customer.email`; an empty body or an unknown field → `422`):
-    `PATCH /organizations/me` (name, timezone, slot_step_minutes, min_lead_minutes) · `PATCH /services/{id}` (name, duration_minutes, cost, active) · `PATCH /personnel/{id}` (name, bio) · `PATCH /customers/{id}` (first_name, last_name, phone, email; admin/staff).
-  - A new `cost` / `duration_minutes` bumps the service `version`. A new duration also applies to the **future live bookings** of that service (end time moves, price snapshot stays); `409` if it would overlap the master's next booking.
-  - A client profile is global: `PATCH /customers/{id}` is `409` when the client has their own account or is also a client of another business.
-  - `PUT /personnel/{id}/services` (`{"service_ids": [...]}`, full replacement) and `DELETE /personnel/{id}/services/{service_id}`: `409` when a removed service still has live future bookings with the master, `422` for a service outside the organization.
-  - **DELETE** is a soft delete (`deleted_at`): `DELETE /services/{id}` (existing bookings and history stay, no new bookings) · `DELETE /personnel/{id}` (`409` listing the bookings while live future ones exist; the staff account is disabled) · `DELETE /customers/{id}` (`409` with active bookings; removes the client from the business, and erases the profile when nobody else uses it, freeing the phone) · `DELETE /organizations/{id}` (archives it: live bookings cancelled with `organization_deleted`, accounts disabled, orphaned client data erased, payments kept; emits `organization.deleted`).
-  - **Account** — `PATCH /auth/me` `{"current_password", "email"?, "new_password"?}`: a new password revokes every session; a new e-mail is mailed a link to the *new* address and applied by `POST /auth/me/email/confirm` `{"token"}` (`409` if taken). `DELETE /auth/me`: customer → GDPR erasure (live bookings cancelled, profile anonymised), staff → account disabled, last admin → `409`.
-- **Search & filters** (`GET`, all combinable with `limit` / `cursor`):
-  - `/bookings` — `status` (repeat for several), `personnel_id`, `customer_id`, `from` (inclusive) / `to` (exclusive) on the start time, both with a timezone. **Sorted by start time**; the cursor follows that order. A customer / master can only narrow their own scope.
-  - `/customers` — `phone` (exact, any format, normalised to E.164) and `q` (every word must match the first name, last name or e-mail, case-insensitive).
-  - `/services` — `active` and `q` (substring of the name).
-- **Analytics** (admin; "today" / "month" are in the organization's timezone):
-  - `GET /analytics/dashboard` — `today_bookings`, `monthly_revenue` (completed visits), `new_customers` (this month), `occupancy_rate` (today: booked / working time, 0–1).
-  - `GET /analytics/revenue?month=YYYY-MM` — total plus `breakdown_by_service` and `breakdown_by_day` of completed visits (price snapshots). Reports are single-currency: the dominant one.
-  - `GET /analytics/bookings?from_date=&to_date=` — counts per status incl. `no_show` and `expired` (default: current month; max 366 days).
-- **Reviews**:
-  - `POST /bookings/{id}/review` (customer, own booking) `{"rating": 1-5, "comment"?}` → `201`; `404` for somebody else's booking, `422` unless the visit is `completed` and ended at most 2 days ago, `409` for a second review. Reviews cannot be edited.
-  - `GET /personnel/{id}/reviews` (public) — published reviews, newest first, author = first name only. `Personnel` carries `rating_avg` / `rating_count`.
-  - `POST /reviews/{id}/hide` (admin) — moderation; the rating is recalculated.
-
-- **Personnel schedule** (admin; `GET` also staff):
-  - `GET|PUT /api/v1/personnel/{id}/working-hours` — `PUT` replaces the whole weekly schedule (`{"hours": [{weekday, work_start, work_end}]}`); `DELETE .../working-hours/{entry_id}`.
-  - `GET|POST /api/v1/personnel/{id}/schedule-exceptions`, `DELETE .../{exception_id}` — day off (`unavailable: true`) or alternate hours for one date; 409 if active bookings would fall outside the new schedule.
-
----
-
-### 3.8 Notifications
-- **`GET /api/v1/notifications`** — List Notifications
-  - **Query Params**: `organization_id={org_id}`, `limit=50`, `cursor={token}`
-  - **Response (200)**: `Page[Notification]`
-  - *Note*: Triggered automatically by domain events on appointment status transitions.
-
----
-
-### 3.9 Integrations (Calendar Sync)
-- **`GET /api/v1/integrations/calendar-events`** — List Calendar Events
-  - **Query Params**: `organization_id={org_id}`, `limit=50`, `cursor={token}`
-  - **Response (200)**: `Page[CalendarEvent]`
-
----
-
-### 3.10 Audit Trail
-- **`GET /api/v1/audit`** — List Audit Log Entries
-  - **Query Params**: `organization_id={org_id}`, `limit=50`, `cursor={token}`
-  - **Response (200)**: `Page[AuditEntry]`
-
----
-
-## 4. Authentication Endpoints (`/api/v1/auth`)
-
-### 4.1 Registration & Onboarding
-There is no open `register` endpoint: `role` and `organization_id` can never be chosen by the caller.
-
-- **`POST /api/v1/auth/register/business`** (`201`) — creates the organization **and** its `admin` user in one transaction.
-  ```json
-  {"organization_name": "Downtown Clinic", "timezone": "America/New_York", "email": "owner@example.com", "password": "correct horse battery"}
-  ```
-- **`POST /api/v1/auth/register/customer`** (`201`) — marketplace customer (global profile + `customer` user, `organization_id = null`).
-  ```json
-  {"first_name": "Ann", "last_name": "Lee", "phone": "+380501234567", "email": "ann@example.com", "password": "correct horse battery"}
-  ```
-  A phone that already has a profile → `409` (phone ownership is not verified in the MVP).
-- **`POST /api/v1/auth/accept-invitation`** (`201`) — `{"token": "...", "password": "..."}`; creates the `staff` user bound to the invited master. Invalid / expired / used token → `422`.
-
-**Response (201)** (`UserResponse`):
 ```json
-{
-  "id": "7b9b9c10-3473-4b13-a554-d015270a2892",
-  "email": "owner@example.com",
-  "organization_id": "3234dcb7-2fbf-4460-9169-b58a564f8f4a",
-  "role": "admin",
-  "customer_id": null,
-  "personnel_id": null,
-  "is_active": true,
-  "created_at": "2026-09-25T16:00:00Z"
-}
+{ "intent_type": "payment_intent", "client_secret": "pi_..._secret_..." }
 ```
-- **Passwords**: 10–72 **bytes** (UTF-8), no composition rules, common/sequential passwords rejected (`422`).
-- **E-mail** is case-insensitive (stored lower-case); phones are normalised to E.164 (`+380 50 123 45 67` and `380501234567` are the same number).
 
-### 4.2 Login
-- **`POST /api/v1/auth/login`** (Status `200 OK`)
-  - **Request Body**:
-    ```json
-    {
-      "email": "user@example.com",
-      "password": "SecurePassword123!"
-    }
-    ```
-  - **Response (200)**:
-    ```json
-    {
-      "access_token": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ...",
-      "refresh_token": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ...",
-      "token_type": "bearer"
-    }
-    ```
+`pay_now` returns a PaymentIntent secret (`confirmPayment`). `pay_later` and `cash` return a SetupIntent secret (`confirmSetup`). 409 when the slot is taken. 402 when the organization's subscription blocks new bookings or online payments are not enabled on Connect.
 
-### 4.3 Refresh Tokens
-- **`POST /api/v1/auth/refresh`** (Status `200 OK`)
-  - **Request Body**: `{"refresh_token": "..."}`
-  - **Response (200)**: `TokenPair`. Only the **used** refresh token is revoked (rotation) — other devices stay signed in.
-  - Presenting an already-used refresh token is treated as theft: **all** sessions of the user are revoked. An access token is not accepted here, and vice versa.
-  - Invalid/expired/revoked tokens → `401` with `WWW-Authenticate: Bearer`.
+### Read
 
-### 4.3.1 Logout
-- **`DELETE /api/v1/auth/sessions/current`** (`204`) — body `{"refresh_token": "..."}`; revokes that token (idempotent).
-- **`POST /api/v1/auth/sessions/revoke-all`** (`204`, Bearer) — logout everywhere.
+`GET /bookings` and `GET /bookings/{id}`.
 
-### 4.4 Current User Profile
-- **`GET /api/v1/auth/me`** (Status `200 OK`)
-  - **Headers**: `Authorization: Bearer <access_token>`
-  - **Response (200)**: `UserResponse`
+Filters, all combinable with `limit` and `cursor`: `status` (repeat the parameter), `personnel_id`, `customer_id`, `from` (inclusive) and `to` (exclusive) on the start time. Sorted by start time. A customer or master can only narrow their own scope. Another organization's booking is 404.
 
-### 4.4.1 Update / Delete Account
-- **`PATCH /api/v1/auth/me`** — body `{"current_password": "...", "email": "new@example.com", "new_password": "..."}` (at least one of `email` / `new_password`). Wrong current password → `422`.
-- **`POST /api/v1/auth/me/email/confirm`** — body `{"token": "..."}` from the link mailed to the new address; switches the sign-in e-mail and revokes all sessions.
-- **`DELETE /api/v1/auth/me`** (`204`) — closes the account (see *Resource management*).
+### Status
 
-### 4.5 Forgot & Reset Password Flow
-- **`POST /api/v1/auth/forgot-password`** (Status `202 Accepted`)
-  - **Request Body**: `{"email": "user@example.com"}`
-  - Dispatches password reset link with cryptographically signed token via email.
-- **`POST /api/v1/auth/reset-password`** (Status `200 OK`)
-  - **Request Body**: `{"token": "...", "new_password": "NewSecurePassword456!"}`
+`POST /bookings/{id}/status/{status}`
+
+| Target | From | Who |
+| --- | --- | --- |
+| `confirmed` | `held` | `admin` (manual). Online payments are confirmed by the webhook. |
+| `cancelled` | `held` or `confirmed` | customer (own), `admin` |
+| `completed` | `confirmed`, and the visit has started | `staff` (own) and `admin` |
+| `no_show` | `confirmed`, and the visit has started | `staff` (own) and `admin` |
+
+`held` and `expired` are not manual targets (422). An expired hold is 409.
+
+`POST /bookings/{id}/cancel` with optional `{"reason":"..."}` sets `cancelled_at`, `cancelled_by` (`customer | business | system`), and `cancellation_reason`. `DELETE /bookings/{id}` is the same transition and returns 204. Rows are not removed.
+
+`POST /bookings/{id}/reschedule` with `start` (query or JSON). Customer (own) and `admin`. Same slot rules as create.
+
+`POST /bookings/{id}/review` — customer, own booking, `{"rating":1-5,"comment"?}`. 201. 422 unless the visit is `completed` and ended at most two days ago. 409 for a second review. Reviews are not editable.
+
+`POST /reviews/{id}/hide` — `admin`. Recalculates the master's rating.
 
 ---
 
-## 5. Access Control (RBAC) & Tenant Scope
+## 10. Notifications
 
-Roles: `admin` (organization owner), `staff` (a master of the organization), `customer` (marketplace client, no organization). Missing/invalid token → `401`; wrong role → `403`.
+| Method | Path | Who |
+| --- | --- | --- |
+| `GET` | `/notifications` | `admin`. In-app log for the organization. |
+| `GET` / `PUT` | `/notifications/preferences` | `customer`. `email_enabled`, `viber_enabled`. Response also has `viber_linked`. |
+| `POST` | `/notifications/viber/link` | `customer`. One-time Viber deep link. |
 
-**Tenant scope.** For `admin`/`staff` the organization always comes from the token — never from a query parameter or body. Anything that belongs to another organization is answered with **`404`** (not `403`), so its existence is not revealed. (`organization_id` in `POST /services` / `POST /personnel` bodies must equal your own organization, otherwise `404`. On the public `GET /services` and `GET /personnel` the `organization_id` query selects a storefront for anonymous callers and is ignored for signed-in `admin`/`staff`.)
+Mail is queued by the worker. This API does not send it.
+
+---
+
+## 11. Integrations
+
+| Method | Path | Who |
+| --- | --- | --- |
+| `GET` | `/integrations/calendar-events` | `admin` |
+| `GET` | `/integrations/google/connect` | `admin` or `staff`. Returns `{url}` for Google consent. An admin connects the business calendar; a master connects their own. |
+| `GET` | `/integrations/google/callback` | Google redirect. Not in the OpenAPI schema. Lands on `{FRONTEND_URL}/settings/integrations`. |
+| `GET` | `/integrations/google/status` | `admin` or `staff` |
+| `DELETE` | `/integrations/google` | `admin` or `staff`. 204. |
+
+---
+
+## 12. Audit and analytics
+
+`admin` only. "Today" and "month" use the organization timezone.
+
+| Method | Path | Body |
+| --- | --- | --- |
+| `GET` | `/audit` | Page of `{event, data, occurred_at}`. |
+| `GET` | `/analytics/dashboard` | `today_bookings`, `monthly_revenue` (completed visits), `new_customers`, `occupancy_rate` (0–1). |
+| `GET` | `/analytics/revenue?month=YYYY-MM` | Total plus `breakdown_by_service` and `breakdown_by_day`. Single currency: the dominant one. |
+| `GET` | `/analytics/bookings?from_date=&to_date=` | Counts per status, including `no_show` and `expired`. Default is the current month. Max 366 days. |
+
+---
+
+## 13. Billing
+
+`admin` only. Card data never hits this API. Subscription state arrives through `POST /webhooks/stripe`.
+
+| Method | Path | Result |
+| --- | --- | --- |
+| `GET` | `/billing/subscription` | `status` (`trialing`, `active`, `past_due`, `unpaid`, `canceled`), personnel usage, trial end, overdue days, penalty. Overdue scale: 0–6 days +20%, 7–13 +40%, 14–27 +60%, 28+ the organization is deleted. |
+| `GET` | `/billing/invoices` | List, not a cursor page. |
+| `POST` | `/billing/invoices/{id}/pay` | Charges the default payment method. |
+| `POST` | `/billing/payment-method` | 201 `{url}` — Stripe Checkout in setup mode. |
+| `POST` | `/billing/connect/onboarding-link` | `{url}` for Stripe Connect. |
+| `GET` | `/billing/connect/status` | `connected`, `charges_enabled`, `payouts_enabled`. |
+
+---
+
+## 14. AI Result
+
+`customer` only. Generation needs an active AI subscription. The monthly quota is `AI_MONTHLY_QUOTA` (default 70).
+
+| Method | Path | Result |
+| --- | --- | --- |
+| `POST` | `/ai/subscription/checkout` | `{url}` for Stripe Checkout. 409 if the price is not configured. |
+| `GET` | `/ai/subscription` | Current subscription status. |
+| `POST` | `/ai/upload-url` | Presigned upload of the client's photo. |
+| `POST` | `/ai/generations` | 202 `{id, status:"queued", ...}`. Body: `prompt` (3–1000 chars), optional `service_id`, optional `source_storage_key`. A photo requires `consent_photo_processing: true`. |
+| `GET` | `/ai/generations/{id}` | Poll until `succeeded` (`result_url`) or `failed`. |
+
+402 without a subscription. 429 when the quota is spent. The original photo is deleted after the job finishes.
+
+---
+
+## 15. Webhooks
+
+Public. Authenticated by signature, not by a user token. Return quickly; the worker does the work.
+
+| Method | Path | Check |
+| --- | --- | --- |
+| `POST` | `/webhooks/stripe` | `Stripe-Signature`. 400 if invalid. Body `{"received":true,"duplicate":false}`. Duplicate event ids are stored once. |
+| `POST` | `/webhooks/viber` | `X-Viber-Content-Signature`. 403 if invalid. |
+| `POST` | `/webhooks/telegram` | `X-Telegram-Bot-Api-Secret-Token`. 403 if invalid. |
+
+---
+
+## 16. Authentication (`/auth`)
+
+`role` and `organization_id` cannot be chosen by the caller.
+
+| Method | Path | Body |
+| --- | --- | --- |
+| `POST` | `/auth/register/business` | `organization_name`, `timezone`, `email`, `password`. Creates the organization and its `admin`. 201 `UserResponse`. |
+| `POST` | `/auth/register/customer` | `first_name`, `last_name`, `phone`, `email`, `password`. 409 if that phone already has a profile. |
+| `POST` | `/auth/accept-invitation` | `token`, `password`. Creates the `staff` user on the invited master. Invalid, expired, or used token → 422. |
+| `POST` | `/auth/login` | `email`, `password` → `{access_token, refresh_token, token_type:"bearer"}`. |
+| `POST` | `/auth/refresh` | `refresh_token`. Rotates that token only. Reusing an already-used refresh token revokes every session. |
+| `DELETE` | `/auth/sessions/current` | `{"refresh_token"}`. 204, idempotent. |
+| `POST` | `/auth/sessions/revoke-all` | Bearer. 204. |
+| `GET` | `/auth/me` | `UserResponse`. |
+| `PATCH` | `/auth/me` | `current_password` plus `email` and/or `new_password`. A new password revokes every session. A new e-mail is applied only after confirm. Wrong password → 422. |
+| `POST` | `/auth/me/email/confirm` | `{"token"}` from the link sent to the new address. 409 if that address is taken. Revokes all sessions. |
+| `DELETE` | `/auth/me` | Customer: live bookings cancelled, profile anonymised. Staff: account disabled. Last admin: 409. |
+| `POST` | `/auth/forgot-password` | `{"email"}`. Always 202. |
+| `POST` | `/auth/reset-password` | `token`, `new_password`. |
+
+`UserResponse`: `id`, `email`, `organization_id`, `role`, `customer_id`, `personnel_id`, `is_active`, `created_at`.
+
+Passwords are 10–72 UTF-8 bytes. Common and sequential passwords are 422. E-mail is stored lower-case. Phones are E.164, so `+380 50 123 45 67` and `380501234567` are the same number.
+
+---
+
+## 17. Access control
+
+Missing or invalid token → 401. Wrong role → 403. Another tenant's resource → 404.
 
 | Resource | Public | customer | staff | admin |
 | --- | --- | --- | --- | --- |
-| `GET /services`, `GET /personnel`, `GET /availability`, `GET /organizations/{id}`, `/health` | ✅ | ✅ | ✅ | ✅ |
-| `POST /bookings` | — | own (`customer_id` = self) | for clients of own org | for clients of own org |
-| `GET /bookings`, `GET /bookings/{id}` | — | only own | own (as master) | whole organization |
-| Status transitions | — | `cancelled` of own | `completed` of own | all |
-| `POST /bookings/{id}/reschedule` | — | own | — | ✅ |
-| CRUD services / personnel, invitations | — | — | — | ✅ |
-| `GET/POST /customers`, `GET /customers/{id}` | — | — | own org clients | own org clients |
-| analytics, billing, audit, notifications, integrations | — | — | — | ✅ |
-| `GET /organizations` (own organization) | — | — | ✅ | ✅ |
+| `GET /services`, `GET /personnel`, `GET /availability`, `GET /organizations/{id}`, portfolio list, reviews list, `/health` | yes | yes | yes | yes |
+| `POST /bookings` | — | own `customer_id` | clients of own org | clients of own org |
+| `GET /bookings` | — | own | own, as master | whole organization |
+| Status transitions | — | cancel own | `completed` / `no_show` of own | all |
+| Reschedule | — | own | — | yes |
+| Review a completed visit | — | own | — | hide (`POST /reviews/{id}/hide`) |
+| Catalog, personnel, invitations, working hours write, settings, analytics, billing, audit, notification log | — | — | — | yes |
+| Working-hours and exception reads | — | — | own org | yes |
+| Portfolio write | — | — | own profile | any master in the org |
+| Google connect / status / disconnect | — | — | own calendar | business calendar |
+| `GET /organizations` | — | — | own | own |
+| Customer CRUD | — | — | own org | own org |
+| Notification preferences, Viber link, AI | — | yes | — | — |
 
-A customer who books at a business is added to that business's client base automatically. `POST /billing/system/process-overdue` no longer exists (it becomes a background job).
+---
 
-## 6. Rate Limits
+## 18. Rate limits
 
-Exceeding a limit returns `429` with a `Retry-After` header.
+429 includes `Retry-After`.
 
 | Scope | Limit |
 | --- | --- |
-| every endpoint (per IP) | `RATE_LIMIT_DEFAULT` (100/minute) |
-| `POST /auth/login` | 5/minute per IP **and** 10/hour per e-mail |
+| Every endpoint, per IP | `RATE_LIMIT_DEFAULT` (100/minute) |
+| `POST /auth/login` | 5/minute per IP and 10/hour per e-mail |
 | `POST /auth/forgot-password` | 3/minute per IP |
 | `POST /auth/register/*`, `POST /auth/accept-invitation` | 10/minute per IP |
 
-Counters are in-memory per process by default: run a single worker or set `RATE_LIMIT_STORAGE_URI` to Redis. Behind a reverse proxy run uvicorn with `--proxy-headers` and `FORWARDED_ALLOW_IPS=<proxy ip>` so the real client IP is used.
+The default counter store is in-memory per process. Use one API worker, or set `RATE_LIMIT_STORAGE_URI` to Redis. Behind a proxy, run uvicorn with `--proxy-headers` and `FORWARDED_ALLOW_IPS` set to the proxy address.

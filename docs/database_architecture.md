@@ -1,302 +1,234 @@
 # Database Architecture & Persistence Layer Guide
 
-> **Audience**: Data Engineers & Database Administrators (DBAs)  
-> **Storage Engine**: PostgreSQL 16+ (tested on PostgreSQL 18)  
-> **Key Extension**: `btree_gist`  
-> **Access Layer**: SQLAlchemy 2.0 & `psycopg` (v3)
+> **Audience**: Data Engineers & Database Administrators
+> **Engine**: PostgreSQL 16+ (`btree_gist`, `pg_trgm`)
+> **Access**: SQLAlchemy 2.0 and `psycopg` 3
+> **Migrations**: Alembic (`alembic upgrade head`)
+
+The schema is 31 tables. Tenant data hangs off `organizations`. Customer profiles are global and linked to a business through `organization_customers`. Money, reviews, and bookings are never hard-deleted; organizations, services, personnel, and customer profiles use `deleted_at`.
 
 ---
 
-## 1. Minimal Schema of Table Dependencies
-
-The relational model enforces strict multi-tenant partitioning, referential consistency, and schedule integrity at the database engine level.
+## 1. Relationships
 
 ```mermaid
 erDiagram
-    organizations ||--o{ services : "owns (CASCADE)"
-    organizations ||--o{ personnel : "employs (CASCADE)"
-    organizations ||--o{ bookings : "hosts"
-    organizations ||--o{ notifications : "dispatches"
-    organizations ||--o{ calendar_syncs : "logs"
-    organizations ||--o{ audit_log : "records"
-    organizations ||--o{ domain_outbox : "emits"
-    organizations ||--o{ payment_transactions : "audits (RESTRICT)"
-    organizations ||--o{ users : "authenticates (CASCADE)"
+    organizations ||--o{ services : owns
+    organizations ||--o{ personnel : employs
+    organizations ||--o{ users : authenticates
+    organizations ||--o{ bookings : hosts
+    organizations ||--|| subscriptions : billed
+    organizations ||--o{ invoices : billed
+    organizations ||--o{ organization_customers : "client base"
 
-    users ||--o{ refresh_tokens : "owns (CASCADE)"
-    users ||--o{ password_reset_tokens : "requests (CASCADE)"
+    personnel ||--o{ working_hours : schedule
+    personnel ||--o{ schedule_exceptions : overrides
+    personnel ||--o{ portfolio_items : showcases
+    personnel ||--o{ personnel_services : performs
+    services ||--o{ personnel_services : assigned
 
-    personnel ||--o{ working_hours : "operates by (CASCADE)"
-    personnel ||--o{ schedule_exceptions : "overrides (CASCADE)"
-    personnel ||--o{ portfolio_items : "showcases (CASCADE)"
-    personnel ||--o{ personnel_services : "performs (CASCADE)"
-    services ||--o{ personnel_services : "assigned to (CASCADE)"
+    customer_profiles ||--o{ organization_customers : member
+    customer_profiles ||--o{ bookings : reserves
+    customer_profiles ||--o| users : account
+    customer_profiles ||--o{ reviews : writes
+    customer_profiles ||--o| notification_preferences : channels
+    customer_profiles ||--o{ ai_generations : requests
+    customer_profiles ||--o{ customer_subscriptions : "AI plan"
 
-    customer_profiles ||--o{ bookings : "reserves (RESTRICT)"
-    customer_profiles ||--o{ payment_transactions : "pays (RESTRICT)"
+    bookings ||--o| reviews : rated
+    bookings ||--o{ notifications : triggers
+    bookings ||--o{ calendar_syncs : synced
+    bookings ||--o{ payment_transactions : charged
 
-    services ||--o{ bookings : "composite FK [org_id, svc_id]"
-    personnel ||--o{ bookings : "composite FK [org_id, pers_id]"
-
-    bookings ||--o{ notifications : "triggers (CASCADE)"
-    bookings ||--o{ calendar_syncs : "syncs (CASCADE)"
-    bookings ||--o{ payment_transactions : "billed for (RESTRICT)"
-
-    organizations {
-        uuid id PK
-        varchar_200 name
-        varchar_100 timezone
-        timestamptz created_at
-        timestamptz updated_at
-    }
-
-    services {
-        uuid id PK
-        uuid organization_id FK
-        varchar_200 name
-        int duration_minutes
-        numeric_12_2 cost
-        varchar_3 currency
-        int version
-        boolean active
-        timestamptz created_at
-        timestamptz updated_at
-    }
-
-    personnel {
-        uuid id PK
-        uuid organization_id FK
-        varchar_200 name
-        text bio
-        timestamptz created_at
-        timestamptz updated_at
-    }
-
-    personnel_services {
-        uuid organization_id PK
-        uuid personnel_id PK
-        uuid service_id PK
-    }
-
-    working_hours {
-        uuid id PK
-        uuid personnel_id FK
-        int weekday
-        time work_start
-        time work_end
-    }
-
-    customer_profiles {
-        uuid id PK
-        varchar_100 first_name
-        varchar_100 last_name
-        varchar_32 phone UK
-        varchar_320 email
-        timestamptz created_at
-        timestamptz updated_at
-    }
-
-    bookings {
-        uuid id PK
-        uuid organization_id FK
-        uuid customer_id FK
-        uuid service_id FK
-        uuid personnel_id FK
-        timestamptz starts_at
-        timestamptz ends_at
-        varchar_20 status
-        numeric_12_2 price_amount
-        varchar_3 price_currency
-        int service_version
-        timestamptz completed_at
-        timestamptz created_at
-        timestamptz updated_at
-    }
-
-    domain_outbox {
-        uuid id PK
-        uuid organization_id FK
-        varchar_80 aggregate_type
-        uuid aggregate_id
-        varchar_120 event_type
-        jsonb payload
-        timestamptz occurred_at
-        timestamptz published_at
-    }
-
-    notifications {
-        uuid id PK
-        uuid organization_id FK
-        uuid booking_id FK
-        varchar_100 kind
-        varchar_50 channel
-        varchar_20 status
-        timestamptz created_at
-    }
-
-    calendar_syncs {
-        uuid id PK
-        uuid booking_id FK
-        uuid organization_id FK
-        varchar_100 action
-        timestamptz synced_at
-    }
-
-    audit_log {
-        uuid id PK
-        uuid organization_id FK
-        varchar_100 event
-        jsonb data
-        timestamptz occurred_at
-    }
-
-    payment_transactions {
-        uuid id PK
-        uuid booking_id FK
-        uuid customer_id FK
-        uuid organization_id FK
-        numeric_12_2 amount
-        varchar_3 currency
-        varchar_20 status
-        varchar_255 idempotency_key UK
-        varchar_255 provider_reference
-        timestamptz created_at
-    }
-
-    users {
-        uuid id PK
-        uuid organization_id FK
-        varchar_320 email UK
-        varchar_200 hashed_password
-        varchar_20 role
-        boolean is_active
-        timestamptz last_login_at
-        timestamptz created_at
-        timestamptz updated_at
-    }
-
-    refresh_tokens {
-        uuid id PK
-        uuid user_id FK
-        varchar_200 token_hash
-        timestamptz expires_at
-        boolean revoked
-        timestamptz created_at
-    }
-
-    password_reset_tokens {
-        uuid id PK
-        uuid user_id FK
-        varchar_200 token_hash
-        timestamptz expires_at
-        boolean used
-        timestamptz created_at
-    }
+    users ||--o{ refresh_tokens : sessions
+    users ||--o{ password_reset_tokens : resets
+    users ||--o{ email_change_tokens : "email change"
+    users ||--o| google_oauth_tokens : calendar
+    personnel ||--o{ invitations : invited
 ```
+
+`domain_outbox`, `audit_log`, `stripe_events`, `google_oauth_states`, `viber_link_tokens`, and `telegram_message_map` are operational tables. They are described in section 3.
 
 ---
 
-## 2. Core Moments of Database Structure & Design
+## 2. Invariants enforced in PostgreSQL
 
-### 2.1 Multi-Tenant Integrity & Composite Foreign Keys
-- **Organization Hierarchy**: `organizations` is the tenant boundary root. All business resources (`services`, `personnel`, `bookings`, `notifications`, `audit_log`, `domain_outbox`) are scoped by `organization_id`.
-- **Composite Foreign Key Enforcement**:
-  Cross-tenant booking corruption is prevented at the schema level by composite foreign keys in `bookings`:
-  ```sql
-  CONSTRAINT bookings_organization_id_service_id_fkey 
-    FOREIGN KEY (organization_id, service_id) 
-    REFERENCES services (organization_id, id),
+### 2.1 Composite foreign keys
 
-  CONSTRAINT bookings_organization_id_personnel_id_fkey 
-    FOREIGN KEY (organization_id, personnel_id) 
-    REFERENCES personnel (organization_id, id)
-  ```
-  It is physically impossible for a booking in Tenant A to reference a service or staff member belonging to Tenant B.
-
-### 2.2 Storage-Level Double-Booking Guard (`EXCLUDE USING gist`)
-The database eliminates race conditions for appointment slots using a PostgreSQL exclusion constraint backed by the `btree_gist` extension:
+A booking cannot point at another tenant's service or master:
 
 ```sql
-ALTER TABLE bookings ADD CONSTRAINT ex_bookings_personnel_active_overlap
+FOREIGN KEY (organization_id, service_id)
+    REFERENCES services (organization_id, id)
+
+FOREIGN KEY (organization_id, personnel_id)
+    REFERENCES personnel (organization_id, id)
+```
+
+The same pair of composite keys binds `personnel_services`. Reviews use `(organization_id, personnel_id) → personnel`.
+
+### 2.2 No double booking
+
+```sql
+ALTER TABLE bookings
+ADD CONSTRAINT ex_bookings_personnel_active_overlap
 EXCLUDE USING gist (
     personnel_id WITH =,
     tstzrange(starts_at, ends_at, '[)') WITH &&
 )
 WHERE (status IN ('held', 'confirmed'));
 ```
-- **Guaranteed Isolation**: Even if two concurrent requests bypass application availability checks simultaneously, PostgreSQL serializes the index check and raises an `ExclusionViolation` on the second transaction, which the repository cleanly translates to `SlotConflictError` (HTTP 409).
-- **Cancelled/Completed Exemption**: Bookings transitioned to `cancelled` or `completed` no longer lock the range interval.
 
-### 2.3 Transactional Outbox Pattern (CDC & Event Streaming Ready)
-To ensure reliable event propagation without dual-write inconsistency:
-- When a booking state changes, the application writes the `BookingRow` and a `DomainOutboxRow` **in the same database transaction**:
-  ```python
-  with self._transaction() as s:
-      s.add(row)
-      s.add(outbox)
-      s.flush()
-  ```
-- **Data Engineering Utility**: `domain_outbox` acts as an event stream table, ready for Change Data Capture (CDC) via Debezium, Kafka Connect, or outbox relay pollers with zero risk of phantom events.
+`cancelled`, `completed`, `expired`, and `no_show` release the range. The repository turns `ExclusionViolation` into `SlotConflictError`.
 
-### 2.4 Indexing & Keyset Pagination Strategy
-To guarantee $O(\log n)$ performance and eliminate the $O(n)$ latency of SQL `OFFSET`:
-- **Temporal & Tenant Indexes**:
-  - `ix_bookings_org_start`: `(organization_id, starts_at)`
-  - `ix_bookings_personnel_start`: `(personnel_id, starts_at)`
-  - `ix_bookings_customer_start`: `(customer_id, starts_at)`
-  - `ix_outbox_pending`: `(published_at, occurred_at)`
-  - `ix_notifications_org_created`: `(organization_id, created_at)`
-  - `ix_audit_org_occurred`: `(organization_id, occurred_at)`
-- **Covering & Query Optimization Indexes**:
-  - `ix_bookings_active_personnel_window`: `(personnel_id, starts_at, ends_at) WHERE status IN ('held', 'confirmed')` (Index Only Scan for availability checks)
-  - `ix_bookings_org_created_id`: `(organization_id, created_at, id)` (Sort elimination for booking pagination)
-  - `ix_personnel_org_created_id`: `(organization_id, created_at, id)` (Sort elimination for personnel pagination)
-  - `ix_services_org_created_id`: `(organization_id, created_at, id)` (Sort elimination for catalog pagination)
-  - `ix_personnel_services_service_id`: `(service_id)` and `(service_id, personnel_id)` (Eligible personnel lookup)
-  - `ix_refresh_tokens_hash`: `(token_hash)` UNIQUE (O(1) auth refresh verification)
-  - `ix_password_reset_tokens_hash`: `(token_hash)` UNIQUE (O(1) password reset lookup)
-- **Keyset Query Predicate**:
-  ```sql
-  SELECT * FROM bookings
-  WHERE organization_id = :org_id
-    AND (created_at > :cursor_ts OR (created_at = :cursor_ts AND id > :cursor_id))
-  ORDER BY created_at ASC, id ASC
-  LIMIT :limit + 1;
-  ```
+### 2.3 Booking checks
 
-### 2.5 Table-Level Check Constraints & Invariants
 - `ck_bookings_range`: `starts_at < ends_at`
 - `ck_bookings_price`: `price_amount >= 0`
-- `ck_bookings_status`: `status IN ('held','confirmed','cancelled','completed')`
-- `ck_working_hours_range`: `work_start < work_end`
-- `ck_working_hours_weekday`: `weekday >= 0 AND weekday <= 6`
-- `ck_services_duration`: `duration_minutes > 0`
-- `ck_services_cost`: `cost >= 0`
+- `ck_bookings_status`: `held | confirmed | cancelled | completed | expired | no_show`
+- `ck_bookings_held_until`: a `held` row must have `held_until`
+- `ck_bookings_cancelled_by`: `customer | business | system` or null
+- `ck_bookings_payment_type`: `none | pay_now | pay_later | cash`
+- `ck_bookings_payment_status`: `not_required | pending | authorized | fee_pending | paid | fee_paid | failed | refunded`
+
+Price and fee amounts are snapshotted on the booking. Later catalog edits do not rewrite them.
+
+### 2.4 Transactional outbox
+
+`domain_outbox` is inserted in the same transaction as the aggregate write. Columns that the relay uses:
+
+| Column | Role |
+| --- | --- |
+| `published_at` | Set when every subscriber has run |
+| `attempts`, `last_error`, `next_attempt_at` | Back-off |
+| `dead_at` | Dead-letter after the attempt cap |
+
+`ix_outbox_pending` covers unpublished, non-dead rows ordered by `next_attempt_at`. `ix_outbox_published` serves the retention purge.
+
+### 2.5 E-mail queue
+
+`notifications` is both the in-app log and the outbound mail queue.
+
+- `channel = 'internal'` is written already `sent`.
+- `channel = 'email'` moves `queued → sent | failed`.
+- `dedupe_key` is unique, so a redelivered outbox event does not send twice.
+- `ix_notifications_email_queue` is a partial index on queued mail.
+
+### 2.6 Soft delete and phone uniqueness
+
+`organizations`, `services`, `personnel`, and `customer_profiles` carry `deleted_at`. The phone unique index is partial:
+
+```sql
+CREATE UNIQUE INDEX uq_customer_profiles_phone_active
+    ON customer_profiles (phone)
+    WHERE deleted_at IS NULL;
+```
+
+An anonymised profile frees the number. `payment_transactions` use `ON DELETE RESTRICT` on booking, customer, and organization.
+
+### 2.7 Role shape on `users`
+
+- `ck_users_role`: `admin | staff | customer`
+- `customer` requires `customer_id` and has `organization_id` null
+- `staff` requires `personnel_id`
+- `admin` and `staff` require `organization_id`
+- `email`, `customer_id`, and `personnel_id` are unique
 
 ---
 
-## 3. Migration Pipeline & Schema Operations
+## 3. Table catalog
 
-Schema migrations are tracked and executed using **Alembic**:
+### Scheduling
 
-### Core Migration Commands:
+| Table | Purpose | Notable columns |
+| --- | --- | --- |
+| `organizations` | Tenant root | `timezone`, `slot_step_minutes` (5/10/15/20/30/60), `min_lead_minutes`, Stripe Connect flags, `deleted_at` |
+| `services` | Catalog item | `duration_minutes`, `cost`, `currency`, `version`, `active`, `deleted_at` |
+| `personnel` | Master | `bio`, `rating_avg`, `rating_count`, `deleted_at` |
+| `personnel_services` | Which master performs which service | PK `(organization_id, personnel_id, service_id)` |
+| `working_hours` | Weekly hours, weekday 0 = Monday | unique `(personnel_id, weekday)` |
+| `schedule_exceptions` | One date off or alternate hours | unique `(personnel_id, day)` |
+| `bookings` | Appointment plus money snapshot | status, hold expiry, cancellation, payment columns in §2.3 |
+| `customer_profiles` | Global person | E.164 `phone`, optional `email`, `stripe_customer_id`, `viber_user_id` |
+| `organization_customers` | A business's client list | PK `(organization_id, customer_id)`, `notes` |
+
+### Identity
+
+| Table | Purpose |
+| --- | --- |
+| `users` | Sign-in account. Role links it to an organization, a customer, or a master. |
+| `refresh_tokens` | Hashed refresh tokens. Rotation revokes the presented row. |
+| `password_reset_tokens` | Single-use reset hashes. |
+| `email_change_tokens` | Pending new address, confirmed from that address. |
+| `invitations` | Staff invite. `role` is constrained to `staff`. Token stored as a hash. |
+
+### Activity produced by the worker
+
+| Table | Purpose |
+| --- | --- |
+| `domain_outbox` | Durable domain events. See §2.4. |
+| `notifications` | In-app log and e-mail queue. See §2.5. |
+| `calendar_syncs` | Record that a booking was pushed to a calendar (`provider_event_id`). |
+| `audit_log` | `event` + JSON `data`, optional `actor_user_id`. |
+| `reviews` | One row per booking (`uq_reviews_booking`). `rating` 1–5, `status` `published` or `hidden`. |
+
+### Money and billing
+
+| Table | Purpose |
+| --- | --- |
+| `payment_transactions` | One charge or refund. `kind` is `full_payment`, `platform_fee`, or `refund`. `idempotency_key` is unique. At most one succeeded non-refund row per `(booking_id, kind)`. |
+| `subscriptions` | One row per organization. Status `trialing | active | past_due | unpaid | canceled`. |
+| `invoices` | Platform invoices. Unique `stripe_invoice_id`. |
+| `stripe_events` | Webhook intake. Primary key is the Stripe event id, so delivery is idempotent. `processed_at` is set by the worker. |
+| `customer_subscriptions` | A customer's AI-plan subscription, mirrored from Stripe. |
+
+### Media, calendar, messengers
+
+| Table | Purpose |
+| --- | --- |
+| `portfolio_items` | Image `storage_key` and `position` per master. Position unique is deferred. |
+| `ai_generations` | Queue: `queued | running | succeeded | failed`. Partial index on queued rows. |
+| `google_oauth_tokens` | Fernet-encrypted access and refresh tokens. One row per user. `personnel_id` null means the business calendar. |
+| `google_oauth_states` | Short-lived OAuth `state`. |
+| `notification_preferences` | Per customer: `email_enabled`, `viber_enabled`. |
+| `viber_link_tokens` | One-time deep-link token. |
+| `telegram_message_map` | Maps an admin-chat message id back to the user's chat. |
+
+Objects themselves live in S3-compatible storage (RustFS in Compose). The database stores keys only.
+
+---
+
+## 4. Indexes that back the API
+
+Keyset pagination and availability avoid `OFFSET`.
+
+- `ix_bookings_org_start` `(organization_id, starts_at)` — booking lists and reports
+- `ix_bookings_personnel_start`, `ix_bookings_customer_start` — scoped lists
+- `ix_bookings_active_personnel_window` partial `(personnel_id, starts_at, ends_at) WHERE status IN ('held','confirmed')` — slot search
+- `ix_bookings_fee_due` partial — platform-fee job
+- `ix_services_org_created_id`, `ix_personnel_org_created_id` — catalog and staff pages
+- GIN `pg_trgm` on `services.name` and on `customer_profiles.first_name`, `last_name`, `email` — the `q` search parameter
+- Unique hashes: `ix_refresh_tokens_hash`, `ix_password_reset_tokens_hash`, `ix_email_change_tokens_hash`, `ix_invitations_token_hash`
+
+Booking list cursor predicate (start time, not `created_at`):
+
+```sql
+WHERE organization_id = :org_id
+  AND (starts_at, id) > (:cursor_start, :cursor_id)
+ORDER BY starts_at, id
+LIMIT :limit + 1;
+```
+
+Other collections use `(created_at, id)`.
+
+---
+
+## 5. Operations
+
 ```bash
-# Check current migration status
-alembic current
-
-# Apply all pending migrations to head
 alembic upgrade head
-
-# Rollback one migration
-alembic downgrade -1
-
-# Generate a new autodetected migration
-alembic revision --autogenerate -m "add_table_or_column"
+alembic current
+alembic revision --autogenerate -m "describe the change"
 ```
 
-### Automated Verification:
-Run the live integration verification suite:
-```bash
-python -m database.verify
-```
-Runs the 9-point verification suite checking connectivity, multi-table CRUD, atomic outbox persistence, composite FK validity, double-booking exclusion, pessimistic locking, and user authentication with bcrypt password hashing.
+`python -m database.verify` checks connectivity, CRUD, the exclusion constraint, the outbox write, and password hashing against a live database.
