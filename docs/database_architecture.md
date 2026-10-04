@@ -88,7 +88,7 @@ WHERE (status IN ('held', 'confirmed'));
 - `ck_bookings_status`: `held | confirmed | cancelled | completed | expired | no_show`
 - `ck_bookings_held_until`: a `held` row must have `held_until`
 - `ck_bookings_cancelled_by`: `customer | business | system` or null
-- `ck_bookings_payment_type`: `none | pay_now | pay_later | cash`
+- `ck_bookings_payment_type`: `pay_now | pay_later | cash`
 - `ck_bookings_payment_status`: `not_required | pending | authorized | fee_pending | paid | fee_paid | failed | refunded`
 
 Price and fee amounts are snapshotted on the booking. Later catalog edits do not rewrite them.

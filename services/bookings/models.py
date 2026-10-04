@@ -47,7 +47,8 @@ ACTIVE_STATUSES: frozenset[BookingStatus] = frozenset(
 
 
 class PaymentType(StrEnum):
-    NONE = "none"  # manual confirmation by the business, no online money flow
+    """Every booking saves or charges a card. There is no card-free type."""
+
     PAY_NOW = "pay_now"  # service + user fee now; the fee is not charged again
     PAY_LATER = "pay_later"  # fee now if within 5h, otherwise save the card and charge the fee at T-5h
     CASH = "cash"  # same fee timing as pay_later; the service itself is paid in cash
@@ -58,7 +59,7 @@ class BookingCreate(BaseModel):
     service_id: UUIDStr
     personnel_id: UUIDStr
     start: datetime
-    payment_type: PaymentType = PaymentType.NONE
+    payment_type: PaymentType = PaymentType.PAY_LATER
     # pay_later / cash: keep the card for future bookings or use it for this one only (A.11).
     remember_card: bool = False
 
@@ -79,6 +80,7 @@ class Booking(BookingCreate):
     service_amount: Decimal | None = None
     platform_fee_amount: Decimal | None = None
     total_amount: Decimal | None = None
+    currency: str
     payment_status: str = "not_required"
 
 

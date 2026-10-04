@@ -25,23 +25,20 @@ sequenceDiagram
     App->>API: GET /availability?service_id=&day=
     API-->>App: Slot list
 
-    User->>App: Books
+    User->>App: Books and attaches a card
     App->>API: POST /bookings
     alt Slot free
-        API-->>App: 201 held booking
-        opt payment_type is pay_now, pay_later, or cash
-            API-->>App: payment.client_secret
-            App->>App: Stripe.js confirmPayment or confirmSetup
-        end
+        API-->>App: 201 held booking + payment.client_secret
+        App->>App: Stripe.js confirmPayment or confirmSetup
     else Slot taken
         API-->>App: 409
     end
 
-    Note over API: Stripe webhook or the business confirms the hold.
+    Note over API: The Stripe webhook confirms the hold once the card is saved or paid.
     Note over API: The worker sends mail, audit, and calendar updates.
 ```
 
-A new booking is `held` until `held_until` (default 15 minutes, `BOOKING_HOLD_TTL_MINUTES`). After that the worker marks it `expired` and the slot is free. `payment_type = none` is confirmed by the business with `POST /bookings/{id}/status/confirmed`. Online types are confirmed by the Stripe webhook, not by the create response.
+A new booking is `held` until `held_until` (default 15 minutes, `BOOKING_HOLD_TTL_MINUTES`). After that the worker marks it `expired` and the slot is free. The customer always attaches a card. The Stripe webhook confirms the hold; `POST /bookings/{id}/status/confirmed` is rejected.
 
 ---
 
@@ -186,18 +183,18 @@ A customer who books at a business is linked automatically.
   "service_id": "...",
   "personnel_id": "...",
   "start": "2026-10-01T09:00:00Z",
-  "payment_type": "none",
+  "payment_type": "pay_later",
   "remember_card": false
 }
 ```
 
 The user fee is 2.60 in the service currency, or 3.5% of the service price when that percent is greater than 2.60. Catalogue prices are in BYN, so the floor is 2.60 BYN.
 
-`payment_type`: `none` (business confirms by hand), `pay_now` (service plus the user fee, charged immediately, confirmed when Stripe succeeds; the fee is not charged again), `pay_later` (service paid at the venue), `cash` (service paid in cash). For `pay_later` and `cash`, nothing is charged when the visit is more than five hours away — the card is saved and the fee alone is charged five hours before the visit. If that charge fails, the booking is cancelled. When the visit is already within five hours, the fee is charged immediately and a failed charge cancels the booking.
+`payment_type` is required to be one of `pay_now`, `pay_later` (the default when the field is omitted), or `cash`. `none` is rejected. Every type attaches a card. `pay_now` charges the service plus the user fee immediately and is confirmed when Stripe succeeds; the fee is not charged again. `pay_later` leaves the service to be paid at the venue. `cash` leaves the service to be paid in cash. For `pay_later` and `cash`, nothing is charged when the visit is more than five hours away — the card is saved and the fee alone is charged five hours before the visit. If that charge fails, the booking is cancelled. When the visit is already within five hours, the fee is charged immediately and a failed charge cancels the booking.
 
 A customer may only book with their own `customer_id`. Staff and admin may only book a client already in their organization, for a service of that organization.
 
-`201` is a `held` booking plus `held_until`, money snapshot fields, and optional `payment`:
+`201` is a `held` booking plus `held_until`, money snapshot fields (`service_amount`, `platform_fee_amount`, `total_amount`, `currency` of the service), and `payment`:
 
 ```json
 { "intent_type": "payment_intent", "client_secret": "pi_..._secret_..." }
@@ -217,7 +214,7 @@ Filters, all combinable with `limit` and `cursor`: `status` (repeat the paramete
 
 | Target | From | Who |
 | --- | --- | --- |
-| `confirmed` | `held` | `admin` (manual). Online payments are confirmed by the webhook. |
+| `confirmed` | `held` | Stripe webhook only, after the card is saved or the payment succeeds. A manual call is 409. |
 | `cancelled` | `held` or `confirmed` | customer (own), `admin` |
 | `completed` | `confirmed`, and the visit has started | `staff` (own) and `admin` |
 | `no_show` | `confirmed`, and the visit has started | `staff` (own) and `admin` |
@@ -349,7 +346,7 @@ Missing or invalid token → 401. Wrong role → 403. Another tenant's resource 
 | `GET /services`, `GET /personnel`, `GET /availability`, `GET /organizations/{id}`, portfolio list, reviews list, `/health` | yes | yes | yes | yes |
 | `POST /bookings` | — | own `customer_id` | clients of own org | clients of own org |
 | `GET /bookings` | — | own | own, as master | whole organization |
-| Status transitions | — | cancel own | `completed` / `no_show` of own | all |
+| Status transitions | — | cancel own | `completed` / `no_show` of own | cancel, `completed`, `no_show`. Confirm is the Stripe webhook. |
 | Reschedule | — | own | — | yes |
 | Review a completed visit | — | own | — | hide (`POST /reviews/{id}/hide`) |
 | Catalog, personnel, invitations, working hours write, settings, analytics, billing, audit, notification log | — | — | — | yes |

@@ -5,6 +5,8 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, time, timedelta
 from typing import Any
 
+from card_confirm import confirm_saved_card
+
 DAY = "2030-01-07"  # a Monday
 SUNDAY = "2030-01-13"
 
@@ -371,6 +373,7 @@ def test_confirming_an_expired_hold_is_409_and_marks_it_expired(
     expire_hold(booking["id"])
     resp = client.post(f"/api/v1/bookings/{booking['id']}/status/confirmed")
     assert resp.status_code == 409
+    confirm_saved_card(client, booking["id"])
     assert client.get(f"/api/v1/bookings/{booking['id']}").json()["status"] == "expired"
 
 
@@ -382,7 +385,8 @@ def test_rescheduling_an_expired_hold_is_409(client, booking_setup, expire_hold)
 
 def test_confirmed_booking_has_no_expiry(client, booking_setup, db_execute):
     booking = book(client, booking_setup, at(10)).json()
-    assert client.post(f"/api/v1/bookings/{booking['id']}/status/confirmed").status_code == 200
+    confirm_saved_card(client, booking["id"])
+    assert client.get(f"/api/v1/bookings/{booking['id']}").json()["status"] == "confirmed"
     db_execute("UPDATE bookings SET held_until = now() - interval '1 hour'")
     assert book(client, booking_setup, at(10)).status_code == 409
 
@@ -396,7 +400,7 @@ def test_expired_status_is_not_a_manual_target(client, booking_setup):
 def test_completed_and_no_show_need_the_visit_to_have_started(client, booking_setup):
     booking = book(client, booking_setup, at(10)).json()
     url = f"/api/v1/bookings/{booking['id']}/status"
-    client.post(f"{url}/confirmed")
+    confirm_saved_card(client, booking["id"])
     assert client.post(f"{url}/completed").status_code == 409
     assert client.post(f"{url}/no_show").status_code == 409
     assert client.get(f"/api/v1/bookings/{booking['id']}").json()["status"] == "confirmed"
@@ -405,7 +409,7 @@ def test_completed_and_no_show_need_the_visit_to_have_started(client, booking_se
 def test_no_show_after_start(client, booking_setup, start_booking_now):
     booking = book(client, booking_setup, at(10)).json()
     url = f"/api/v1/bookings/{booking['id']}/status"
-    client.post(f"{url}/confirmed")
+    confirm_saved_card(client, booking["id"])
     start_booking_now(booking["id"])
     resp = client.post(f"{url}/no_show")
     assert resp.status_code == 200, resp.text
@@ -423,7 +427,7 @@ def test_no_show_requires_confirmed(client, booking_setup, start_booking_now):
 
 def test_no_show_frees_the_slot(client, booking_setup, start_booking_now):
     booking = book(client, booking_setup, at(10)).json()
-    client.post(f"/api/v1/bookings/{booking['id']}/status/confirmed")
+    confirm_saved_card(client, booking["id"])
     start_booking_now(booking["id"])
     client.post(f"/api/v1/bookings/{booking['id']}/status/no_show")
     assert book(client, booking_setup, at(10)).status_code == 201
@@ -449,7 +453,7 @@ def test_staff_can_mark_no_show(
     setup = {"service": service, "personnel": master, "customer": customer}
     booking = book(client, setup, at(10), tenant["headers"]).json()
     url = f"/api/v1/bookings/{booking['id']}/status"
-    client.post(f"{url}/confirmed", headers=tenant["headers"])
+    confirm_saved_card(client, booking["id"])
     start_booking_now(booking["id"])
     assert client.post(f"{url}/no_show", headers=staff["headers"]).status_code == 200
 
@@ -560,7 +564,7 @@ def test_confirmation_and_reschedule_emails_use_local_time(
     setup = {"service": service, "personnel": master, "customer": customer}
     booking = book(client, setup, "2030-07-01T13:00:00+00:00", tenant["headers"]).json()
 
-    client.post(f"/api/v1/bookings/{booking['id']}/status/confirmed", headers=tenant["headers"])
+    confirm_saved_card(client, booking["id"])
     confirmed = _email_to(email_sender, "bob@example.com", "Confirmed")
     assert "Booking Confirmed" in confirmed.html_body and "09:00 EDT" in confirmed.html_body
 

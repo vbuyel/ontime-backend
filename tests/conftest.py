@@ -289,6 +289,13 @@ def make_tenant(client: Any, run_worker: Callable[[], None]) -> Callable[..., di
         headers = _bearer(tokens["access_token"])
         org = client.get(f"/api/v1/organizations/{user['organization_id']}")
         assert org.status_code == 200, org.text
+        # Every booking saves a card, so a test business can charge.
+        _db_execute(
+            "UPDATE organizations SET stripe_account_id = :acct, stripe_charges_enabled = true "
+            "WHERE id = :id",
+            acct=f"acct_{user['organization_id'].replace('-', '')[:16]}",
+            id=user["organization_id"],
+        )
         return {
             "organization": org.json(),
             "user": user,

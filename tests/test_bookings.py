@@ -5,6 +5,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from card_confirm import confirm_saved_card
+
 DAY = "2030-01-07"
 
 
@@ -122,7 +124,8 @@ def test_held_to_confirmed_to_completed(client, booking_setup, start_booking_now
     booking = create_booking(client, booking_setup, at(10)).json()
     url = f"/api/v1/bookings/{booking['id']}/status"
 
-    confirmed = client.post(f"{url}/confirmed")
+    confirm_saved_card(client, booking["id"])
+    confirmed = client.get(f"/api/v1/bookings/{booking['id']}")
     assert confirmed.status_code == 200
     assert confirmed.json()["status"] == "confirmed"
 

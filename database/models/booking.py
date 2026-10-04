@@ -91,7 +91,7 @@ class BookingRow(Base):
     price_currency: Mapped[str] = mapped_column(String(3), nullable=False)
     service_version: Mapped[int] = mapped_column(Integer, nullable=False)
     # Money snapshot (5.4): fixed at creation like ``price_amount``. Decimal only.
-    payment_type: Mapped[str] = mapped_column(String(10), nullable=False, default="none")
+    payment_type: Mapped[str] = mapped_column(String(10), nullable=False)
     service_amount: Mapped[Decimal] = mapped_column(Numeric(12, 2), nullable=False)
     platform_fee_amount: Mapped[Decimal] = mapped_column(
         Numeric(12, 2), nullable=False, default=Decimal("0")

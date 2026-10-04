@@ -5,6 +5,7 @@ Every protected endpoint x every role x own/foreign organization.
 from __future__ import annotations
 
 import pytest
+from card_confirm import confirm_saved_card
 
 DAY = "2030-01-07"
 MISSING = "00000000-0000-0000-0000-000000000000"
@@ -283,8 +284,9 @@ def test_transition_rules_per_role(client, world, start_booking_now):
     # staff: only complete
     assert client.post(f"{url}/confirmed", headers=world["staff"]["headers"]).status_code == 403
     assert client.post(f"{url}/cancelled", headers=world["staff"]["headers"]).status_code == 403
-    # admin: confirm, then staff may complete
-    assert client.post(f"{url}/confirmed", headers=world["a"]["headers"]).status_code == 200
+    # Confirming by hand is refused; the saved-card webhook confirms, then staff may complete.
+    assert client.post(f"{url}/confirmed", headers=world["a"]["headers"]).status_code == 409
+    confirm_saved_card(client, own["id"])
     start_booking_now(own["id"])
     assert client.post(f"{url}/completed", headers=world["staff"]["headers"]).status_code == 200
 

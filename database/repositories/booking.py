@@ -76,7 +76,7 @@ class SqlBookingRepository(BaseSqlRepository):
     ) -> dict:
         payment = payment or {}
         row = BookingRow(
-            payment_type=payment.get("payment_type", "none"),
+            payment_type=payment["payment_type"],
             service_amount=payment.get("service_amount", price_amount),
             platform_fee_amount=payment.get("platform_fee_amount", Decimal("0")),
             total_amount=payment.get("total_amount", price_amount),

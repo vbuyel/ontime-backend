@@ -7,6 +7,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 
 import pytest
+from card_confirm import confirm_saved_card
 
 from services.shared.events import DomainEvent, EventBus, EventDeliveryError
 from services.shared.retry import exponential_backoff
@@ -447,7 +448,7 @@ def test_reminders_for_confirmed_bookings_only_and_only_once(
     notifications = svc["notifications"]
     confirmed = book(client, booking_setup, at(10)).json()
     held = book(client, booking_setup, at(12)).json()
-    assert client.post(f"/api/v1/bookings/{confirmed['id']}/status/confirmed").status_code == 200
+    confirm_saved_card(client, confirmed["id"])
     run_worker()
 
     start = start_dt(10)
@@ -476,7 +477,7 @@ def test_reminders_for_confirmed_bookings_only_and_only_once(
 def test_no_stale_reminder_for_a_booking_made_at_the_last_minute(client, booking_setup):
     notifications = services(client)["notifications"]
     booking = book(client, booking_setup, at(10)).json()
-    client.post(f"/api/v1/bookings/{booking['id']}/status/confirmed")
+    confirm_saved_card(client, booking["id"])
     # Only 3h before the start: the 24h moment is long gone.
     assert notifications.queue_reminders(now=start_dt(10) - timedelta(hours=3)) == 0
 
@@ -484,7 +485,7 @@ def test_no_stale_reminder_for_a_booking_made_at_the_last_minute(client, booking
 def test_rescheduled_booking_is_reminded_for_its_new_time(client, booking_setup):
     notifications = services(client)["notifications"]
     booking = book(client, booking_setup, at(10)).json()
-    client.post(f"/api/v1/bookings/{booking['id']}/status/confirmed")
+    confirm_saved_card(client, booking["id"])
     assert notifications.queue_reminders(now=start_dt(10) - timedelta(hours=23, minutes=50)) == 1
 
     moved = client.post(f"/api/v1/bookings/{booking['id']}/reschedule", params={"start": at(14)})
@@ -495,7 +496,7 @@ def test_rescheduled_booking_is_reminded_for_its_new_time(client, booking_setup)
 def test_cancelled_booking_gets_no_reminder(client, booking_setup):
     notifications = services(client)["notifications"]
     booking = book(client, booking_setup, at(10)).json()
-    client.post(f"/api/v1/bookings/{booking['id']}/status/confirmed")
+    confirm_saved_card(client, booking["id"])
     client.post(f"/api/v1/bookings/{booking['id']}/cancel")
     assert notifications.queue_reminders(now=start_dt(10) - timedelta(hours=23, minutes=50)) == 0
 

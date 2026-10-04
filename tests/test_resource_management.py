@@ -7,6 +7,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 import pytest
+from card_confirm import confirm_saved_card
 
 API = "/api/v1"
 DAY = "2030-01-07"  # a Monday: the default master works Mon-Fri 09:00-17:00 UTC
@@ -36,8 +37,10 @@ def _utc(value: str) -> datetime:
 
 
 def confirm(client: Any, booking_id: str) -> dict:
-    resp = client.post(f"{API}/bookings/{booking_id}/status/confirmed")
+    confirm_saved_card(client, booking_id)
+    resp = client.get(f"{API}/bookings/{booking_id}")
     assert resp.status_code == 200, resp.text
+    assert resp.json()["status"] == "confirmed"
     return resp.json()
 
 

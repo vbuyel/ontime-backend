@@ -37,7 +37,7 @@ if TYPE_CHECKING:
 
 log = get_logger(__name__)
 
-PAYMENT_TYPES = ("none", "pay_now", "pay_later", "cash")
+PAYMENT_TYPES = ("pay_now", "pay_later", "cash")
 # Payment statuses in which a refund may be owed.
 _REFUNDABLE = {"paid": "full_payment", "fee_paid": "platform_fee"}
 
@@ -77,9 +77,6 @@ class PaymentService:
         """Create the Stripe intent for a freshly held booking; returns the client secret."""
         booking = self._require_booking(booking_id)
         ptype = booking["payment_type"]
-        if ptype == "none":
-            return {"client_secret": None, "intent_type": None}
-
         customer_id = self._stripe_customer(booking["customer_id"])
         metadata = {"booking_id": str(booking["id"]), "organization_id": str(booking["organization_id"])}
         try:

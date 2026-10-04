@@ -33,7 +33,6 @@ from services.bookings.models import (
     BookingStatus,
     CancelledBy,
     PaymentInstructions,
-    PaymentType,
 )
 from services.bookings.service import BookingService
 from services.catalog.service import CatalogService
@@ -86,10 +85,10 @@ def create_booking(
 ) -> BookingCreated:
     """Create a ``held`` booking.
 
-    ``pay_now`` returns a PaymentIntent for the service plus the user fee. ``pay_later`` /
-    ``cash`` return a SetupIntent when the visit is more than five hours away (nothing is
-    charged yet), and a PaymentIntent for the fee alone when it is closer. The booking is
-    confirmed by the Stripe webhook, never by this request.
+    A card is required. ``pay_now`` returns a PaymentIntent for the service plus the user
+    fee. ``pay_later`` / ``cash`` (the default) return a SetupIntent when the visit is more
+    than five hours away, and a PaymentIntent for the fee alone when it is closer. The
+    booking is confirmed by the Stripe webhook, never by this request.
     """
     if user.role == CUSTOMER:
         if data.customer_id != user.customer_id:
@@ -106,13 +105,12 @@ def create_booking(
     # A customer booking at a business becomes part of that business's client base.
     customers.ensure_linked(booking.organization_id, booking.customer_id)
     result = BookingCreated(**booking.model_dump())
-    if booking.payment_type != PaymentType.NONE:
-        started = payments.start(booking.id)
-        if started["client_secret"]:
-            result.payment = PaymentInstructions(
-                intent_type=str(started["intent_type"]), client_secret=started["client_secret"]
-            )
-            result.payment_status = "pending"
+    started = payments.start(booking.id)
+    if started["client_secret"]:
+        result.payment = PaymentInstructions(
+            intent_type=str(started["intent_type"]), client_secret=started["client_secret"]
+        )
+        result.payment_status = "pending"
     return result
 
 
@@ -202,11 +200,11 @@ def transition_booking(
     user: CurrentUser = Depends(require_role(CUSTOMER, STAFF, ADMIN)),
     service: BookingService = Depends(get_booking_service),
 ) -> Booking:
-    booking = _load_visible(service, user, str(booking_id))
+    _load_visible(service, user, str(booking_id))
     if status not in _ALLOWED_TRANSITIONS[user.role]:
         raise PermissionDeniedError("Insufficient permissions")
-    if status == BookingStatus.CONFIRMED and booking.payment_type != PaymentType.NONE:
-        raise ConflictError("A prepaid booking is confirmed by the payment, not manually")
+    if status == BookingStatus.CONFIRMED:
+        raise ConflictError("A booking is confirmed when the card is saved or the payment succeeds")
     return service.transition(str(booking_id), status, cancelled_by=_cancelled_by(user))
 
 

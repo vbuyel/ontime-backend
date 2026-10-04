@@ -209,8 +209,7 @@ def build_services(email_sender: EmailSender, adapters: Adapters | None = None) 
 
     def booking_gate(org_id: Any, payment_type: str) -> None:
         billing.ensure_can_book(org_id, payment_type)
-        if payment_type != "none":
-            payments.require_online_payments(org_id)
+        payments.require_online_payments(org_id)
 
     bookings.set_gate(booking_gate)
 

@@ -95,11 +95,7 @@ class BookingService:
         if self._gate is not None:
             self._gate(org_id, data.payment_type.value)
         service_amount = money(Decimal(str(offered.cost)))
-        fee = (
-            Decimal("0.00")
-            if data.payment_type == PaymentType.NONE
-            else user_fee(service_amount, settings.platform_fee_rate, settings.platform_fee_floor)
-        )
+        fee = user_fee(service_amount, settings.platform_fee_rate, settings.platform_fee_floor)
 
         # ACID write: booking row + outbox event in one transaction. Stale holds
         # on the same window are expired inside that transaction.
@@ -121,9 +117,7 @@ class BookingService:
                 "service_amount": service_amount,
                 "platform_fee_amount": fee,
                 "total_amount": money(service_amount + fee),
-                "payment_status": "not_required"
-                if data.payment_type == PaymentType.NONE
-                else "pending",
+                "payment_status": "pending",
                 "remember_card": data.remember_card,
             },
         )
@@ -346,10 +340,11 @@ class BookingService:
             cancelled_at=raw.get("cancelled_at"),
             cancelled_by=raw.get("cancelled_by"),
             cancellation_reason=raw.get("cancellation_reason"),
-            payment_type=raw.get("payment_type", "none"),
+            payment_type=raw.get("payment_type", PaymentType.PAY_LATER),
             remember_card=raw.get("remember_card", False),
             service_amount=raw.get("service_amount"),
             platform_fee_amount=raw.get("platform_fee_amount"),
             total_amount=raw.get("total_amount"),
+            currency=raw["price_currency"],
             payment_status=raw.get("payment_status", "not_required"),
         )

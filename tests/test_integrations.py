@@ -7,6 +7,7 @@ import json
 import re
 from urllib.parse import parse_qs, urlparse
 
+from card_confirm import confirm_saved_card
 from cryptography.fernet import Fernet
 
 DAY = "2030-01-07"
@@ -29,10 +30,7 @@ def book_confirmed(client, setup, run_worker, hour: int = 10) -> dict:
     )
     assert resp.status_code == 201, resp.text
     booking = resp.json()
-    done = client.post(
-        f"/api/v1/bookings/{booking['id']}/status/confirmed", headers=setup["tenant"]["headers"]
-    )
-    assert done.status_code == 200, done.text
+    confirm_saved_card(client, booking["id"])
     run_worker()
     return booking
 
@@ -162,10 +160,7 @@ def test_master_calendar_sees_only_own_bookings(client, run_worker, booking_setu
         headers=headers,
     )
     assert other_booking.status_code == 201, other_booking.text
-    confirmed = client.post(
-        f"/api/v1/bookings/{other_booking.json()['id']}/status/confirmed", headers=headers
-    )
-    assert confirmed.status_code == 200, confirmed.text
+    confirm_saved_card(client, other_booking.json()["id"])
     run_worker()
     assert len(adapters.google_api.events) == 1  # the other master's booking is not mirrored
 

@@ -98,15 +98,23 @@ def test_webhook_event_is_processed_once(client, run_worker, booking_setup, adap
 
 
 # ------------------------------------------------------------------ Connect
-def test_online_payment_requires_connect(client, booking_setup):
+def test_online_payment_requires_connect(client, booking_setup, db_execute):
+    db_execute(
+        "UPDATE organizations SET stripe_account_id = NULL, stripe_charges_enabled = false "
+        "WHERE id = :id",
+        id=booking_setup["organization"]["id"],
+    )
     resp = book(client, booking_setup, 10, "pay_now")
     assert resp.status_code == 409
     assert "online payments" in resp.json()["detail"]
-    # The legacy flow (no online payment) is untouched.
-    assert book(client, booking_setup, 10, "none").status_code == 201
+    assert book(client, booking_setup, 10, "pay_later").status_code == 409
 
 
-def test_onboarding_link_creates_one_account(client, booking_setup, adapters):
+def test_onboarding_link_creates_one_account(client, booking_setup, adapters, db_execute):
+    db_execute(
+        "UPDATE organizations SET stripe_account_id = NULL WHERE id = :id",
+        id=booking_setup["organization"]["id"],
+    )
     headers = booking_setup["tenant"]["headers"]
     for _ in range(2):
         resp = client.post("/api/v1/billing/connect/onboarding-link", headers=headers)
@@ -123,6 +131,7 @@ def test_pay_now_flow_and_refund_on_cancel(client, run_worker, booking_setup, ad
     body = resp.json()
     assert body["status"] == "held"
     assert body["payment"] == {"intent_type": "payment_intent", "client_secret": "pi_secret"}
+    assert body["currency"] == "USD"
     assert Decimal(body["service_amount"]) == Decimal("50.00")
     assert Decimal(body["platform_fee_amount"]) == Decimal("2.60")
     assert Decimal(body["total_amount"]) == Decimal("52.60")
@@ -341,4 +350,4 @@ def test_stripe_outage_aborts_booking(client, run_worker, booking_setup, adapter
     assert resp.status_code == 502
     listed = client.get("/api/v1/bookings", headers=booking_setup["tenant"]["headers"]).json()["items"]
     assert [b["status"] for b in listed] == ["cancelled"]  # the slot is free again
-    assert book(client, booking_setup, 10, "none").status_code == 201
+    assert book(client, booking_setup, 10, "pay_later").status_code == 201
