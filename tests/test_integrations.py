@@ -191,6 +191,12 @@ def viber_body(payload: dict, token: str = "viber-token") -> tuple[bytes, str]:
     return raw, signature
 
 
+def viber_context(deep_link: str) -> str:
+    match = re.search(r"context=([\w\-]+)", deep_link)
+    assert match is not None
+    return match.group(1)
+
+
 def test_viber_link_and_notification_fallback(client, run_worker, booking_setup, adapters,
                                               monkeypatch, email_sender, make_customer_user):
     from core.config import settings
@@ -205,7 +211,7 @@ def test_viber_link_and_notification_fallback(client, run_worker, booking_setup,
     user = make_customer_user()
     link = client.post("/api/v1/notifications/viber/link", headers=user["headers"])
     assert link.status_code == 200, link.text
-    token = re.search(r"context=([\w\-]+)", link.json()["deep_link"]).group(1)
+    token = viber_context(link.json()["deep_link"])
 
     raw, signature = viber_body(
         {"event": "conversation_started", "context": token, "user": {"id": "viber-user-1"}}
@@ -245,10 +251,9 @@ def test_viber_failure_falls_back_to_email(client, run_worker, booking_setup, ad
     monkeypatch.setattr(settings, "viber_auth_token", "viber-token")
     monkeypatch.setattr(settings, "viber_bot_uri", "ontime")
     user = make_customer_user()
-    token = re.search(
-        r"context=([\w\-]+)",
-        client.post("/api/v1/notifications/viber/link", headers=user["headers"]).json()["deep_link"],
-    ).group(1)
+    token = viber_context(
+        client.post("/api/v1/notifications/viber/link", headers=user["headers"]).json()["deep_link"]
+    )
     raw, signature = viber_body(
         {"event": "conversation_started", "context": token, "user": {"id": "viber-user-2"}}
     )
@@ -283,10 +288,9 @@ def test_viber_unsubscribe(client, monkeypatch, make_customer_user):
     monkeypatch.setattr(settings, "viber_auth_token", "viber-token")
     monkeypatch.setattr(settings, "viber_bot_uri", "ontime")
     user = make_customer_user()
-    token = re.search(
-        r"context=([\w\-]+)",
-        client.post("/api/v1/notifications/viber/link", headers=user["headers"]).json()["deep_link"],
-    ).group(1)
+    token = viber_context(
+        client.post("/api/v1/notifications/viber/link", headers=user["headers"]).json()["deep_link"]
+    )
     raw, signature = viber_body(
         {"event": "conversation_started", "context": token, "user": {"id": "viber-user-3"}}
     )
@@ -304,7 +308,7 @@ def test_viber_link_token_expires(client, monkeypatch, make_customer_user, db_ex
     monkeypatch.setattr(settings, "viber_bot_uri", "ontime")
     user = make_customer_user()
     link = client.post("/api/v1/notifications/viber/link", headers=user["headers"]).json()
-    token = re.search(r"context=([\w\-]+)", link["deep_link"]).group(1)
+    token = viber_context(link["deep_link"])
     db_execute("UPDATE viber_link_tokens SET expires_at = now() - interval '1 minute' WHERE token = :t",
                t=token)
     raw, signature = viber_body(
