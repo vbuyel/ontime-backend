@@ -25,6 +25,7 @@ def book_confirmed(client, setup, run_worker, hour: int = 10) -> dict:
             "service_id": setup["service"]["id"],
             "personnel_id": setup["personnel"]["id"],
             "start": at(hour),
+            "payment_type": "on_site",
         },
         headers=setup["tenant"]["headers"],
     )
@@ -156,7 +157,7 @@ def test_master_calendar_sees_only_own_bookings(client, run_worker, booking_setu
     other_booking = client.post(
         "/api/v1/bookings",
         json={"customer_id": booking_setup["customer"]["id"], "service_id": booking_setup["service"]["id"],
-              "personnel_id": other["id"], "start": at(12)},
+              "personnel_id": other["id"], "start": at(12), "payment_type": "on_site"},
         headers=headers,
     )
     assert other_booking.status_code == 201, other_booking.text
@@ -227,7 +228,8 @@ def test_viber_link_and_notification_fallback(client, run_worker, booking_setup,
     resp = client.post(
         "/api/v1/bookings",
         json={"customer_id": user["user"]["customer_id"], "service_id": booking_setup["service"]["id"],
-              "personnel_id": booking_setup["personnel"]["id"], "start": at(14)},
+              "personnel_id": booking_setup["personnel"]["id"], "start": at(14),
+              "payment_type": "on_site"},
         headers=user["headers"],
     )
     assert resp.status_code == 201, resp.text
@@ -258,7 +260,8 @@ def test_viber_failure_falls_back_to_email(client, run_worker, booking_setup, ad
     client.post(
         "/api/v1/bookings",
         json={"customer_id": user["user"]["customer_id"], "service_id": booking_setup["service"]["id"],
-              "personnel_id": booking_setup["personnel"]["id"], "start": at(15)},
+              "personnel_id": booking_setup["personnel"]["id"], "start": at(15),
+              "payment_type": "on_site"},
         headers=user["headers"],
     )
     run_worker()

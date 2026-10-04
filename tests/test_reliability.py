@@ -31,6 +31,7 @@ def book(client, setup, start: str, headers=None):
             "service_id": setup["service"]["id"],
             "personnel_id": setup["personnel"]["id"],
             "start": start,
+            "payment_type": "on_site",
         },
         headers=headers,
     )
@@ -244,12 +245,14 @@ def test_expire_held_job_expires_stale_holds_once(
     assert svc["bookings"].expire_stale_holds() == 1
     assert svc["bookings"].expire_stale_holds() == 0  # idempotent
 
-    assert client.get(f"/api/v1/bookings/{stale['id']}").json()["status"] == "expired"
+    cancelled = client.get(f"/api/v1/bookings/{stale['id']}").json()
+    assert cancelled["status"] == "cancelled"
+    assert cancelled["cancellation_reason"] == "confirmation_timeout"
     assert client.get(f"/api/v1/bookings/{fresh['id']}").json()["status"] == "held"
     assert (
         count(
             db_query,
-            "SELECT count(*) FROM domain_outbox WHERE event_type = 'booking.expired' AND aggregate_id = :id",
+            "SELECT count(*) FROM domain_outbox WHERE event_type = 'booking.cancelled' AND aggregate_id = :id",
             id=stale["id"],
         )
         == 1

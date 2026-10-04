@@ -24,8 +24,10 @@ class Settings(BaseSettings):
     refresh_token_expire_days: int = 7
     invitation_expire_hours: int = 72
 
-    # How long a freshly created ``held`` booking blocks its slot (minutes).
-    booking_hold_ttl_minutes: int = Field(default=15, ge=1)
+    # Admin confirmation window: now + (start - now) * this ratio.
+    # The other 10% is a buffer before the visit. 0.9 → 90 minutes when the
+    # visit is 100 minutes away.
+    booking_confirmation_ratio: float = Field(default=0.9, gt=0, le=1)
 
     # Background worker (outbox relay, e-mail queue, scheduled jobs).
     worker_poll_interval_seconds: float = Field(default=2.0, gt=0)
@@ -65,7 +67,6 @@ class Settings(BaseSettings):
     # User fee = max(floor, rate × price), in the service currency. The rule is
     # 2.60 BYN, or 3.5% when that percent is greater than 2.60.
     platform_fee_floor: Decimal = Decimal("2.60")
-    fee_charge_lead_hours: int = Field(default=5, ge=1)  # pay_later / cash: charge the fee at T-5h
     subscription_trial_days: int = Field(default=14, ge=0)
     default_included_personnel: int = Field(default=10, ge=1)
     overdue_deletion_days: int = Field(default=28, ge=1)

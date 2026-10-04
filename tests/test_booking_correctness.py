@@ -23,6 +23,7 @@ def book(client: Any, setup: dict, start: str, headers: dict | None = None):
             "service_id": setup["service"]["id"],
             "personnel_id": setup["personnel"]["id"],
             "start": start,
+            "payment_type": "on_site",
         },
         headers=headers,
     )
@@ -331,12 +332,31 @@ def test_exception_with_active_bookings_is_rejected(client, booking_setup):
 
 
 # ======================================================================= 2.6
-def test_create_returns_held_until(client, booking_setup):
+def test_confirmation_window_is_ninety_percent_of_the_lead():
+    from services.bookings.service import confirmation_deadline
+
+    now = datetime(2030, 1, 1, tzinfo=UTC)
+    start = now + timedelta(minutes=100)
+    # (start - now) * 0.9 = 90 minutes. The admin's deadline is now + that window.
+    assert confirmation_deadline(now, start) == now + timedelta(minutes=90)
+    assert confirmation_deadline(now, now + timedelta(hours=10)) == now + timedelta(hours=9)
+
+
+def test_create_returns_the_moscow_confirmation_deadline(client, booking_setup):
     body = book(client, booking_setup, at(10)).json()
     assert body["status"] == "held"
-    held_until = datetime.fromisoformat(body["held_until"])
-    remaining = held_until - datetime.now(UTC)
-    assert timedelta(minutes=14) < remaining <= timedelta(minutes=15)
+    start = datetime.fromisoformat(body["start"]).astimezone(UTC)
+    held_until = datetime.fromisoformat(body["held_until"]).astimezone(UTC)
+    now = datetime.now(UTC)
+    # deadline = start - 0.1 * (start - now), i.e. 90% of the lead has been granted.
+    ratio = (start - held_until).total_seconds() / (start - now).total_seconds()
+    assert 0.09 < ratio < 0.11
+    msk = datetime.fromisoformat(body["confirm_until_msk"])
+    assert msk.utcoffset() == timedelta(hours=3)
+    assert msk.astimezone(UTC) == held_until
+    fetched = client.get(f"/api/v1/bookings/{body['id']}").json()
+    assert fetched["held_until"] == body["held_until"]
+    assert fetched["confirm_until_msk"] == body["confirm_until_msk"]
 
 
 def test_expired_hold_does_not_block_a_new_booking(
@@ -351,11 +371,14 @@ def test_expired_hold_does_not_block_a_new_booking(
     # ... and a new client gets the slot with no background job having run.
     assert book(client, booking_setup, at(10)).status_code == 201
 
-    assert client.get(f"/api/v1/bookings/{stale['id']}").json()["status"] == "expired"
+    cancelled = client.get(f"/api/v1/bookings/{stale['id']}").json()
+    assert cancelled["status"] == "cancelled"
+    assert cancelled["cancelled_by"] == "system"
+    assert cancelled["cancellation_reason"] == "confirmation_timeout"
     events = db_query(
         "SELECT event_type FROM domain_outbox WHERE aggregate_id = :id", id=stale["id"]
     )
-    assert ("booking.expired",) in [tuple(e) for e in events]
+    assert ("booking.cancelled",) in [tuple(e) for e in events]
 
 
 def test_reschedule_into_a_slot_held_by_an_expired_hold(client, booking_setup, expire_hold):
@@ -363,18 +386,19 @@ def test_reschedule_into_a_slot_held_by_an_expired_hold(client, booking_setup, e
     mover = book(client, booking_setup, at(14)).json()
     expire_hold(stale["id"])
     assert reschedule(client, mover["id"], at(10)).status_code == 200
-    assert client.get(f"/api/v1/bookings/{stale['id']}").json()["status"] == "expired"
+    assert client.get(f"/api/v1/bookings/{stale['id']}").json()["status"] == "cancelled"
 
 
-def test_confirming_an_expired_hold_is_409_and_marks_it_expired(
+def test_confirming_after_the_window_is_409_and_cancels(
     client, booking_setup, expire_hold
 ):
     booking = book(client, booking_setup, at(10)).json()
     expire_hold(booking["id"])
     resp = client.post(f"/api/v1/bookings/{booking['id']}/status/confirmed")
     assert resp.status_code == 409
-    confirm_saved_card(client, booking["id"])
-    assert client.get(f"/api/v1/bookings/{booking['id']}").json()["status"] == "expired"
+    body = client.get(f"/api/v1/bookings/{booking['id']}").json()
+    assert body["status"] == "cancelled"
+    assert body["cancellation_reason"] == "confirmation_timeout"
 
 
 def test_rescheduling_an_expired_hold_is_409(client, booking_setup, expire_hold):
@@ -453,7 +477,7 @@ def test_staff_can_mark_no_show(
     setup = {"service": service, "personnel": master, "customer": customer}
     booking = book(client, setup, at(10), tenant["headers"]).json()
     url = f"/api/v1/bookings/{booking['id']}/status"
-    confirm_saved_card(client, booking["id"])
+    confirm_saved_card(client, booking["id"], headers=tenant["headers"])
     start_booking_now(booking["id"])
     assert client.post(f"{url}/no_show", headers=staff["headers"]).status_code == 200
 
@@ -493,6 +517,7 @@ def test_customer_cancellation_is_attributed_to_the_customer(
             "service_id": booking_setup["service"]["id"],
             "personnel_id": booking_setup["personnel"]["id"],
             "start": at(10),
+            "payment_type": "on_site",
         },
         headers=cu["headers"],
     ).json()
@@ -564,7 +589,7 @@ def test_confirmation_and_reschedule_emails_use_local_time(
     setup = {"service": service, "personnel": master, "customer": customer}
     booking = book(client, setup, "2030-07-01T13:00:00+00:00", tenant["headers"]).json()
 
-    confirm_saved_card(client, booking["id"])
+    confirm_saved_card(client, booking["id"], headers=tenant["headers"])
     confirmed = _email_to(email_sender, "bob@example.com", "Confirmed")
     assert "Booking Confirmed" in confirmed.html_body and "09:00 EDT" in confirmed.html_body
 

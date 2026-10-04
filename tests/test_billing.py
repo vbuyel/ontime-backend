@@ -136,6 +136,7 @@ def test_overdue_subscription_blocks_bookings_and_masters(client, run_worker, bo
     booking = {"customer_id": booking_setup["customer"]["id"],
                "service_id": booking_setup["service"]["id"],
                "personnel_id": booking_setup["personnel"]["id"],
+               "payment_type": "on_site",
                "start": f"{DAY}T10:00:00+00:00"}
     assert client.post("/api/v1/bookings", json=booking, headers=headers).status_code == 201
 

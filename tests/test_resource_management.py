@@ -25,6 +25,7 @@ def make_booking(
         "service_id": setup["service"]["id"],
         "personnel_id": setup["personnel"]["id"],
         "start": start,
+        "payment_type": "on_site",
         **overrides,
     }
     resp = client.post(f"{API}/bookings", json=payload, headers=headers or {})
@@ -326,6 +327,7 @@ def test_delete_service_hides_it_but_keeps_history(client, booking_setup):
             "service_id": service_id,
             "personnel_id": setup["personnel"]["id"],
             "start": at(14),
+            "payment_type": "on_site",
         },
     )
     assert resp.status_code == 404
@@ -496,8 +498,8 @@ def test_delete_organization_archives_it_with_bookings_and_payments(
     assert admin_login.status_code == 422
     assert client.get(f"{API}/auth/me", headers=staff["headers"]).status_code == 401
 
-    # The financial archive survives: the payment, and the booking it refers to.
-    assert db_query("SELECT count(*) FROM payment_transactions WHERE organization_id = :o", o=org_id)[0][0] == 1
+    # The financial archive survives: the confirm charge, the inserted row, and the refund.
+    assert db_query("SELECT count(*) FROM payment_transactions WHERE organization_id = :o", o=org_id)[0][0] == 3
     row = db_query("SELECT status, cancelled_by, cancellation_reason FROM bookings WHERE id = :b", b=booking["id"])[0]
     assert tuple(row) == ("cancelled", "business", "organization_deleted")
     org_row = db_query("SELECT deleted_at FROM organizations WHERE id = :o", o=org_id)[0]

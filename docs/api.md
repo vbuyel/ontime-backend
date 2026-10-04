@@ -16,6 +16,7 @@ sequenceDiagram
     actor User
     participant App as Frontend
     participant API as /api/v1
+    actor Admin
 
     User->>App: Opens a business
     App->>API: GET /organizations/{id}
@@ -25,20 +26,29 @@ sequenceDiagram
     App->>API: GET /availability?service_id=&day=
     API-->>App: Slot list
 
-    User->>App: Books and attaches a card
+    User->>App: Books, chooses on_site or prepaid
     App->>API: POST /bookings
     alt Slot free
-        API-->>App: 201 held booking + payment.client_secret
-        App->>App: Stripe.js confirmPayment or confirmSetup
+        API-->>App: 201 held + SetupIntent + confirm_until_msk
+        App->>App: Stripe.js confirmSetup
     else Slot taken
         API-->>App: 409
     end
 
-    Note over API: The Stripe webhook confirms the hold once the card is saved or paid.
+    Note over App: The master sees the new appointment. The admin sees the Moscow deadline.
+    Admin->>API: POST /bookings/{id}/status/confirmed
+    alt Card charged
+        API-->>Admin: 200 confirmed
+    else No funds
+        API-->>Admin: 200 cancelled
+    end
+
     Note over API: The worker sends mail, audit, and calendar updates.
 ```
 
-A new booking is `held` until `held_until` (default 15 minutes, `BOOKING_HOLD_TTL_MINUTES`). After that the worker marks it `expired` and the slot is free. The customer always attaches a card. The Stripe webhook confirms the hold; `POST /bookings/{id}/status/confirmed` is rejected.
+A new booking is `held` until an admin confirms it. The confirmation deadline is `now + 0.9 * (start - now)`: ninety percent of the time left until the visit. `held_until` is that instant in UTC. `confirm_until_msk` is the same instant in Europe/Moscow — show the admin that clock time. When the deadline passes, the worker cancels the booking (`cancelled_by=system`, `cancellation_reason=confirmation_timeout`) and the slot is free.
+
+The client names the payment method up front and saves a card (SetupIntent). Saving the card does not confirm the booking and does not take money. The admin's confirm request is the only charge. `on_site` charges the platform fee; the service is paid at the venue. `prepaid` charges the service plus the platform fee. A declined charge cancels the booking.
 
 ---
 
@@ -183,24 +193,29 @@ A customer who books at a business is linked automatically.
   "service_id": "...",
   "personnel_id": "...",
   "start": "2026-10-01T09:00:00Z",
-  "payment_type": "pay_later",
+  "payment_type": "on_site",
   "remember_card": false
 }
 ```
 
 The user fee is 2.60 in the service currency, or 3.5% of the service price when that percent is greater than 2.60. Catalogue prices are in BYN, so the floor is 2.60 BYN.
 
-`payment_type` is required to be one of `pay_now`, `pay_later` (the default when the field is omitted), or `cash`. `none` is rejected. Every type attaches a card. `pay_now` charges the service plus the user fee immediately and is confirmed when Stripe succeeds; the fee is not charged again. `pay_later` leaves the service to be paid at the venue. `cash` leaves the service to be paid in cash. For `pay_later` and `cash`, nothing is charged when the visit is more than five hours away — the card is saved and the fee alone is charged five hours before the visit. If that charge fails, the booking is cancelled. When the visit is already within five hours, the fee is charged immediately and a failed charge cancels the booking.
+`payment_type` is required: `on_site` (на месте) or `prepaid` (заранее). The client pays exactly once, and only when an admin confirms:
 
-A customer may only book with their own `customer_id`. Staff and admin may only book a client already in their organization, for a service of that organization.
+| `payment_type` | Charged once | `total_amount` |
+| --- | --- | --- |
+| `on_site` | platform fee | the fee. The service is paid at the venue. |
+| `prepaid` | service + platform fee | service + fee, as a destination charge. The fee is `application_fee_amount`. |
 
-`201` is a `held` booking plus `held_until`, money snapshot fields (`service_amount`, `platform_fee_amount`, `total_amount`, `currency` of the service), and `payment`:
+A customer may only book with their own `customer_id`. Staff and admin may only book a client already in their organization, for a service of that organization. The master sees the new appointment as soon as it is `held`.
+
+`201` is a `held` booking plus `held_until`, `confirm_until_msk`, money snapshot fields (`service_amount`, `platform_fee_amount`, `total_amount`, `currency` of the service), and `payment`:
 
 ```json
-{ "intent_type": "payment_intent", "client_secret": "pi_..._secret_..." }
+{ "intent_type": "setup_intent", "client_secret": "seti_..._secret_..." }
 ```
 
-`pay_now` returns a PaymentIntent secret (`confirmPayment`) for the service plus the fee. `pay_later` and `cash` return a SetupIntent secret (`confirmSetup`) when the visit is more than five hours away, and a PaymentIntent secret for the fee alone when it is closer. 409 when the slot is taken. 402 when the organization's subscription blocks new bookings or online payments are not enabled on Connect.
+Confirm the SetupIntent with Stripe.js `confirmSetup`. 409 when the slot is taken. 402 when the organization's subscription blocks new bookings or online payments are not enabled on Connect.
 
 ### Read
 
@@ -214,12 +229,12 @@ Filters, all combinable with `limit` and `cursor`: `status` (repeat the paramete
 
 | Target | From | Who |
 | --- | --- | --- |
-| `confirmed` | `held` | Stripe webhook only, after the card is saved or the payment succeeds. A manual call is 409. |
-| `cancelled` | `held` or `confirmed` | customer (own), `admin` |
+| `confirmed` | `held`, and before `held_until` | `admin`. Charges the saved card once. No card yet is 409. A declined charge cancels the booking and returns that cancelled row. |
+| `cancelled` | `held` or `confirmed` | customer (own), `admin`. Also the worker, when the confirmation window ends or the charge fails. |
 | `completed` | `confirmed`, and the visit has started | `staff` (own) and `admin` |
 | `no_show` | `confirmed`, and the visit has started | `staff` (own) and `admin` |
 
-`held` and `expired` are not manual targets (422). An expired hold is 409.
+`held` and `expired` are not manual targets (422). Confirming after `held_until` is 409 and cancels the booking (`confirmation_timeout`).
 
 `POST /bookings/{id}/cancel` with optional `{"reason":"..."}` sets `cancelled_at`, `cancelled_by` (`customer | business | system`), and `cancellation_reason`. `DELETE /bookings/{id}` is the same transition and returns 204. Rows are not removed.
 
@@ -346,7 +361,7 @@ Missing or invalid token → 401. Wrong role → 403. Another tenant's resource 
 | `GET /services`, `GET /personnel`, `GET /availability`, `GET /organizations/{id}`, portfolio list, reviews list, `/health` | yes | yes | yes | yes |
 | `POST /bookings` | — | own `customer_id` | clients of own org | clients of own org |
 | `GET /bookings` | — | own | own, as master | whole organization |
-| Status transitions | — | cancel own | `completed` / `no_show` of own | cancel, `completed`, `no_show`. Confirm is the Stripe webhook. |
+| Status transitions | — | cancel own | `completed` / `no_show` of own | confirm, cancel, `completed`, `no_show` |
 | Reschedule | — | own | — | yes |
 | Review a completed visit | — | own | — | hide (`POST /reviews/{id}/hide`) |
 | Catalog, personnel, invitations, working hours write, settings, analytics, billing, audit, notification log | — | — | — | yes |

@@ -58,13 +58,6 @@ class BookingRow(Base):
         Index("ix_bookings_org_start", "organization_id", "starts_at"),
         Index("ix_bookings_org_created_id", "organization_id", "created_at", "id"),
         Index(
-            "ix_bookings_fee_due",
-            "starts_at",
-            postgresql_where=text(
-                "payment_status IN ('authorized', 'fee_pending') AND status = 'confirmed'"
-            ),
-        ),
-        Index(
             "ix_bookings_active_personnel_window",
             "personnel_id",
             "starts_at",

@@ -34,11 +34,10 @@ Each worker cycle, in order: relay a batch of outbox events, deliver queued e-ma
 
 | Job | Cadence | What it does |
 | --- | --- | --- |
-| `expire_held_bookings` | 1 min | `held` bookings past `held_until` become `expired` |
+| `expire_held_bookings` | 1 min | `held` bookings past `held_until` are cancelled (`confirmation_timeout`) |
 | `send_reminders` | 5 min | Queue reminder e-mails |
 | `cleanup_expired_tokens` | 1 day | Drop expired auth tokens |
 | `purge_outbox` | 1 day | Delete delivered outbox rows past retention |
-| `charge_platform_fees` | 1 min | Charge the user fee for `pay_later` / `cash` bookings that were not prepaid and are inside the five-hour window |
 | `process_overdue` | 1 day | Subscription overdue penalties |
 | `ai_generations` | 10 s | Drain the image-generation queue |
 
@@ -103,7 +102,7 @@ Domain services (`services/<domain>/service.py`) do not import SQLAlchemy models
 
 ### 2.2 What runs in the request vs the worker
 
-Inside a request: validation, the booking state machine, the transactional outbox insert, Stripe intent creation, and presigned upload URLs.
+Inside a request: validation, the booking state machine, the transactional outbox insert, the SetupIntent that saves a card, the single charge when an admin confirms, and presigned upload URLs.
 
 Only in the worker: notification fan-out, audit rows, calendar sync, Google Calendar updates, payment side effects on cancel/expire, billing reactions to `organization.registered`, Stripe event processing (`stripe.event`), portfolio cleanup on `storage.object_deleted`, and the welcome e-mail on `user.registered`.
 

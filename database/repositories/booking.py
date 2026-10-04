@@ -38,6 +38,9 @@ def _is_live():
     )
 
 
+_CONFIRMATION_TIMEOUT = "confirmation_timeout"
+
+
 def _outbox(row_id: uuid.UUID, organization_id: uuid.UUID, event_type: str) -> DomainOutboxRow:
     return outbox_event(
         aggregate_type="booking",
@@ -198,8 +201,8 @@ class SqlBookingRepository(BaseSqlRepository):
 
         * ``require_started`` — outcomes such as ``completed`` / ``no_show`` are only
           valid once the appointment has begun;
-        * confirming a ``held`` booking whose hold ran out marks it ``expired`` and
-          fails with a conflict (the slot may already be offered to someone else).
+        * confirming a ``held`` booking whose confirmation window has ended cancels
+          it and fails with a conflict (the slot may already be offered to someone else).
         """
         now = datetime.now(UTC)
         hold_expired = False
@@ -212,8 +215,8 @@ class SqlBookingRepository(BaseSqlRepository):
                     f"Cannot change '{row.status}' to '{new_status}'"
                 )
             if new_status == "confirmed" and self._hold_ran_out(row, now):
-                row.status = "expired"
-                s.add(_outbox(row.id, row.organization_id, "booking.expired"))
+                _cancel_unconfirmed(row, now)
+                s.add(_outbox(row.id, row.organization_id, "booking.cancelled"))
                 hold_expired = True
             else:
                 if require_started and now < row.starts_at:
@@ -232,8 +235,8 @@ class SqlBookingRepository(BaseSqlRepository):
             result = self._to_dict(row)
 
         if hold_expired:
-            # Raised after the commit so the 'expired' status is persisted.
-            raise StateTransitionError("The hold on this booking has expired")
+            # Raised after the commit so the cancellation is persisted.
+            raise StateTransitionError("The confirmation window for this booking has ended")
         return result
 
     def reschedule(
@@ -241,6 +244,7 @@ class SqlBookingRepository(BaseSqlRepository):
         booking_id: uuid.UUID,
         new_starts_at: datetime,
         new_ends_at: datetime,
+        held_until: datetime | None = None,
     ) -> dict:
         hold_expired = False
         try:
@@ -250,9 +254,10 @@ class SqlBookingRepository(BaseSqlRepository):
                     raise NotFoundError("Booking not found")
                 if row.status not in ("held", "confirmed"):
                     raise StateTransitionError("Only active bookings can be rescheduled")
-                if self._hold_ran_out(row, datetime.now(UTC)):
-                    row.status = "expired"
-                    s.add(_outbox(row.id, row.organization_id, "booking.expired"))
+                now = datetime.now(UTC)
+                if self._hold_ran_out(row, now):
+                    _cancel_unconfirmed(row, now)
+                    s.add(_outbox(row.id, row.organization_id, "booking.cancelled"))
                     hold_expired = True
                 else:
                     self._expire_stale_holds(
@@ -260,6 +265,8 @@ class SqlBookingRepository(BaseSqlRepository):
                     )
                     row.starts_at = new_starts_at
                     row.ends_at = new_ends_at
+                    if row.status == "held" and held_until is not None:
+                        row.held_until = held_until
                     s.add(_outbox(row.id, row.organization_id, "booking.rescheduled"))
                 s.flush()
                 result = self._to_dict(row)
@@ -269,7 +276,7 @@ class SqlBookingRepository(BaseSqlRepository):
             raise
 
         if hold_expired:
-            raise StateTransitionError("The hold on this booking has expired")
+            raise StateTransitionError("The confirmation window for this booking has ended")
         return result
 
     def is_occupied(
@@ -340,7 +347,7 @@ class SqlBookingRepository(BaseSqlRepository):
     # ------------------------------------------------------------------
 
     def expire_stale_holds(self, limit: int = 500) -> int:
-        """Expire up to *limit* ``held`` bookings whose TTL ran out (+ ``booking.expired``).
+        """Cancel up to *limit* ``held`` bookings whose confirmation window ended.
 
         ``SKIP LOCKED`` leaves rows that a concurrent confirm / reschedule is working
         on to that request; they are picked up by the next run if still stale.
@@ -358,11 +365,16 @@ class SqlBookingRepository(BaseSqlRepository):
             s.execute(
                 update(BookingRow)
                 .where(BookingRow.id.in_([booking_id for booking_id, _ in stale]))
-                .values(status="expired")
+                .values(
+                    status="cancelled",
+                    cancelled_at=func.now(),
+                    cancelled_by="system",
+                    cancellation_reason=_CONFIRMATION_TIMEOUT,
+                )
                 .execution_options(synchronize_session=False)
             )
             for booking_id, organization_id in stale:
-                s.add(_outbox(booking_id, organization_id, "booking.expired"))
+                s.add(_outbox(booking_id, organization_id, "booking.cancelled"))
             return len(stale)
 
     def list_confirmed_starting_between(
@@ -407,10 +419,10 @@ class SqlBookingRepository(BaseSqlRepository):
         ends_at: datetime,
         exclude_id: uuid.UUID | None = None,
     ) -> None:
-        """Physically expire ``held`` bookings of *personnel_id* that overlap the window.
+        """Cancel ``held`` bookings of *personnel_id* that overlap the window and timed out.
 
         Runs inside the caller's transaction, right before the insert / move, so the
-        EXCLUDE constraint never trips over a hold that has already timed out.
+        EXCLUDE constraint never trips over a hold whose confirmation window has ended.
         """
         stmt = (
             update(BookingRow)
@@ -421,14 +433,19 @@ class SqlBookingRepository(BaseSqlRepository):
                 BookingRow.starts_at < ends_at,
                 BookingRow.ends_at > starts_at,
             )
-            .values(status="expired")
+            .values(
+                status="cancelled",
+                cancelled_at=func.now(),
+                cancelled_by="system",
+                cancellation_reason=_CONFIRMATION_TIMEOUT,
+            )
             .returning(BookingRow.id, BookingRow.organization_id)
             .execution_options(synchronize_session=False)
         )
         if exclude_id is not None:
             stmt = stmt.where(BookingRow.id != exclude_id)
         for booking_id, organization_id in s.execute(stmt).all():
-            s.add(_outbox(booking_id, organization_id, "booking.expired"))
+            s.add(_outbox(booking_id, organization_id, "booking.cancelled"))
 
     @staticmethod
     def _to_dict(r: BookingRow) -> dict:
@@ -455,3 +472,11 @@ class SqlBookingRepository(BaseSqlRepository):
             "price_currency": r.price_currency,
             "created_at": r.created_at,
         }
+
+
+def _cancel_unconfirmed(row: BookingRow, now: datetime) -> None:
+    """The admin did not confirm in time: cancel, do not mark ``expired``."""
+    row.status = "cancelled"
+    row.cancelled_at = now
+    row.cancelled_by = "system"
+    row.cancellation_reason = _CONFIRMATION_TIMEOUT

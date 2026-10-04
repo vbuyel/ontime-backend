@@ -88,7 +88,7 @@ WHERE (status IN ('held', 'confirmed'));
 - `ck_bookings_status`: `held | confirmed | cancelled | completed | expired | no_show`
 - `ck_bookings_held_until`: a `held` row must have `held_until`
 - `ck_bookings_cancelled_by`: `customer | business | system` or null
-- `ck_bookings_payment_type`: `pay_now | pay_later | cash`
+- `ck_bookings_payment_type`: `on_site | prepaid`
 - `ck_bookings_payment_status`: `not_required | pending | authorized | fee_pending | paid | fee_paid | failed | refunded`
 
 Price and fee amounts are snapshotted on the booking. Later catalog edits do not rewrite them.
@@ -205,7 +205,6 @@ Keyset pagination and availability avoid `OFFSET`.
 - `ix_bookings_org_start` `(organization_id, starts_at)` — booking lists and reports
 - `ix_bookings_personnel_start`, `ix_bookings_customer_start` — scoped lists
 - `ix_bookings_active_personnel_window` partial `(personnel_id, starts_at, ends_at) WHERE status IN ('held','confirmed')` — slot search
-- `ix_bookings_fee_due` partial — platform-fee job
 - `ix_services_org_created_id`, `ix_personnel_org_created_id` — catalog and staff pages
 - GIN `pg_trgm` on `services.name` and on `customer_profiles.first_name`, `last_name`, `email` — the `q` search parameter
 - Unique hashes: `ix_refresh_tokens_hash`, `ix_password_reset_tokens_hash`, `ix_email_change_tokens_hash`, `ix_invitations_token_hash`

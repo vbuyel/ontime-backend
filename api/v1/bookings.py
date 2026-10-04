@@ -37,7 +37,7 @@ from services.bookings.models import (
 from services.bookings.service import BookingService
 from services.catalog.service import CatalogService
 from services.customers.service import CustomerService
-from services.exceptions import ConflictError, NotFoundError, PermissionDeniedError
+from services.exceptions import NotFoundError, PermissionDeniedError
 from services.pagination import DEFAULT_LIMIT, MAX_LIMIT, Page
 from services.payments.service import PaymentService
 from services.reviews.models import Review, ReviewCreate
@@ -83,12 +83,12 @@ def create_booking(
     customers: CustomerService = Depends(get_customer_service),
     payments: PaymentService = Depends(get_payment_service),
 ) -> BookingCreated:
-    """Create a ``held`` booking.
+    """Create a ``held`` booking and save a card. Nothing is charged yet.
 
-    A card is required. ``pay_now`` returns a PaymentIntent for the service plus the user
-    fee. ``pay_later`` / ``cash`` (the default) return a SetupIntent when the visit is more
-    than five hours away, and a PaymentIntent for the fee alone when it is closer. The
-    booking is confirmed by the Stripe webhook, never by this request.
+    ``payment_type`` is ``on_site`` (platform fee only, service paid at the venue) or
+    ``prepaid`` (service plus the platform fee). The response includes a SetupIntent
+    and ``confirm_until_msk``, the clock time in Europe/Moscow by which an admin must
+    confirm. The admin's confirm request is the one charge.
     """
     if user.role == CUSTOMER:
         if data.customer_id != user.customer_id:
@@ -199,12 +199,14 @@ def transition_booking(
     status: BookingStatus,
     user: CurrentUser = Depends(require_role(CUSTOMER, STAFF, ADMIN)),
     service: BookingService = Depends(get_booking_service),
+    payments: PaymentService = Depends(get_payment_service),
 ) -> Booking:
     _load_visible(service, user, str(booking_id))
     if status not in _ALLOWED_TRANSITIONS[user.role]:
         raise PermissionDeniedError("Insufficient permissions")
     if status == BookingStatus.CONFIRMED:
-        raise ConflictError("A booking is confirmed when the card is saved or the payment succeeds")
+        # Admin only (staff and customers are rejected above). One charge, then confirmed.
+        return payments.confirm(str(booking_id))
     return service.transition(str(booking_id), status, cancelled_by=_cancelled_by(user))
 
 

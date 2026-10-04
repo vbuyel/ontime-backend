@@ -15,7 +15,7 @@ class BookingStatus(StrEnum):
     CONFIRMED = "confirmed"
     CANCELLED = "cancelled"
     COMPLETED = "completed"
-    EXPIRED = "expired"  # a hold nobody confirmed in time (distinct from a cancellation)
+    EXPIRED = "expired"  # legacy; a missed confirmation window is now a cancellation
     NO_SHOW = "no_show"
 
 
@@ -47,11 +47,10 @@ ACTIVE_STATUSES: frozenset[BookingStatus] = frozenset(
 
 
 class PaymentType(StrEnum):
-    """Every booking saves or charges a card. There is no card-free type."""
+    """Chosen when the client books. The card is charged once, after the admin confirms."""
 
-    PAY_NOW = "pay_now"  # service + user fee now; the fee is not charged again
-    PAY_LATER = "pay_later"  # fee now if within 5h, otherwise save the card and charge the fee at T-5h
-    CASH = "cash"  # same fee timing as pay_later; the service itself is paid in cash
+    ON_SITE = "on_site"  # на месте: platform fee only; the service is paid at the venue
+    PREPAID = "prepaid"  # заранее: service price plus the platform fee
 
 
 class BookingCreate(BaseModel):
@@ -59,8 +58,8 @@ class BookingCreate(BaseModel):
     service_id: UUIDStr
     personnel_id: UUIDStr
     start: datetime
-    payment_type: PaymentType = PaymentType.PAY_LATER
-    # pay_later / cash: keep the card for future bookings or use it for this one only (A.11).
+    payment_type: PaymentType
+    # Keep the card after the one charge, or use it for this booking only.
     remember_card: bool = False
 
 
@@ -73,7 +72,10 @@ class Booking(BookingCreate):
     organization_id: str
     end: datetime
     status: BookingStatus
+    # Confirmation deadline. ``held_until`` is UTC; ``confirm_until_msk`` is the
+    # same instant in Europe/Moscow — the clock time shown to the admin.
     held_until: datetime | None = None
+    confirm_until_msk: datetime | None = None
     cancelled_at: datetime | None = None
     cancelled_by: CancelledBy | None = None
     cancellation_reason: str | None = None

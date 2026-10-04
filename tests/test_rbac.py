@@ -50,6 +50,7 @@ def book(client, world, headers, *, customer_id=None, personnel=None, hour=10, s
             "service_id": (service or world["service"])["id"],
             "personnel_id": (personnel or world["master"])["id"],
             "start": at(hour),
+            "payment_type": "on_site",
         },
         headers=headers,
     )
@@ -284,9 +285,9 @@ def test_transition_rules_per_role(client, world, start_booking_now):
     # staff: only complete
     assert client.post(f"{url}/confirmed", headers=world["staff"]["headers"]).status_code == 403
     assert client.post(f"{url}/cancelled", headers=world["staff"]["headers"]).status_code == 403
-    # Confirming by hand is refused; the saved-card webhook confirms, then staff may complete.
+    # No card yet: the admin cannot confirm. After the card is saved, confirm charges once.
     assert client.post(f"{url}/confirmed", headers=world["a"]["headers"]).status_code == 409
-    confirm_saved_card(client, own["id"])
+    confirm_saved_card(client, own["id"], headers=world["a"]["headers"])
     start_booking_now(own["id"])
     assert client.post(f"{url}/completed", headers=world["staff"]["headers"]).status_code == 200
 

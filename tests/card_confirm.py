@@ -8,8 +8,8 @@ from typing import Any
 from fakes import VALID_SIGNATURE
 
 
-def confirm_saved_card(client: Any, booking_id: str) -> None:
-    """Run ``setup_intent.succeeded`` for a pay_later / cash hold and drain the worker."""
+def confirm_saved_card(client: Any, booking_id: str, headers: dict | None = None) -> None:
+    """Save the card, then confirm as admin: that request is the one charge."""
     from workers.runtime import make_pump
 
     body = {
@@ -30,3 +30,8 @@ def confirm_saved_card(client: Any, booking_id: str) -> None:
     )
     assert resp.status_code == 200, resp.text
     make_pump(client.app.state.services)()
+    kwargs: dict[str, Any] = {}
+    if headers is not None:
+        kwargs["headers"] = headers
+    confirmed = client.post(f"/api/v1/bookings/{booking_id}/status/confirmed", **kwargs)
+    assert confirmed.status_code == 200, confirmed.text

@@ -22,6 +22,7 @@ def create_booking(client: Any, setup: dict, start: str):
             "service_id": setup["service"]["id"],
             "personnel_id": setup["personnel"]["id"],
             "start": start,
+            "payment_type": "on_site",
         },
     )
 
@@ -60,6 +61,7 @@ def test_create_booking_unknown_entities_return_404(client, booking_setup):
             "service_id": booking_setup["service"]["id"],
             "personnel_id": booking_setup["personnel"]["id"],
             "start": at(10),
+            "payment_type": "on_site",
         },
     )
     assert resp.status_code == 404
@@ -76,6 +78,7 @@ def test_create_booking_across_organizations_is_rejected(
             "service_id": foreign_service["id"],
             "personnel_id": booking_setup["personnel"]["id"],
             "start": at(10),
+            "payment_type": "on_site",
         },
     )
     # A foreign service is invisible to this tenant (404); never bookable.
@@ -176,6 +179,9 @@ def test_reschedule_moves_booking(client, booking_setup):
     assert body["start"].startswith(f"{DAY}T14:00:00")
     assert body["end"].startswith(f"{DAY}T15:00:00")
     assert body["status"] == "held"
+    # A later visit gives the admin a later confirmation deadline.
+    assert body["held_until"] > booking["held_until"]
+    assert body["confirm_until_msk"] > booking["confirm_until_msk"]
 
 
 def test_reschedule_may_overlap_its_own_old_slot(client, booking_setup):

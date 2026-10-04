@@ -70,6 +70,7 @@ class BookingStore(Protocol):
         booking_id: uuid.UUID,
         new_starts_at: datetime,
         new_ends_at: datetime,
+        held_until: datetime | None = None,
     ) -> dict: ...
 
     def is_occupied(

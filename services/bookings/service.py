@@ -4,8 +4,9 @@ from __future__ import annotations
 import contextlib
 import uuid
 from collections.abc import Callable, Iterator, Sequence
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from decimal import Decimal
+from zoneinfo import ZoneInfo
 
 from core.config import settings
 from services.catalog.service import CatalogService
@@ -34,9 +35,31 @@ from .protocols import BookingStore, SlotValidator
 
 log = get_logger(__name__)
 
-DEFAULT_HOLD_TTL = timedelta(minutes=15)
-
 BookingGate = Callable[[uuid.UUID, str], None]
+_MSK = ZoneInfo("Europe/Moscow")
+
+
+def confirmation_deadline(now: datetime, starts_at: datetime) -> datetime:
+    """When the admin must have confirmed, or the booking is cancelled.
+
+    ``(start - now) * booking_confirmation_ratio`` (default 0.9) is the window.
+    The deadline is ``now`` plus that window: 90% of the time left until the visit.
+    """
+    current = now.astimezone(UTC)
+    start = starts_at.astimezone(UTC)
+    remaining = start - current
+    if remaining.total_seconds() <= 0:
+        raise ValidationError("The visit must start in the future")
+    return current + remaining * settings.booking_confirmation_ratio
+
+
+def as_moscow(instant: datetime | None) -> datetime | None:
+    """The same instant in Europe/Moscow, for the admin confirmation clock."""
+    if instant is None:
+        return None
+    if instant.tzinfo is None:
+        instant = instant.replace(tzinfo=UTC)
+    return instant.astimezone(_MSK)
 
 
 class BookingService:
@@ -47,14 +70,12 @@ class BookingService:
         personnel: PersonnelService,
         validate_slot: SlotValidator,
         store: BookingStore,
-        hold_ttl: timedelta = DEFAULT_HOLD_TTL,
     ) -> None:
         self.catalog = catalog
         self.customers = customers
         self.personnel = personnel
         self.validate_slot = validate_slot
         self._store = store
-        self._hold_ttl = hold_ttl
         self._gate: BookingGate | None = None
 
     def set_gate(self, gate: BookingGate) -> None:
@@ -96,9 +117,11 @@ class BookingService:
             self._gate(org_id, data.payment_type.value)
         service_amount = money(Decimal(str(offered.cost)))
         fee = user_fee(service_amount, settings.platform_fee_rate, settings.platform_fee_floor)
+        # One charge, later, when the admin confirms. on_site pays the fee only.
+        charged = fee if data.payment_type == PaymentType.ON_SITE else money(service_amount + fee)
 
-        # ACID write: booking row + outbox event in one transaction. Stale holds
-        # on the same window are expired inside that transaction.
+        # ACID write: booking row + outbox event in one transaction. A hold whose
+        # confirmation window already ended is cancelled inside that transaction.
         raw = self._store.add(
             booking_id=booking_id,
             organization_id=org_id,
@@ -111,12 +134,12 @@ class BookingService:
             price_currency=offered.currency,
             service_version=offered.version,
             initial_status=BookingStatus.HELD,
-            held_until=datetime.now(UTC) + self._hold_ttl,
+            held_until=confirmation_deadline(datetime.now(UTC), slot.start),
             payment={
                 "payment_type": data.payment_type.value,
                 "service_amount": service_amount,
                 "platform_fee_amount": fee,
-                "total_amount": money(service_amount + fee),
+                "total_amount": charged,
                 "payment_status": "pending",
                 "remember_card": data.remember_card,
             },
@@ -198,10 +221,16 @@ class BookingService:
             exclude_booking_id=booking_id,
         )
 
+        new_deadline = (
+            confirmation_deadline(datetime.now(UTC), new_slot.start)
+            if current_status == BookingStatus.HELD
+            else None
+        )
         updated = self._store.reschedule(
             booking_id=pk,
             new_starts_at=new_slot.start.astimezone(UTC),
             new_ends_at=new_slot.end.astimezone(UTC),
+            held_until=new_deadline,
         )
 
         log.info(
@@ -218,15 +247,15 @@ class BookingService:
     # Background jobs (called by the worker)
     # ------------------------------------------------------------------
     def expire_stale_holds(self, batch_size: int = 500) -> int:
-        """Expire every ``held`` booking whose TTL ran out; returns how many."""
+        """Cancel every ``held`` booking whose confirmation window has ended."""
         total = 0
         while True:
-            expired = self._store.expire_stale_holds(batch_size)
-            total += expired
-            if expired < batch_size:
+            cancelled = self._store.expire_stale_holds(batch_size)
+            total += cancelled
+            if cancelled < batch_size:
                 break
         if total:
-            log.info("booking.holds_expired", count=total)
+            log.info("booking.confirmation_timeout", count=total)
         return total
 
     def list_confirmed_starting_between(
@@ -337,10 +366,11 @@ class BookingService:
             end=raw["end"],
             status=BookingStatus(raw["status"]),
             held_until=raw.get("held_until"),
+            confirm_until_msk=as_moscow(raw.get("held_until")),
             cancelled_at=raw.get("cancelled_at"),
             cancelled_by=raw.get("cancelled_by"),
             cancellation_reason=raw.get("cancellation_reason"),
-            payment_type=raw.get("payment_type", PaymentType.PAY_LATER),
+            payment_type=raw.get("payment_type", PaymentType.ON_SITE),
             remember_card=raw.get("remember_card", False),
             service_amount=raw.get("service_amount"),
             platform_fee_amount=raw.get("platform_fee_amount"),

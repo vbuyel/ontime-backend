@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import uuid
-from datetime import datetime
 from typing import Any
 
 from sqlalchemy import func, select, update
@@ -83,25 +82,6 @@ class SqlPaymentRepository(BaseSqlRepository):
             stmt = stmt.where(BookingRow.payment_status.in_(expected_from))
         with self._transaction() as s:
             return (s.execute(stmt.values(**values)).rowcount or 0) > 0  # type: ignore[attr-defined]
-
-    def list_due_fee_bookings(self, starts_before: datetime, limit: int) -> list[dict]:
-        """Confirmed pay-later / cash bookings whose fee is not charged yet, T-N reached.
-
-        Keyset-free on purpose: a processed row leaves the predicate (its status changes).
-        """
-        with self._session() as s:
-            rows = s.execute(
-                select(BookingRow)
-                .where(
-                    BookingRow.status == "confirmed",
-                    BookingRow.payment_type.in_(("pay_later", "cash")),
-                    BookingRow.payment_status.in_(("authorized", "fee_pending")),
-                    BookingRow.starts_at <= starts_before,
-                )
-                .order_by(BookingRow.starts_at)
-                .limit(limit)
-            ).scalars()
-            return [booking_payment_dict(r) for r in rows]
 
     # --- customers / organizations -----------------------------------------
     def get_customer(self, customer_id: uuid.UUID) -> dict | None:

@@ -161,7 +161,6 @@ def build_services(email_sender: EmailSender, adapters: Adapters | None = None) 
         personnel=personnel,
         validate_slot=validate_slot,
         store=booking_repo,
-        hold_ttl=timedelta(minutes=settings.booking_hold_ttl_minutes),
     )
     availability = AvailabilityService(
         catalog,

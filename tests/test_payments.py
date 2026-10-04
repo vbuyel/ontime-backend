@@ -1,9 +1,8 @@
-"""Phase 5 (5.1, 5.2, 5.4): Stripe webhooks, Connect, online payment, the T-5h fee, refunds."""
+"""Stripe webhooks, Connect, and the single charge taken when an admin confirms."""
 from __future__ import annotations
 
 import json
 import uuid
-from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
 import pytest
@@ -104,10 +103,10 @@ def test_online_payment_requires_connect(client, booking_setup, db_execute):
         "WHERE id = :id",
         id=booking_setup["organization"]["id"],
     )
-    resp = book(client, booking_setup, 10, "pay_now")
+    resp = book(client, booking_setup, 10, "prepaid")
     assert resp.status_code == 409
     assert "online payments" in resp.json()["detail"]
-    assert book(client, booking_setup, 10, "pay_later").status_code == 409
+    assert book(client, booking_setup, 10, "on_site").status_code == 409
 
 
 def test_onboarding_link_creates_one_account(client, booking_setup, adapters, db_execute):
@@ -123,40 +122,78 @@ def test_onboarding_link_creates_one_account(client, booking_setup, adapters, db
     assert len({c["idempotency_key"] for c in adapters.gateway.of("create_connect_account")}) == 1
 
 
-# ------------------------------------------------------------------ pay_now
-def test_pay_now_flow_and_refund_on_cancel(client, run_worker, booking_setup, adapters, db_query):
-    acct = connect(client, run_worker, booking_setup, adapters)
-    resp = book(client, booking_setup, 10, "pay_now")
+def save_card(client, run_worker, booking_id: str) -> None:
+    si = {"id": "seti_1", "payment_method": "pm_card",
+          "metadata": {"booking_id": booking_id, "kind": "card_on_file"}}
+    stripe_event(client, run_worker, "setup_intent.succeeded", si)
+
+
+def confirm(client, setup, booking_id: str):
+    return client.post(
+        f"/api/v1/bookings/{booking_id}/status/confirmed",
+        headers=setup["tenant"]["headers"],
+    )
+
+
+# ------------------------------------------------------------------ one charge
+def test_booking_saves_a_card_and_waits_for_the_admin(client, run_worker, booking_setup, adapters):
+    connect(client, run_worker, booking_setup, adapters)
+    resp = book(client, booking_setup, 10, "on_site")
     assert resp.status_code == 201, resp.text
     body = resp.json()
     assert body["status"] == "held"
-    assert body["payment"] == {"intent_type": "payment_intent", "client_secret": "pi_secret"}
-    assert body["currency"] == "USD"
+    assert body["payment"] == {"intent_type": "setup_intent", "client_secret": "seti_secret"}
     assert Decimal(body["service_amount"]) == Decimal("50.00")
     assert Decimal(body["platform_fee_amount"]) == Decimal("2.60")
+    assert Decimal(body["total_amount"]) == Decimal("2.60")  # on site: the fee alone
+    assert not adapters.gateway.of("create_payment_intent")
+
+    # Saving the card does not confirm, and does not charge.
+    save_card(client, run_worker, body["id"])
+    got = fetch(client, booking_setup, body["id"])
+    assert got["status"] == "held"
+    assert got["payment_status"] == "authorized"
+    assert not adapters.gateway.of("create_payment_intent")
+
+    # No card yet would be 409; this one is saved, so confirm charges the fee once.
+    charged = confirm(client, booking_setup, body["id"])
+    assert charged.status_code == 200, charged.text
+    assert charged.json()["status"] == "confirmed"
+    assert charged.json()["payment_status"] == "fee_paid"
+    fee_calls = adapters.gateway.of("create_payment_intent")
+    assert len(fee_calls) == 1
+    assert fee_calls[0]["off_session"] is True
+    assert fee_calls[0]["amount_minor"] == 260
+    assert fee_calls[0]["metadata"]["kind"] == "platform_fee"
+    assert fee_calls[0]["payment_method"] == "pm_card"
+    assert fee_calls[0]["idempotency_key"] == f"fee:{body['id']}"
+    assert "destination_account" not in fee_calls[0] or fee_calls[0]["destination_account"] is None
+    # remember_card is false: the card is dropped after the one charge.
+    assert len(adapters.gateway.of("detach_payment_method")) == 1
+    # A second confirm does not charge again.
+    assert confirm(client, booking_setup, body["id"]).status_code == 409
+    assert len(adapters.gateway.of("create_payment_intent")) == 1
+
+
+def test_prepaid_charges_service_plus_fee_once(client, run_worker, booking_setup, adapters, db_query):
+    acct = connect(client, run_worker, booking_setup, adapters)
+    body = book(client, booking_setup, 10, "prepaid").json()
     assert Decimal(body["total_amount"]) == Decimal("52.60")
+    save_card(client, run_worker, body["id"])
+    charged = confirm(client, booking_setup, body["id"])
+    assert charged.status_code == 200, charged.text
+    assert charged.json()["status"] == "confirmed"
+    assert charged.json()["payment_status"] == "paid"
 
     intent = adapters.gateway.of("create_payment_intent")[0]
     assert intent["amount_minor"] == 5260
     assert intent["application_fee_minor"] == 260
     assert intent["destination_account"] == acct
     assert intent["idempotency_key"] == f"pay:{body['id']}"
-
-    # Still held: a prepaid booking cannot be confirmed by hand.
-    manual = client.post(f"/api/v1/bookings/{body['id']}/status/confirmed",
-                         headers=booking_setup["tenant"]["headers"])
-    assert manual.status_code == 409
-
-    pi = {"id": "pi_1", "metadata": {"booking_id": body["id"], "kind": "full_payment"}}
-    stripe_event(client, run_worker, "payment_intent.succeeded", pi)
-    stripe_event(client, run_worker, "payment_intent.succeeded", pi)  # redelivery, new event id
-    got = fetch(client, booking_setup, body["id"])
-    assert got["status"] == "confirmed"
-    assert got["payment_status"] == "paid"
     assert db_query("SELECT status, kind FROM payment_transactions WHERE booking_id = :b",
                     b=body["id"]) == [("succeeded", "full_payment")]
 
-    # Cancelling is free (A.5): everything is refunded, the fee included.
+    # Cancelling is free: the service and the fee both come back.
     cancel = client.post(f"/api/v1/bookings/{body['id']}/cancel",
                          headers=booking_setup["tenant"]["headers"])
     assert cancel.status_code == 200
@@ -167,169 +204,100 @@ def test_pay_now_flow_and_refund_on_cancel(client, run_worker, booking_setup, ad
     assert fetch(client, booking_setup, body["id"])["payment_status"] == "refunded"
 
 
-def test_payment_after_hold_expired_is_refunded(client, run_worker, booking_setup, adapters,
-                                                expire_hold):
+def test_on_site_cancel_refunds_only_the_fee(client, run_worker, booking_setup, adapters):
     connect(client, run_worker, booking_setup, adapters)
-    body = book(client, booking_setup, 10, "pay_now").json()
-    expire_hold(body["id"])
-    client.app.state.services["bookings"].expire_stale_holds()
-    pi = {"id": "pi_late", "metadata": {"booking_id": body["id"], "kind": "full_payment"}}
-    stripe_event(client, run_worker, "payment_intent.succeeded", pi)
-    assert fetch(client, booking_setup, body["id"])["status"] == "expired"
-    assert len(adapters.gateway.of("create_refund")) == 1
-
-
-def test_pay_now_cancelled_unpaid_cancels_intent(client, run_worker, booking_setup, adapters):
-    connect(client, run_worker, booking_setup, adapters)
-    body = book(client, booking_setup, 10, "pay_now").json()
-    client.post(f"/api/v1/bookings/{body['id']}/cancel", headers=booking_setup["tenant"]["headers"])
-    run_worker()
-    assert len(adapters.gateway.of("cancel_payment_intent")) == 1
-    assert not adapters.gateway.of("create_refund")
-
-
-# ------------------------------------------------------------------ pay_later / T-5h
-def pay_later_confirmed(client, run_worker, setup, adapters, payment_type="pay_later",
-                        remember=False) -> dict:
-    connect(client, run_worker, setup, adapters)
-    body = book(client, setup, 10, payment_type, remember).json()
-    assert body["payment"]["intent_type"] == "setup_intent"
-    si = {"id": "seti_1", "payment_method": "pm_card",
-          "metadata": {"booking_id": body["id"], "kind": "card_on_file"}}
-    stripe_event(client, run_worker, "setup_intent.succeeded", si)
-    return body
-
-
-def move_start(db_execute, booking_id: str, delta: timedelta) -> None:
-    db_execute(
-        "UPDATE bookings SET starts_at = now() + :d * interval '1 second', "
-        "ends_at = now() + :d * interval '1 second' + interval '1 hour' WHERE id = :id",
-        d=int(delta.total_seconds()), id=booking_id,
-    )
-
-
-def test_pay_later_confirms_on_setup_intent(client, run_worker, booking_setup, adapters):
-    body = pay_later_confirmed(client, run_worker, booking_setup, adapters)
-    got = fetch(client, booking_setup, body["id"])
-    assert got["status"] == "confirmed"
-    assert got["payment_status"] == "authorized"
-    assert not [c for c in adapters.gateway.of("create_payment_intent") if c.get("off_session")]
-
-
-class _Clock(datetime):
-    """``datetime`` stand-in so a 2030 visit can sit inside the five-hour window."""
-
-    frozen = datetime(2030, 1, 7, 6, 0, tzinfo=UTC)
-
-    @classmethod
-    def now(cls, tz=None):  # noqa: ARG003
-        return cls.frozen
-
-
-def test_pay_later_inside_five_hours_charges_the_fee_now(
-    client, run_worker, booking_setup, adapters, monkeypatch
-):
-    connect(client, run_worker, booking_setup, adapters)
-    monkeypatch.setattr("services.payments.service.datetime", _Clock)
-    resp = book(client, booking_setup, 10, "pay_later")
-    assert resp.status_code == 201, resp.text
-    body = resp.json()
-    assert body["payment"]["intent_type"] == "payment_intent"
-    assert Decimal(body["platform_fee_amount"]) == Decimal("2.60")
-    fee_calls = adapters.gateway.of("create_payment_intent")
-    assert len(fee_calls) == 1
-    assert fee_calls[0]["amount_minor"] == 260
-    assert fee_calls[0]["metadata"]["kind"] == "platform_fee"
-    assert fee_calls[0].get("off_session") is not True
-    assert not adapters.gateway.of("create_setup_intent")
-
-    pi = {"id": "pi_fee", "metadata": {"booking_id": body["id"], "kind": "platform_fee"}}
-    stripe_event(client, run_worker, "payment_intent.succeeded", pi)
-    got = fetch(client, booking_setup, body["id"])
-    assert got["status"] == "confirmed"
-    assert got["payment_status"] == "fee_paid"
-    # Already collected: the T-5h job must not charge it again.
-    assert client.app.state.services["payments"].charge_due_fees() == 0
-
-
-def test_failed_immediate_fee_cancels_booking(
-    client, run_worker, booking_setup, adapters, monkeypatch
-):
-    connect(client, run_worker, booking_setup, adapters)
-    monkeypatch.setattr("services.payments.service.datetime", _Clock)
-    body = book(client, booking_setup, 10, "cash").json()
-    pi = {"id": "pi_fee_fail", "metadata": {"booking_id": body["id"], "kind": "platform_fee"}}
-    stripe_event(client, run_worker, "payment_intent.payment_failed", pi)
-    got = fetch(client, booking_setup, body["id"])
-    assert got["status"] == "cancelled"
-    assert got["cancelled_by"] == "system"
-    assert got["cancellation_reason"] == "fee_payment_failed"
-    assert len(adapters.gateway.of("cancel_payment_intent")) == 1
-
-
-def test_fee_rule_five_hours_double_run_charges_once(client, run_worker, booking_setup, adapters,
-                                                     db_execute, db_query):
-    body = pay_later_confirmed(client, run_worker, booking_setup, adapters)
-    payments = client.app.state.services["payments"]
-
-    assert payments.charge_due_fees() == 0  # 2030: far away
-    move_start(db_execute, body["id"], timedelta(hours=6))
-    assert payments.charge_due_fees() == 0  # still outside the 5h window
-    move_start(db_execute, body["id"], timedelta(hours=4, minutes=59))
-    assert payments.charge_due_fees() == 1
-    assert payments.charge_due_fees() == 0  # second run: nothing left to charge
-
-    fee_calls = [c for c in adapters.gateway.of("create_payment_intent") if c.get("off_session")]
-    assert len(fee_calls) == 1
-    assert fee_calls[0]["amount_minor"] == 260
-    assert fee_calls[0]["idempotency_key"] == f"fee:{body['id']}"
-    assert fee_calls[0]["payment_method"] == "pm_card"
-    got = fetch(client, booking_setup, body["id"])
-    assert got["payment_status"] == "fee_paid" and got["status"] == "confirmed"
-    assert db_query("SELECT status FROM payment_transactions WHERE kind = 'platform_fee'") == [
-        ("succeeded",)
-    ]
-    # "only this service" (remember_card=False): the card is not kept
-    assert len(adapters.gateway.of("detach_payment_method")) == 1
-
-
-def test_remembered_card_is_not_detached(client, run_worker, booking_setup, adapters, db_execute):
-    body = pay_later_confirmed(client, run_worker, booking_setup, adapters, remember=True)
-    move_start(db_execute, body["id"], timedelta(hours=2))
-    client.app.state.services["payments"].charge_due_fees()
-    assert not adapters.gateway.of("detach_payment_method")
-
-
-@pytest.mark.parametrize("outcome", ["failed", "requires_action"])
-def test_failed_fee_cancels_booking(client, run_worker, booking_setup, adapters, db_execute,
-                                    email_sender, outcome):
-    body = pay_later_confirmed(client, run_worker, booking_setup, adapters, payment_type="cash")
-    adapters.gateway.fee_outcome = outcome
-    move_start(db_execute, body["id"], timedelta(hours=1))
-    client.app.state.services["payments"].charge_due_fees()
-    got = fetch(client, booking_setup, body["id"])
-    assert got["status"] == "cancelled"
-    assert got["cancelled_by"] == "system"
-    assert got["cancellation_reason"] == "fee_payment_failed"
-    assert "Your booking was cancelled" in [m.subject for m in email_sender.sent_messages]
-
-
-def test_cancel_after_fee_paid_refunds_the_fee(client, run_worker, booking_setup, adapters,
-                                               db_execute):
-    body = pay_later_confirmed(client, run_worker, booking_setup, adapters)
-    move_start(db_execute, body["id"], timedelta(hours=1))
-    client.app.state.services["payments"].charge_due_fees()
+    body = book(client, booking_setup, 10, "on_site").json()
+    save_card(client, run_worker, body["id"])
+    assert confirm(client, booking_setup, body["id"]).status_code == 200
     client.post(f"/api/v1/bookings/{body['id']}/cancel", headers=booking_setup["tenant"]["headers"])
     run_worker()
     refund = adapters.gateway.of("create_refund")
     assert len(refund) == 1
-    assert refund[0]["refund_application_fee"] is False  # a plain platform charge
+    assert refund[0]["refund_application_fee"] is False
+
+
+def test_confirm_without_a_card_is_409(client, run_worker, booking_setup, adapters):
+    connect(client, run_worker, booking_setup, adapters)
+    body = book(client, booking_setup, 10, "on_site").json()
+    resp = confirm(client, booking_setup, body["id"])
+    assert resp.status_code == 409
+    assert fetch(client, booking_setup, body["id"])["status"] == "held"
+    assert not adapters.gateway.of("create_payment_intent")
+
+
+def test_remembered_card_is_not_detached(client, run_worker, booking_setup, adapters):
+    connect(client, run_worker, booking_setup, adapters)
+    body = book(client, booking_setup, 10, "on_site", remember=True).json()
+    save_card(client, run_worker, body["id"])
+    assert confirm(client, booking_setup, body["id"]).status_code == 200
+    assert not adapters.gateway.of("detach_payment_method")
+
+
+@pytest.mark.parametrize("outcome", ["failed", "requires_action"])
+def test_failed_charge_cancels_the_booking(client, run_worker, booking_setup, adapters,
+                                           email_sender, outcome):
+    connect(client, run_worker, booking_setup, adapters)
+    body = book(client, booking_setup, 10, "prepaid").json()
+    save_card(client, run_worker, body["id"])
+    adapters.gateway.fee_outcome = outcome
+    resp = confirm(client, booking_setup, body["id"])
+    assert resp.status_code == 200, resp.text
+    got = resp.json()
+    assert got["status"] == "cancelled"
+    assert got["cancelled_by"] == "system"
+    assert got["cancellation_reason"] == "payment_failed"
+    assert "Your booking was cancelled" in [m.subject for m in email_sender.sent_messages]
+
+
+def test_charge_still_processing_stays_held_until_the_webhook(
+    client, run_worker, booking_setup, adapters
+):
+    connect(client, run_worker, booking_setup, adapters)
+    body = book(client, booking_setup, 10, "on_site").json()
+    save_card(client, run_worker, body["id"])
+    adapters.gateway.fee_outcome = "processing"
+    resp = confirm(client, booking_setup, body["id"])
+    assert resp.json()["status"] == "held"
+    assert resp.json()["payment_status"] == "fee_pending"
+    pi = {"id": "pi_later", "metadata": {"booking_id": body["id"], "kind": "platform_fee"}}
+    stripe_event(client, run_worker, "payment_intent.succeeded", pi)
+    stripe_event(client, run_worker, "payment_intent.succeeded", pi)  # redelivery
+    got = fetch(client, booking_setup, body["id"])
+    assert got["status"] == "confirmed"
+    assert got["payment_status"] == "fee_paid"
+
+
+def test_payment_that_lands_after_the_window_is_refunded(
+    client, run_worker, booking_setup, adapters, expire_hold
+):
+    connect(client, run_worker, booking_setup, adapters)
+    body = book(client, booking_setup, 10, "prepaid").json()
+    save_card(client, run_worker, body["id"])
+    adapters.gateway.fee_outcome = "processing"
+    assert confirm(client, booking_setup, body["id"]).json()["status"] == "held"
+    expire_hold(body["id"])
+    client.app.state.services["bookings"].expire_stale_holds()
+    assert fetch(client, booking_setup, body["id"])["status"] == "cancelled"
+    pi = {"id": "pi_late", "metadata": {"booking_id": body["id"], "kind": "full_payment"}}
+    stripe_event(client, run_worker, "payment_intent.succeeded", pi)
+    assert fetch(client, booking_setup, body["id"])["status"] == "cancelled"
+    assert fetch(client, booking_setup, body["id"])["payment_status"] == "refunded"
+    assert len(adapters.gateway.of("create_refund")) == 1
+
+
+def test_cancel_before_the_charge_does_not_refund(client, run_worker, booking_setup, adapters):
+    connect(client, run_worker, booking_setup, adapters)
+    body = book(client, booking_setup, 10, "prepaid").json()
+    client.post(f"/api/v1/bookings/{body['id']}/cancel", headers=booking_setup["tenant"]["headers"])
+    run_worker()
+    assert not adapters.gateway.of("cancel_payment_intent")
+    assert not adapters.gateway.of("create_refund")
 
 
 def test_setup_for_cancelled_booking_does_not_resurrect_it(client, run_worker, booking_setup,
                                                            adapters):
     connect(client, run_worker, booking_setup, adapters)
-    body = book(client, booking_setup, 10, "pay_later").json()
+    body = book(client, booking_setup, 10, "on_site").json()
     client.post(f"/api/v1/bookings/{body['id']}/cancel", headers=booking_setup["tenant"]["headers"])
     run_worker()
     si = {"id": "seti_2", "payment_method": "pm_x", "metadata": {"booking_id": body["id"]}}
@@ -341,13 +309,15 @@ def test_stripe_outage_aborts_booking(client, run_worker, booking_setup, adapter
     from services.exceptions import ExternalServiceError
 
     connect(client, run_worker, booking_setup, adapters)
+    original = adapters.gateway.create_setup_intent
 
     def boom(**kw):
         raise ExternalServiceError("down")
 
-    monkeypatch.setattr(adapters.gateway, "create_payment_intent", boom)
-    resp = book(client, booking_setup, 10, "pay_now")
+    monkeypatch.setattr(adapters.gateway, "create_setup_intent", boom)
+    resp = book(client, booking_setup, 10, "prepaid")
     assert resp.status_code == 502
     listed = client.get("/api/v1/bookings", headers=booking_setup["tenant"]["headers"]).json()["items"]
     assert [b["status"] for b in listed] == ["cancelled"]  # the slot is free again
-    assert book(client, booking_setup, 10, "pay_later").status_code == 201
+    monkeypatch.setattr(adapters.gateway, "create_setup_intent", original)
+    assert book(client, booking_setup, 10, "on_site").status_code == 201
