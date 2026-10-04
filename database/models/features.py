@@ -70,6 +70,7 @@ class SubscriptionRow(Base):
     )
     status: Mapped[str] = mapped_column(String(20), nullable=False)
     tier: Mapped[str] = mapped_column(String(40), nullable=False, default="standard")
+    # Legacy column. The bill is $20 + $5 per master + $1 per service, not a seat cap.
     included_personnel: Mapped[int] = mapped_column(Integer, nullable=False)
     trial_end: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     current_period_end: Mapped[datetime | None] = mapped_column(

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import uuid
+from collections.abc import Callable
 from datetime import UTC, date, datetime, time, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -27,6 +28,11 @@ class PersonnelService:
     ) -> None:
         self._orgs = organizations
         self._store = store
+        self._usage_sync: Callable[[str], None] | None = None
+
+    def set_usage_sync(self, sync: Callable[[str], None]) -> None:
+        """Called after a master is added or retired so the monthly bill can follow."""
+        self._usage_sync = sync
 
     def create(self, data: PersonnelCreate) -> Personnel:
         self._orgs.get(data.organization_id)
@@ -38,6 +44,7 @@ class PersonnelService:
             work_start=data.work_start,
             work_end=data.work_end,
         )
+        self._notify(data.organization_id)
         return self._to_domain(raw)
 
     def get(self, item_id: str, *, include_deleted: bool = False) -> Personnel:
@@ -73,8 +80,14 @@ class PersonnelService:
 
     def delete(self, item_id: str) -> None:
         """Retire a master; 409 while live future bookings exist (open question A.3)."""
+        existing = self.get(item_id)
         if not self._store.soft_delete(self._require_uuid(item_id)):
             raise NotFoundError("Personnel not found")
+        self._notify(existing.organization_id)
+
+    def _notify(self, organization_id: str) -> None:
+        if self._usage_sync is not None:
+            self._usage_sync(organization_id)
 
     def list_all(
         self,

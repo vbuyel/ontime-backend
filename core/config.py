@@ -57,18 +57,25 @@ class Settings(BaseSettings):
     smtp_timeout: int = 10
 
     # --- Phase 5: payments / billing (Stripe) ---
-    # Empty keys disable the integration: billing then runs in "local" mode (trial row,
-    # personnel limit) and every Stripe call fails with 503.
+    # Empty keys disable the integration: billing then runs in local trial mode
+    # and every Stripe call fails with 503.
     stripe_secret_key: str = ""
     stripe_webhook_secret: str = ""
-    stripe_subscription_price_id: str = ""  # per-master recurring price
-    stripe_ai_price_id: str = ""  # customer "AI Result" subscription
+    # Organization subscription: $20 base + $5 per master + $1 per service.
+    # All three Stripe prices are required before a subscription is created.
+    stripe_org_base_price_id: str = ""
+    stripe_org_personnel_price_id: str = ""
+    stripe_org_service_price_id: str = ""
+    stripe_ai_price_id: str = ""  # optional customer "AI Result" subscription, $5.99
     platform_fee_rate: Decimal = Decimal("0.035")
-    # User fee = max(floor, rate × price), in the service currency. The rule is
-    # 2.60 BYN, or 3.5% when that percent is greater than 2.60.
+    # Client fee per booking = max(floor, rate × price), in the service currency.
+    # The rule is 2.60 BYN, or 3.5% when that percent is greater than 2.60.
     platform_fee_floor: Decimal = Decimal("2.60")
+    org_base_amount: Decimal = Decimal("20.00")
+    org_personnel_amount: Decimal = Decimal("5.00")
+    org_service_amount: Decimal = Decimal("1.00")
+    ai_result_amount: Decimal = Decimal("5.99")
     subscription_trial_days: int = Field(default=14, ge=0)
-    default_included_personnel: int = Field(default=10, ge=1)
     overdue_deletion_days: int = Field(default=28, ge=1)
 
     # --- Google Calendar ---

@@ -1,4 +1,4 @@
-"""Phase 5 (5.3): subscriptions, the personnel limit, overdue scale, restrictions."""
+"""Organization subscription: $20 + $5 per master + $1 per service, and the overdue scale."""
 from __future__ import annotations
 
 import uuid
@@ -10,8 +10,19 @@ import pytest
 from test_payments import stripe_event
 
 from services.billing.penalty import penalty_percentage
+from services.billing.pricing import organization_quote
 
 DAY = "2030-01-07"
+
+
+def test_organization_quote():
+    quote = organization_quote(0, 0)
+    assert quote["monthly_amount"] == Decimal("20.00")
+    quote = organization_quote(2, 3)
+    assert quote["personnel_amount"] == Decimal("10.00")
+    assert quote["service_amount"] == Decimal("3.00")
+    assert quote["monthly_amount"] == Decimal("33.00")
+    assert quote["currency"] == "USD"
 
 
 @pytest.mark.parametrize(
@@ -54,7 +65,13 @@ def test_registration_starts_a_trial(client, run_worker, booking_setup):
     sub = subscription(client, booking_setup)
     assert sub["status"] == "trialing"
     assert sub["trial_end"] is not None
+    assert sub["currency"] == "USD"
+    assert Decimal(sub["base_amount"]) == Decimal("20.00")
     assert sub["personnel_count"] == 1
+    assert Decimal(sub["personnel_unit_amount"]) == Decimal("5.00")
+    assert sub["service_count"] == 1
+    assert Decimal(sub["service_unit_amount"]) == Decimal("1.00")
+    assert Decimal(sub["monthly_amount"]) == Decimal("26.00")
     assert sub["is_overdue"] is False
     assert sub["penalty_percentage"] == 0
 
@@ -64,38 +81,52 @@ def test_provisioning_with_stripe_creates_customer_and_subscription(
 ):
     from core.config import settings
 
-    monkeypatch.setattr(settings, "stripe_subscription_price_id", "price_seat")
+    monkeypatch.setattr(settings, "stripe_org_base_price_id", "price_base")
+    monkeypatch.setattr(settings, "stripe_org_personnel_price_id", "price_master")
+    monkeypatch.setattr(settings, "stripe_org_service_price_id", "price_service")
     tenant = make_tenant()
     run_worker()
     sub_call = adapters.gateway.of("create_subscription")[0]
-    assert sub_call["price_id"] == "price_seat"
-    assert sub_call["trial_days"] == 14  # A.10
-    assert sub_call["quantity"] == settings.default_included_personnel
+    assert sub_call["trial_days"] == 14
+    # A brand-new business has the administrator only: $20, no masters or services yet.
+    assert sub_call["items"] == [{"price_id": "price_base", "quantity": 1}]
     sub = subscription(client, {"tenant": tenant, "organization": tenant["organization"]})
     assert sub["status"] == "trialing"
+    assert Decimal(sub["monthly_amount"]) == Decimal("20.00")
 
 
-def test_personnel_limit_blocks_with_402(client, run_worker, booking_setup, make_personnel,
-                                         db_execute):
+def test_adding_a_master_raises_the_bill_and_syncs_stripe(
+    client, run_worker, booking_setup, adapters, monkeypatch, db_execute, db_query
+):
+    from core.config import settings
+
     run_worker()
-    db_execute("UPDATE subscriptions SET included_personnel = 1 WHERE organization_id = :o",
-               o=str(org_id(booking_setup)))
+    monkeypatch.setattr(settings, "stripe_org_base_price_id", "price_base")
+    monkeypatch.setattr(settings, "stripe_org_personnel_price_id", "price_master")
+    monkeypatch.setattr(settings, "stripe_org_service_price_id", "price_service")
+    make_billable(client, db_execute, booking_setup)
+    before = subscription(client, booking_setup)
+    assert Decimal(before["monthly_amount"]) == Decimal("26.00")
+
     resp = client.post(
         "/api/v1/personnel",
         json={"organization_id": booking_setup["organization"]["id"], "name": "Extra",
               "service_ids": [booking_setup["service"]["id"]]},
         headers=booking_setup["tenant"]["headers"],
     )
-    assert resp.status_code == 402
-    assert "upgrade" in resp.json()["detail"]
+    assert resp.status_code == 201, resp.text
+    after = subscription(client, booking_setup)
+    assert after["personnel_count"] == 2
+    assert Decimal(after["personnel_amount"]) == Decimal("10.00")
+    assert Decimal(after["monthly_amount"]) == Decimal("31.00")
+    synced = adapters.gateway.of("sync_subscription_items")
+    assert synced[-1]["items"] == [
+        {"price_id": "price_base", "quantity": 1},
+        {"price_id": "price_master", "quantity": 2},
+        {"price_id": "price_service", "quantity": 1},
+    ]
 
-
-def test_parallel_personnel_creation_respects_the_limit(client, run_worker, booking_setup,
-                                                        db_execute, db_query):
-    run_worker()
-    # one master exists; the plan allows exactly one more
-    db_execute("UPDATE subscriptions SET included_personnel = 2 WHERE organization_id = :o",
-               o=str(org_id(booking_setup)))
+    # Two more masters are both allowed: there is no seat cap.
     payload = {"organization_id": booking_setup["organization"]["id"], "name": "Racer",
                "service_ids": [booking_setup["service"]["id"]]}
 
@@ -105,9 +136,9 @@ def test_parallel_personnel_creation_respects_the_limit(client, run_worker, book
 
     with ThreadPoolExecutor(max_workers=2) as pool:
         codes = sorted(pool.map(create, range(2)))
-    assert codes == [201, 402]
+    assert codes == [201, 201]
     assert db_query("SELECT count(*) FROM personnel WHERE organization_id = :o AND deleted_at IS NULL",
-                    o=str(org_id(booking_setup)))[0][0] == 2
+                    o=str(org_id(booking_setup)))[0][0] == 4
 
 
 def test_invoice_lifecycle_from_webhooks(client, run_worker, booking_setup, db_execute):

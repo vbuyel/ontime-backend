@@ -82,9 +82,11 @@ class SqlPersonnelRepository(BaseSqlRepository):
 
     @staticmethod
     def _enforce_plan_limit(s: Session, organization_id: uuid.UUID) -> None:
-        """A.10: no masters beyond the plan. The subscription row is locked (``FOR UPDATE``)
-        so two concurrent inserts cannot both squeeze under the limit.
-        Organizations without a subscription row are not limited.
+        """Block new masters while the subscription is overdue.
+
+        There is no seat cap: each live master adds ``org_personnel_amount`` to the
+        monthly bill. The subscription row is locked so the overdue check and the
+        insert cannot race a status change.
         """
         sub = s.execute(
             select(SubscriptionRow)
@@ -95,18 +97,6 @@ class SqlPersonnelRepository(BaseSqlRepository):
             return
         if sub.status in ("past_due", "unpaid", "canceled"):
             raise PaymentRequiredError("The subscription is overdue; adding masters is blocked")
-        live = s.execute(
-            select(func.count())
-            .select_from(PersonnelRow)
-            .where(
-                PersonnelRow.organization_id == organization_id,
-                PersonnelRow.deleted_at.is_(None),
-            )
-        ).scalar_one()
-        if live >= sub.included_personnel:
-            raise PaymentRequiredError(
-                f"The plan includes {sub.included_personnel} masters; upgrade to add more"
-            )
 
     def get(self, item_id: uuid.UUID, include_deleted: bool = False) -> dict | None:
         with self._session() as s:

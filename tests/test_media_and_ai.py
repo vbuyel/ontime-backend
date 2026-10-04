@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import uuid
+from decimal import Decimal
 
 import pytest
 
@@ -149,6 +150,8 @@ def test_ai_requires_subscription_and_consent(client, make_customer_user, adapte
     subscribe(client, run_worker, user, adapters)
     status = client.get("/api/v1/ai/subscription", headers=user["headers"]).json()
     assert status["active"] is True
+    assert Decimal(status["price_amount"]) == Decimal("5.99")
+    assert status["currency"] == "USD"
     assert status["monthly_quota"] == 70
 
     no_consent = client.post(

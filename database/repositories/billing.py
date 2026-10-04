@@ -7,6 +7,7 @@ from typing import Any
 from sqlalchemy import select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
+from database.models.catalog import ServiceRow
 from database.models.features import InvoiceRow, SubscriptionRow
 from database.models.organization import OrganizationRow
 from database.models.personnel import PersonnelRow
@@ -121,6 +122,18 @@ class SqlBillingRepository(BaseSqlRepository):
                     select(PersonnelRow.id).where(
                         PersonnelRow.organization_id == organization_id,
                         PersonnelRow.deleted_at.is_(None),
+                    )
+                ).all()
+            )
+
+    def count_services(self, organization_id: uuid.UUID) -> int:
+        """Live catalogue services. A retired service stops costing $1."""
+        with self._session() as s:
+            return len(
+                s.execute(
+                    select(ServiceRow.id).where(
+                        ServiceRow.organization_id == organization_id,
+                        ServiceRow.deleted_at.is_(None),
                     )
                 ).all()
             )

@@ -114,6 +114,8 @@ class AiService:
         usage = self._store.usage(pk, datetime.now(UTC))
         return {
             "active": sub is not None,
+            "price_amount": settings.ai_result_amount,
+            "currency": "USD",
             "monthly_quota": settings.ai_monthly_quota,
             "used_this_month": usage["used_this_month"],
         }

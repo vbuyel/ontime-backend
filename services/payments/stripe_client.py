@@ -180,11 +180,11 @@ class StripeGateway:
 
     # --- subscriptions / invoices ---
     def create_subscription(  # type: ignore[no-untyped-def]
-        self, *, customer_id, price_id, quantity, trial_days, metadata, idempotency_key
+        self, *, customer_id, items, trial_days, metadata, idempotency_key
     ):
         params: dict[str, Any] = {
             "customer": customer_id,
-            "items": [{"price": price_id, "quantity": quantity}],
+            "items": [{"price": item["price_id"], "quantity": item["quantity"]} for item in items],
             "metadata": metadata,
             "payment_behavior": "default_incomplete" if not trial_days else "allow_incomplete",
         }
@@ -207,6 +207,37 @@ class StripeGateway:
             current_period_end=_ts(item_end or getattr(sub, "current_period_end", None)),
             trial_end=_ts(getattr(sub, "trial_end", None)),
         )
+
+    def sync_subscription_items(self, *, subscription_id, items, idempotency_key):  # type: ignore[no-untyped-def]
+        """Reconcile line items. A price with quantity 0 is omitted by the caller."""
+        try:
+            current = self._client.v1.subscriptions.retrieve(subscription_id)
+        except stripe.StripeError as exc:
+            raise self._wrap(exc) from exc
+        existing: dict[str, str] = {}
+        data = getattr(getattr(current, "items", None), "data", None) or []
+        for item in data:
+            price = item.price
+            price_id = price if isinstance(price, str) else str(price.id)
+            existing[price_id] = item.id
+        desired = {item["price_id"]: item["quantity"] for item in items}
+        payload: list[dict[str, Any]] = []
+        for price_id, quantity in desired.items():
+            if price_id in existing:
+                payload.append({"id": existing[price_id], "quantity": quantity})
+            else:
+                payload.append({"price": price_id, "quantity": quantity})
+        for price_id, item_id in existing.items():
+            if price_id not in desired:
+                payload.append({"id": item_id, "deleted": True})
+        try:
+            self._client.v1.subscriptions.update(
+                subscription_id,
+                params={"items": payload, "proration_behavior": "create_prorations"},
+                options=_opts(idempotency_key),
+            )
+        except stripe.StripeError as exc:
+            raise self._wrap(exc) from exc
 
     def create_invoice_item(  # type: ignore[no-untyped-def]
         self, *, customer_id, amount_minor, currency, description, idempotency_key

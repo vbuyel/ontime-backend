@@ -82,12 +82,21 @@ class PaymentGateway(Protocol):
         self,
         *,
         customer_id: str,
-        price_id: str,
-        quantity: int,
+        items: list[dict[str, Any]],
         trial_days: int,
         metadata: dict[str, str],
         idempotency_key: str,
     ) -> SubscriptionInfo: ...
+
+    def sync_subscription_items(
+        self,
+        *,
+        subscription_id: str,
+        items: list[dict[str, Any]],
+        idempotency_key: str,
+    ) -> None:
+        """Set the subscription's line items to ``items`` (``price_id``, ``quantity`` ≥ 1)."""
+        ...
 
     def create_invoice_item(
         self,

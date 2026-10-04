@@ -5,6 +5,7 @@ The only thing the caller supplies is the mail transport.
 """
 from __future__ import annotations
 
+import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Any
@@ -211,6 +212,12 @@ def build_services(email_sender: EmailSender, adapters: Adapters | None = None) 
         payments.require_online_payments(org_id)
 
     bookings.set_gate(booking_gate)
+
+    def sync_org_bill(org_id: str) -> None:
+        billing.sync_usage(uuid.UUID(org_id))
+
+    catalog.set_usage_sync(sync_org_bill)
+    personnel.set_usage_sync(sync_org_bill)
 
     # Handlers run ONLY in the relay (worker process), never inside a request, and
     # must be idempotent — see EventBus.

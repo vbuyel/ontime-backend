@@ -79,7 +79,7 @@ Collection endpoints return:
 | 200 / 201 / 202 / 204 | Success. 202 is a queued AI generation. |
 | 400 | Malformed webhook body, or an uncategorised domain error |
 | 401 | Missing or invalid token. `WWW-Authenticate: Bearer` |
-| 402 | Plan limit or unpaid subscription blocks the action |
+| 402 | Unpaid organization subscription, or a client action that needs AI Result |
 | 403 | Authenticated, wrong role, or a bad webhook signature (Viber, Telegram) |
 | 404 | Unknown id, or a resource in another organization |
 | 409 | Slot taken, illegal status change, duplicate phone or e-mail |
@@ -287,9 +287,13 @@ Mail is queued by the worker. This API does not send it.
 
 `admin` only. Card data never hits this API. Subscription state arrives through `POST /webhooks/stripe`.
 
+The organization pays monthly in USD: **$20** for the administrator, **$5** for each live master, **$1** for each live catalogue service. Adding or retiring a master or a service changes `monthly_amount` immediately and updates the Stripe subscription. There is no seat cap. A retired service stops costing $1; deactivating one does not.
+
+The client pays separately: the platform fee once per booking (in the service currency), and an optional AI Result subscription.
+
 | Method | Path | Result |
 | --- | --- | --- |
-| `GET` | `/billing/subscription` | `status` (`trialing`, `active`, `past_due`, `unpaid`, `canceled`), personnel usage, trial end, overdue days, penalty. Overdue scale: 0–6 days +20%, 7–13 +40%, 14–27 +60%, 28+ the organization is deleted. |
+| `GET` | `/billing/subscription` | `status` (`trialing`, `active`, `past_due`, `unpaid`, `canceled`), `base_amount`, `personnel_count` / `personnel_unit_amount` / `personnel_amount`, `service_count` / `service_unit_amount` / `service_amount`, `monthly_amount`, `currency` (`USD`), trial end, overdue days, penalty. Overdue scale: 0–6 days +20%, 7–13 +40%, 14–27 +60%, 28+ the organization is deleted. |
 | `GET` | `/billing/invoices` | List, not a cursor page. |
 | `POST` | `/billing/invoices/{id}/pay` | Charges the default payment method. |
 | `POST` | `/billing/payment-method` | 201 `{url}` — Stripe Checkout in setup mode. |
@@ -300,7 +304,7 @@ Mail is queued by the worker. This API does not send it.
 
 ## 14. AI Result
 
-`customer` only. Generation needs an active AI subscription. The monthly quota is `AI_MONTHLY_QUOTA` (default 70).
+`customer` only. Optional. The subscription is **$5.99** USD (`price_amount` on `GET /ai/subscription`, whether or not it is active). Generation needs that subscription. The monthly quota is `AI_MONTHLY_QUOTA` (default 70).
 
 | Method | Path | Result |
 | --- | --- | --- |

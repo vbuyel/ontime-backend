@@ -93,6 +93,9 @@ class FakeGateway:
             ),
         )
 
+    def sync_subscription_items(self, **kw: Any) -> None:
+        self._record("sync_subscription_items", **kw)
+
     def create_invoice_item(self, **kw: Any) -> str:
         self._record("create_invoice_item", **kw)
         return self._once(kw["idempotency_key"], lambda: f"ii_{uuid.uuid4().hex[:8]}")

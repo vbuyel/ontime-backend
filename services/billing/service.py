@@ -24,6 +24,7 @@ from services.payments.protocols import PaymentGateway
 from services.shared.events import DomainEvent
 
 from .penalty import penalty_percentage
+from .pricing import organization_quote
 
 if TYPE_CHECKING:
     from database.repositories.billing import SqlBillingRepository
@@ -75,11 +76,11 @@ class BillingService:
             return existing
 
         now = datetime.now(UTC)
-        limit = settings.default_included_personnel
         fields: dict[str, Any] = {
             "organization_id": organization_id,
             "status": "trialing",
-            "included_personnel": limit,
+            # Kept for the existing column. Billing is per master and per service, not a seat cap.
+            "included_personnel": 0,
             "trial_end": now + timedelta(days=settings.subscription_trial_days),
         }
         if self._stripe_ready():
@@ -91,8 +92,7 @@ class BillingService:
             )
             sub = self._gateway.create_subscription(
                 customer_id=customer,
-                price_id=settings.stripe_subscription_price_id,
-                quantity=limit,
+                items=self._stripe_items(organization_id),
                 trial_days=settings.subscription_trial_days,
                 metadata={"organization_id": str(organization_id), "kind": "business"},
                 idempotency_key=f"org-subscription:{organization_id}",
@@ -120,8 +120,54 @@ class BillingService:
 
     def _stripe_ready(self) -> bool:
         return bool(
-            getattr(self._gateway, "configured", True) and settings.stripe_subscription_price_id
+            getattr(self._gateway, "configured", True)
+            and settings.stripe_org_base_price_id
+            and settings.stripe_org_personnel_price_id
+            and settings.stripe_org_service_price_id
         )
+
+    def quote(self, organization_id: uuid.UUID) -> dict[str, Decimal | int | str]:
+        return organization_quote(
+            self._store.count_personnel(organization_id),
+            self._store.count_services(organization_id),
+        )
+
+    def sync_usage(self, organization_id: uuid.UUID) -> None:
+        """Push the current master and service counts to Stripe. Safe to call twice."""
+        sub = self._store.get_subscription(organization_id)
+        if sub is None or not sub["stripe_subscription_id"] or not self._stripe_ready():
+            return
+        quote = self.quote(organization_id)
+        try:
+            self._gateway.sync_subscription_items(
+                subscription_id=sub["stripe_subscription_id"],
+                items=self._stripe_items(organization_id),
+                idempotency_key=(
+                    f"org-usage:{organization_id}:{quote['personnel_count']}:{quote['service_count']}"
+                ),
+            )
+        except DomainError:
+            log.exception("billing.sync_failed", organization_id=str(organization_id))
+
+    def _stripe_items(self, organization_id: uuid.UUID) -> list[dict[str, Any]]:
+        """Line items with quantity at least 1. A zero count omits that price."""
+        quote = self.quote(organization_id)
+        items = [{"price_id": settings.stripe_org_base_price_id, "quantity": 1}]
+        if quote["personnel_count"]:
+            items.append(
+                {
+                    "price_id": settings.stripe_org_personnel_price_id,
+                    "quantity": quote["personnel_count"],
+                }
+            )
+        if quote["service_count"]:
+            items.append(
+                {
+                    "price_id": settings.stripe_org_service_price_id,
+                    "quantity": quote["service_count"],
+                }
+            )
+        return items
 
     # ------------------------------------------------------------------
     # Restrictions
@@ -149,12 +195,12 @@ class BillingService:
         pct = penalty_percentage(days) if overdue else 0
         base = invoice["base_amount"] if invoice else Decimal("0.00")
         penalty = money(base * pct / 100) if invoice else Decimal("0.00")
+        quote = self.quote(org)
         return {
             "organization_id": organization_id,
             "status": sub["status"],
             "tier": sub["tier"],
-            "included_personnel": sub["included_personnel"],
-            "personnel_count": self._store.count_personnel(org),
+            **quote,
             "trial_end": sub["trial_end"],
             "current_period_end": sub["current_period_end"],
             "is_overdue": overdue,

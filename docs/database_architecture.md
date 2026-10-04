@@ -177,7 +177,7 @@ An anonymised profile frees the number. `payment_transactions` use `ON DELETE RE
 | Table | Purpose |
 | --- | --- |
 | `payment_transactions` | One charge or refund. `kind` is `full_payment`, `platform_fee`, or `refund`. `idempotency_key` is unique. At most one succeeded non-refund row per `(booking_id, kind)`. |
-| `subscriptions` | One row per organization. Status `trialing | active | past_due | unpaid | canceled`. |
+| `subscriptions` | One row per organization. Status `trialing | active | past_due | unpaid | canceled`. The monthly amount is not stored: it is $20 + $5 per live master + $1 per live service. |
 | `invoices` | Platform invoices. Unique `stripe_invoice_id`. |
 | `stripe_events` | Webhook intake. Primary key is the Stripe event id, so delivery is idempotent. `processed_at` is set by the worker. |
 | `customer_subscriptions` | A customer's AI-plan subscription, mirrored from Stripe. |

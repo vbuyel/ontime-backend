@@ -1,6 +1,8 @@
 """AI Result API: customers visualise a service outcome (subscription + quota)."""
 from __future__ import annotations
 
+from decimal import Decimal
+
 from fastapi import APIRouter, Depends
 from pydantic import BaseModel
 
@@ -24,6 +26,16 @@ class UrlResponse(BaseModel):
     url: str
 
 
+class AiSubscriptionResponse(BaseModel):
+    """Optional. ``price_amount`` is what checkout charges when the client subscribes."""
+
+    active: bool
+    price_amount: Decimal
+    currency: str
+    monthly_quota: int
+    used_this_month: int
+
+
 @router.post("/subscription/checkout", response_model=UrlResponse)
 def subscription_checkout(
     user: CurrentUser = Depends(require_role(CUSTOMER)),
@@ -33,7 +45,7 @@ def subscription_checkout(
     return UrlResponse(url=ai.subscription_checkout(_customer_id(user)))
 
 
-@router.get("/subscription")
+@router.get("/subscription", response_model=AiSubscriptionResponse)
 def subscription_status(
     user: CurrentUser = Depends(require_role(CUSTOMER)),
     ai: AiService = Depends(get_ai_service),

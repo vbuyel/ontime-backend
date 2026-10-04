@@ -21,13 +21,23 @@ router = APIRouter(prefix="/billing", tags=["billing"])
 
 
 class SubscriptionStatusResponse(BaseModel):
-    """Overdue scale: 0-6 days +20 %, 7-13 +40 %, 14-27 +60 %, 28+ the organization is deleted."""
+    """Monthly bill is ``$20 + $5 × masters + $1 × services``.
+
+    Overdue scale: 0-6 days +20 %, 7-13 +40 %, 14-27 +60 %, 28+ the organization is deleted.
+    """
 
     organization_id: str
     status: str  # trialing | active | past_due | unpaid | canceled
     tier: str
-    included_personnel: int
+    currency: str
+    base_amount: Decimal
     personnel_count: int
+    personnel_unit_amount: Decimal
+    personnel_amount: Decimal
+    service_count: int
+    service_unit_amount: Decimal
+    service_amount: Decimal
+    monthly_amount: Decimal
     trial_end: datetime | None
     current_period_end: datetime | None
     is_overdue: bool

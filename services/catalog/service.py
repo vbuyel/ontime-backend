@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import uuid
+from collections.abc import Callable
 from typing import Any
 
 from services.exceptions import NotFoundError
@@ -21,6 +22,11 @@ class CatalogService:
     def __init__(self, organizations: OrganizationService, store: ServiceStore) -> None:
         self._orgs = organizations
         self._store = store
+        self._usage_sync: Callable[[str], None] | None = None
+
+    def set_usage_sync(self, sync: Callable[[str], None]) -> None:
+        """Called after a service is added or retired so the monthly bill can follow."""
+        self._usage_sync = sync
 
     def create(self, data: ServiceCreate) -> OfferedService:
         # Validate that the organization exists.
@@ -33,6 +39,7 @@ class CatalogService:
             cost=data.cost,
             currency=data.currency,
         )
+        self._notify(data.organization_id)
         return self._to_domain(raw)
 
     def get(self, item_id: str, *, include_deleted: bool = False) -> OfferedService:
@@ -58,12 +65,18 @@ class CatalogService:
 
     def delete(self, item_id: str) -> None:
         """Retire a service: no new bookings, existing ones (and their history) stay."""
+        existing = self.get(item_id)
         try:
             pk = uuid.UUID(item_id)
         except ValueError:
             raise NotFoundError("Service not found") from None
         if self._store.soft_delete(pk) is None:
             raise NotFoundError("Service not found")
+        self._notify(existing.organization_id)
+
+    def _notify(self, organization_id: str) -> None:
+        if self._usage_sync is not None:
+            self._usage_sync(organization_id)
 
     def list_all(
         self,

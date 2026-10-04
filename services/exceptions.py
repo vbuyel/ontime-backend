@@ -50,7 +50,7 @@ class ValidationError(DomainError):
 
 
 class PaymentRequiredError(DomainError):
-    """Raised when a plan limit / unpaid subscription blocks an action (HTTP 402)."""
+    """Raised when an unpaid subscription blocks an action (HTTP 402)."""
 
 
 class ExternalServiceError(DomainError):
