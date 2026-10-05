@@ -2,9 +2,11 @@
 
 Organization, monthly, USD:
 
-* ``org_base_amount`` — the administrator
-* ``org_personnel_amount`` — each live master
-* ``org_service_amount`` — each live catalogue service
+* ``org_base_amount`` — $15 for the administrator
+* ``org_personnel_amount`` — $3 for each live master
+* ``org_service_amount`` — $0.50 for each live catalogue service
+
+A catalogue service is billed once. It can be assigned to only one master.
 
 The client pays the platform fee once per booking (in the service currency) and
 may add an optional AI Result subscription at ``ai_result_amount`` USD.

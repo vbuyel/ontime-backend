@@ -17,11 +17,11 @@ DAY = "2030-01-07"
 
 def test_organization_quote():
     quote = organization_quote(0, 0)
-    assert quote["monthly_amount"] == Decimal("20.00")
+    assert quote["monthly_amount"] == Decimal("15.00")
     quote = organization_quote(2, 3)
-    assert quote["personnel_amount"] == Decimal("10.00")
-    assert quote["service_amount"] == Decimal("3.00")
-    assert quote["monthly_amount"] == Decimal("33.00")
+    assert quote["personnel_amount"] == Decimal("6.00")
+    assert quote["service_amount"] == Decimal("1.50")
+    assert quote["monthly_amount"] == Decimal("22.50")
     assert quote["currency"] == "USD"
 
 
@@ -66,12 +66,12 @@ def test_registration_starts_a_trial(client, run_worker, booking_setup):
     assert sub["status"] == "trialing"
     assert sub["trial_end"] is not None
     assert sub["currency"] == "USD"
-    assert Decimal(sub["base_amount"]) == Decimal("20.00")
+    assert Decimal(sub["base_amount"]) == Decimal("15.00")
     assert sub["personnel_count"] == 1
-    assert Decimal(sub["personnel_unit_amount"]) == Decimal("5.00")
+    assert Decimal(sub["personnel_unit_amount"]) == Decimal("3.00")
     assert sub["service_count"] == 1
-    assert Decimal(sub["service_unit_amount"]) == Decimal("1.00")
-    assert Decimal(sub["monthly_amount"]) == Decimal("26.00")
+    assert Decimal(sub["service_unit_amount"]) == Decimal("0.50")
+    assert Decimal(sub["monthly_amount"]) == Decimal("18.50")
     assert sub["is_overdue"] is False
     assert sub["penalty_percentage"] == 0
 
@@ -92,7 +92,7 @@ def test_provisioning_with_stripe_creates_customer_and_subscription(
     assert sub_call["items"] == [{"price_id": "price_base", "quantity": 1}]
     sub = subscription(client, {"tenant": tenant, "organization": tenant["organization"]})
     assert sub["status"] == "trialing"
-    assert Decimal(sub["monthly_amount"]) == Decimal("20.00")
+    assert Decimal(sub["monthly_amount"]) == Decimal("15.00")
 
 
 def test_adding_a_master_raises_the_bill_and_syncs_stripe(
@@ -106,19 +106,27 @@ def test_adding_a_master_raises_the_bill_and_syncs_stripe(
     monkeypatch.setattr(settings, "stripe_org_service_price_id", "price_service")
     make_billable(client, db_execute, booking_setup)
     before = subscription(client, booking_setup)
-    assert Decimal(before["monthly_amount"]) == Decimal("26.00")
+    assert Decimal(before["monthly_amount"]) == Decimal("18.50")
+
+    shared = client.post(
+        "/api/v1/personnel",
+        json={"organization_id": booking_setup["organization"]["id"], "name": "Taken",
+              "service_ids": [booking_setup["service"]["id"]]},
+        headers=booking_setup["tenant"]["headers"],
+    )
+    assert shared.status_code == 409
 
     resp = client.post(
         "/api/v1/personnel",
         json={"organization_id": booking_setup["organization"]["id"], "name": "Extra",
-              "service_ids": [booking_setup["service"]["id"]]},
+              "service_ids": []},
         headers=booking_setup["tenant"]["headers"],
     )
     assert resp.status_code == 201, resp.text
     after = subscription(client, booking_setup)
     assert after["personnel_count"] == 2
-    assert Decimal(after["personnel_amount"]) == Decimal("10.00")
-    assert Decimal(after["monthly_amount"]) == Decimal("31.00")
+    assert Decimal(after["personnel_amount"]) == Decimal("6.00")
+    assert Decimal(after["monthly_amount"]) == Decimal("21.50")
     synced = adapters.gateway.of("sync_subscription_items")
     assert synced[-1]["items"] == [
         {"price_id": "price_base", "quantity": 1},
@@ -128,7 +136,7 @@ def test_adding_a_master_raises_the_bill_and_syncs_stripe(
 
     # Two more masters are both allowed: there is no seat cap.
     payload = {"organization_id": booking_setup["organization"]["id"], "name": "Racer",
-               "service_ids": [booking_setup["service"]["id"]]}
+               "service_ids": []}
 
     def create(_):
         return client.post("/api/v1/personnel", json=payload,

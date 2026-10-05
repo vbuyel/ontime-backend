@@ -61,7 +61,7 @@ class Settings(BaseSettings):
     # and every Stripe call fails with 503.
     stripe_secret_key: str = ""
     stripe_webhook_secret: str = ""
-    # Organization subscription: $20 base + $5 per master + $1 per service.
+    # Organization subscription: $15 base + $3 per master + $0.50 per service.
     # All three Stripe prices are required before a subscription is created.
     stripe_org_base_price_id: str = ""
     stripe_org_personnel_price_id: str = ""
@@ -71,9 +71,9 @@ class Settings(BaseSettings):
     # Client fee per booking = max(floor, rate × price), in the service currency.
     # The rule is 2.60 BYN, or 3.5% when that percent is greater than 2.60.
     platform_fee_floor: Decimal = Decimal("2.60")
-    org_base_amount: Decimal = Decimal("20.00")
-    org_personnel_amount: Decimal = Decimal("5.00")
-    org_service_amount: Decimal = Decimal("1.00")
+    org_base_amount: Decimal = Decimal("15.00")
+    org_personnel_amount: Decimal = Decimal("3.00")
+    org_service_amount: Decimal = Decimal("0.50")
     ai_result_amount: Decimal = Decimal("5.99")
     subscription_trial_days: int = Field(default=14, ge=0)
     overdue_deletion_days: int = Field(default=28, ge=1)

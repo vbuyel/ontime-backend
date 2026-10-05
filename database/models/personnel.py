@@ -58,7 +58,7 @@ class PersonnelRow(Base):
 
 
 class PersonnelServiceRow(Base):
-    """Junction table: M:N between personnel and services (same org)."""
+    """A master performs many services. Each service belongs to one master."""
 
     __tablename__ = "personnel_services"
     __table_args__ = (
@@ -76,6 +76,11 @@ class PersonnelServiceRow(Base):
         ),
         Index("ix_personnel_services_service", "organization_id", "service_id"),
         Index("ix_personnel_services_service_id", "service_id"),
+        Index(
+            "uq_personnel_services_one_master",
+            "service_id",
+            unique=True,
+        ),
         Index("ix_personnel_services_service_personnel", "service_id", "personnel_id"),
     )
 

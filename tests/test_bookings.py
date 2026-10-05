@@ -183,6 +183,12 @@ def test_reschedule_moves_booking(client, booking_setup):
     assert body["held_until"] > booking["held_until"]
     assert body["confirm_until_msk"] > booking["confirm_until_msk"]
 
+    moved = client.post(
+        f"/api/v1/bookings/{booking['id']}/reschedule", json={"start": at(15)}
+    )
+    assert moved.status_code == 200, moved.text
+    assert moved.json()["start"].startswith(f"{DAY}T15:00:00")
+
 
 def test_reschedule_may_overlap_its_own_old_slot(client, booking_setup):
     booking = create_booking(client, booking_setup, at(10)).json()

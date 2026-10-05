@@ -67,6 +67,10 @@ class BookingCancel(BaseModel):
     reason: str | None = Field(default=None, max_length=500)
 
 
+class BookingReschedule(BaseModel):
+    start: datetime
+
+
 class Booking(BookingCreate):
     id: str
     organization_id: str

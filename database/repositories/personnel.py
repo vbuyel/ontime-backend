@@ -67,7 +67,8 @@ class SqlPersonnelRepository(BaseSqlRepository):
                     )
                 )
 
-            # Link personnel to services (same org, validated by composite FK).
+            # A catalogue service belongs to exactly one master.
+            self._ensure_single_master(s, service_ids, personnel_id)
             for sid in service_ids:
                 s.add(
                     PersonnelServiceRow(
@@ -97,6 +98,22 @@ class SqlPersonnelRepository(BaseSqlRepository):
             return
         if sub.status in ("past_due", "unpaid", "canceled"):
             raise PaymentRequiredError("The subscription is overdue; adding masters is blocked")
+
+    @staticmethod
+    def _ensure_single_master(
+        s: Session, service_ids: set[uuid.UUID], personnel_id: uuid.UUID
+    ) -> None:
+        """A catalogue service belongs to exactly one master."""
+        if not service_ids:
+            return
+        taken = s.execute(
+            select(PersonnelServiceRow.service_id).where(
+                PersonnelServiceRow.service_id.in_(service_ids),
+                PersonnelServiceRow.personnel_id != personnel_id,
+            )
+        ).first()
+        if taken is not None:
+            raise ConflictError("A service belongs to exactly one master")
 
     def get(self, item_id: uuid.UUID, include_deleted: bool = False) -> dict | None:
         with self._session() as s:
@@ -468,6 +485,7 @@ class SqlPersonnelRepository(BaseSqlRepository):
                 )
                 if known != added:
                     raise ValidationError("Unknown service for this organization")
+                self._ensure_single_master(s, added, personnel_id)
             removed = current - service_ids
             if removed:
                 self._ensure_no_future_bookings(s, personnel_id, removed)

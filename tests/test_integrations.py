@@ -59,10 +59,11 @@ def connect_google(client, user: dict, adapters) -> None:
 
 
 def test_connected_calendar_blocks_slots_and_a_failure_hides_that_master(
-    client, booking_setup, adapters, monkeypatch, make_personnel, make_staff
+    client, booking_setup, adapters, monkeypatch, make_personnel, make_staff, make_service
 ):
     enable_google(monkeypatch)
-    other = make_personnel(booking_setup["tenant"], [booking_setup["service"]["id"]])
+    other_service = make_service(booking_setup["tenant"])
+    other = make_personnel(booking_setup["tenant"], [other_service["id"]])
     staff = make_staff(booking_setup["tenant"], booking_setup["personnel"])
     connect_google(client, staff, adapters)
     adapters.google_api.calendar_events = [
@@ -74,10 +75,10 @@ def test_connected_calendar_blocks_slots_and_a_failure_hides_that_master(
         }
     ]
 
-    def starts(personnel_id: str) -> set[str]:
+    def starts(service_id: str, personnel_id: str) -> set[str]:
         resp = client.get(
             "/api/v1/availability",
-            params={"service_id": booking_setup["service"]["id"], "day": DAY},
+            params={"service_id": service_id, "day": DAY},
         )
         assert resp.status_code == 200, resp.text
         body = resp.json()
@@ -85,13 +86,15 @@ def test_connected_calendar_blocks_slots_and_a_failure_hides_that_master(
         assert "private" not in resp.text
         return {slot["start"][11:16] for slot in body if slot["personnel_id"] == personnel_id}
 
-    assert "10:00" not in starts(booking_setup["personnel"]["id"])
-    assert "09:00" in starts(booking_setup["personnel"]["id"])
-    assert "10:00" in starts(other["id"])
+    own = booking_setup["personnel"]["id"]
+    own_service = booking_setup["service"]["id"]
+    assert "10:00" not in starts(own_service, own)
+    assert "09:00" in starts(own_service, own)
+    assert "10:00" in starts(other_service["id"], other["id"])
 
     adapters.google_api.calendar_down = True
-    assert starts(booking_setup["personnel"]["id"]) == set()
-    assert "10:00" in starts(other["id"])
+    assert starts(own_service, own) == set()
+    assert "10:00" in starts(other_service["id"], other["id"])
 
 
 # ------------------------------------------------------------------ Google
@@ -179,10 +182,11 @@ def test_google_invalid_grant_disconnects_and_notifies(client, run_worker, booki
 
 
 def test_master_calendar_sees_only_own_bookings(client, run_worker, booking_setup, adapters,
-                                                monkeypatch, make_personnel, make_staff):
+                                                monkeypatch, make_personnel, make_staff, make_service):
     enable_google(monkeypatch)
     headers = booking_setup["tenant"]["headers"]
-    other = make_personnel(booking_setup["tenant"], [booking_setup["service"]["id"]])
+    other_service = make_service(booking_setup["tenant"])
+    other = make_personnel(booking_setup["tenant"], [other_service["id"]])
     staff = make_staff(booking_setup["tenant"], booking_setup["personnel"])
     connect_google(client, staff, adapters)
     status = client.get("/api/v1/integrations/google/status", headers=staff["headers"]).json()
@@ -192,7 +196,7 @@ def test_master_calendar_sees_only_own_bookings(client, run_worker, booking_setu
     assert len(adapters.google_api.events) == 1
     other_booking = client.post(
         "/api/v1/bookings",
-        json={"customer_id": booking_setup["customer"]["id"], "service_id": booking_setup["service"]["id"],
+        json={"customer_id": booking_setup["customer"]["id"], "service_id": other_service["id"],
               "personnel_id": other["id"], "start": at(12), "payment_type": "on_site"},
         headers=headers,
     )

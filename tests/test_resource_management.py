@@ -589,12 +589,14 @@ def test_no_delete_patch_or_put_stub_is_left(client):
 # ============================================================ 4.4 search
 def test_bookings_filters_and_start_time_order(client, booking_setup, make_customer, make_service, make_personnel):
     setup = booking_setup
-    other_master = make_personnel(setup["tenant"], [setup["service"]["id"]])
+    other_service = make_service(setup["tenant"])
+    other_master = make_personnel(setup["tenant"], [other_service["id"]])
     other_customer = make_customer(setup["tenant"])
 
     late = make_booking(client, setup, at(14))
     early = make_booking(client, setup, at(10))
-    third = make_booking(client, setup, at(11), personnel_id=other_master["id"], customer_id=other_customer["id"])
+    third = make_booking(client, setup, at(11), personnel_id=other_master["id"],
+                         service_id=other_service["id"], customer_id=other_customer["id"])
     confirm(client, early["id"])
     client.post(f"{API}/bookings/{late['id']}/cancel")
 
@@ -632,13 +634,14 @@ def test_bookings_cursor_follows_the_start_time_order(client, booking_setup):
 
 
 def test_bookings_filters_cannot_widen_the_scope(
-    client, booking_setup, make_staff, make_customer_user, make_customer, make_personnel
+    client, booking_setup, make_staff, make_customer_user, make_customer, make_personnel, make_service
 ):
     setup = booking_setup
     mine = make_staff(setup["tenant"], setup["personnel"])
-    other_master = make_personnel(setup["tenant"], [setup["service"]["id"]])
+    other_service = make_service(setup["tenant"])
+    other_master = make_personnel(setup["tenant"], [other_service["id"]])
     make_booking(client, setup, at(10))
-    theirs = make_booking(client, setup, at(12), personnel_id=other_master["id"])
+    theirs = make_booking(client, setup, at(12), personnel_id=other_master["id"], service_id=other_service["id"])
 
     staff_view = client.get(f"{API}/bookings", params={"personnel_id": other_master["id"]}, headers=mine["headers"])
     assert staff_view.json()["items"] == []

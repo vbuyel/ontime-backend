@@ -306,9 +306,9 @@ Mail is queued by the worker. This API does not send it.
 
 `admin` only. Card data never hits this API. Subscription state arrives through `POST /webhooks/stripe`.
 
-The organization pays monthly in USD: **$20** for the administrator, **$5** for each live master, **$1** for each live catalogue service. Adding or retiring a master or a service changes `monthly_amount` immediately and updates the Stripe subscription. There is no seat cap. A retired service stops costing $1; deactivating one does not.
+The organization pays monthly in USD: **$15** for the administrator, **$3** for each live master, **$0.50** for each live catalogue service. A catalogue service belongs to exactly one master. Adding or retiring a master or a service changes `monthly_amount` immediately and updates the Stripe subscription. There is no seat cap. A retired service stops costing $0.50; deactivating one does not.
 
-The client pays separately: the platform fee once per booking (in the service currency), and an optional AI Result subscription.
+The client pays separately: the platform fee (ПС) once per booked service, in the service currency, and an optional AI Result subscription.
 
 | Method | Path | Result |
 | --- | --- | --- |

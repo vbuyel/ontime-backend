@@ -21,7 +21,8 @@ def world(client, make_tenant, make_service, make_personnel, make_customer, make
     a = make_tenant()
     service = make_service(a)
     master = make_personnel(a, [service["id"]])
-    other_master = make_personnel(a, [service["id"]])
+    other_service = make_service(a)
+    other_master = make_personnel(a, [other_service["id"]])
     staff = make_staff(a, master)
     client_record = make_customer(a)
     b = make_tenant()
@@ -32,6 +33,7 @@ def world(client, make_tenant, make_service, make_personnel, make_customer, make
         "a": a,
         "b": b,
         "service": service,
+        "other_service": other_service,
         "service_b": service_b,
         "master": master,
         "other_master": other_master,
@@ -233,7 +235,8 @@ def test_customer_books_only_for_self_and_joins_client_base(client, world):
 
 
 def make_booking(client, world, hour=10, personnel=None):
-    resp = book(client, world, world["a"]["headers"], hour=hour, personnel=personnel)
+    service = world["other_service"] if personnel is not None and personnel["id"] == world["other_master"]["id"] else None
+    resp = book(client, world, world["a"]["headers"], hour=hour, personnel=personnel, service=service)
     assert resp.status_code == 201, resp.text
     return resp.json()
 

@@ -30,6 +30,7 @@ from services.bookings.models import (
     BookingCancel,
     BookingCreate,
     BookingCreated,
+    BookingReschedule,
     BookingStatus,
     CancelledBy,
     PaymentInstructions,
@@ -37,7 +38,7 @@ from services.bookings.models import (
 from services.bookings.service import BookingService
 from services.catalog.service import CatalogService
 from services.customers.service import CustomerService
-from services.exceptions import NotFoundError, PermissionDeniedError
+from services.exceptions import NotFoundError, PermissionDeniedError, ValidationError
 from services.pagination import DEFAULT_LIMIT, MAX_LIMIT, Page
 from services.payments.service import PaymentService
 from services.reviews.models import Review, ReviewCreate
@@ -227,12 +228,16 @@ def cancel_booking(
 @router.post("/{booking_id}/reschedule", response_model=Booking)
 def reschedule_booking(
     booking_id: uuid.UUID,
-    start: datetime,
+    start: datetime | None = None,
+    data: BookingReschedule | None = None,
     user: CurrentUser = Depends(require_role(CUSTOMER, ADMIN)),
     service: BookingService = Depends(get_booking_service),
 ) -> Booking:
+    when = start if start is not None else (data.start if data is not None else None)
+    if when is None:
+        raise ValidationError("start is required")
     _load_visible(service, user, str(booking_id))
-    return service.reschedule(str(booking_id), start)
+    return service.reschedule(str(booking_id), when)
 
 
 @router.delete("/{booking_id}", status_code=204)

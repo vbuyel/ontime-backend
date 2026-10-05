@@ -85,7 +85,7 @@ def test_portfolio_rejects_a_foreign_or_missing_or_fake_file(client, booking_set
 
 
 def test_portfolio_reorder_and_staff_scope(client, booking_setup, adapters, make_personnel,
-                                           make_staff):
+                                           make_staff, make_service):
     headers = booking_setup["tenant"]["headers"]
     pid = booking_setup["personnel"]["id"]
     ids = []
@@ -102,7 +102,7 @@ def test_portfolio_reorder_and_staff_scope(client, booking_setup, adapters, make
     order = [i["id"] for i in client.get(f"/api/v1/personnel/{pid}/portfolio").json()]
     assert order == [ids[1], ids[0]]
 
-    other = make_personnel(booking_setup["tenant"], [booking_setup["service"]["id"]])
+    other = make_personnel(booking_setup["tenant"], [make_service(booking_setup["tenant"])["id"]])
     staff = make_staff(booking_setup["tenant"], booking_setup["personnel"])
     denied = client.post(f"/api/v1/personnel/{other['id']}/portfolio/upload-url",
                          headers=staff["headers"], json={"content_type": "image/jpeg"})

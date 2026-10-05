@@ -142,7 +142,7 @@ An anonymised profile frees the number. `payment_transactions` use `ON DELETE RE
 
 | Table | Purpose | Notable columns |
 | --- | --- | --- |
-| `organizations` | Tenant root | `timezone`, `slot_step_minutes` (5/10/15/20/30/60), `min_lead_minutes`, `address` (JSONB, null until set), Stripe Connect flags, `deleted_at` |
+| `organizations` | Tenant root | `timezone`, `slot_step_minutes` (5/10/15/20/30/60), `min_lead_minutes`, `address` (JSONB, null until set), Stripe Connect flags, `deleted_at`. Monthly bill is $15 + $3 per live master + $0.50 per live service. |
 | `services` | Catalog item | `duration_minutes`, `cost`, `currency`, `version`, `active`, `deleted_at` |
 | `personnel` | Master | `bio`, `rating_avg`, `rating_count`, `deleted_at` |
 | `personnel_services` | Which master performs which service | PK `(organization_id, personnel_id, service_id)` |
