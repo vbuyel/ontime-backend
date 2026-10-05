@@ -58,6 +58,42 @@ def connect_google(client, user: dict, adapters) -> None:
     assert adapters.google_api.events == {}
 
 
+def test_connected_calendar_blocks_slots_and_a_failure_hides_that_master(
+    client, booking_setup, adapters, monkeypatch, make_personnel, make_staff
+):
+    enable_google(monkeypatch)
+    other = make_personnel(booking_setup["tenant"], [booking_setup["service"]["id"]])
+    staff = make_staff(booking_setup["tenant"], booking_setup["personnel"])
+    connect_google(client, staff, adapters)
+    adapters.google_api.calendar_events = [
+        {
+            "status": "confirmed",
+            "summary": "private",
+            "start": {"dateTime": f"{DAY}T10:00:00+00:00"},
+            "end": {"dateTime": f"{DAY}T11:00:00+00:00"},
+        }
+    ]
+
+    def starts(personnel_id: str) -> set[str]:
+        resp = client.get(
+            "/api/v1/availability",
+            params={"service_id": booking_setup["service"]["id"], "day": DAY},
+        )
+        assert resp.status_code == 200, resp.text
+        body = resp.json()
+        assert isinstance(body, list)
+        assert "private" not in resp.text
+        return {slot["start"][11:16] for slot in body if slot["personnel_id"] == personnel_id}
+
+    assert "10:00" not in starts(booking_setup["personnel"]["id"])
+    assert "09:00" in starts(booking_setup["personnel"]["id"])
+    assert "10:00" in starts(other["id"])
+
+    adapters.google_api.calendar_down = True
+    assert starts(booking_setup["personnel"]["id"]) == set()
+    assert "10:00" in starts(other["id"])
+
+
 # ------------------------------------------------------------------ Google
 def test_google_connect_needs_configuration(client, booking_setup):
     resp = client.get("/api/v1/integrations/google/connect", headers=booking_setup["tenant"]["headers"])

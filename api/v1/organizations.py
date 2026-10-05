@@ -45,10 +45,10 @@ def update_my_organization(
     user: CurrentUser = Depends(require_role(ADMIN)),
     service: OrganizationService = Depends(get_organization_service),
 ) -> Organization:
-    """Partially update the caller's organization: name, timezone, slot step, minimum lead time.
+    """Partially update the caller's organization: name, timezone, slot step, minimum lead time, address.
 
-    Only the fields that are sent change. Existing bookings are stored in UTC and are
-    not moved when the timezone changes.
+    Only the fields that are sent change. ``address: null`` clears the address. Existing
+    bookings are stored in UTC and are not moved when the timezone changes.
     """
     return service.update(tenant_id(user), data.changes())
 
@@ -58,7 +58,7 @@ def get_organization(
     organization_id: uuid.UUID,
     service: OrganizationService = Depends(get_organization_service),
 ) -> Organization:
-    """Public storefront data (name, timezone, slot settings) of an organization."""
+    """Public storefront data (name, timezone, address, slot settings) of an organization."""
     return service.get(str(organization_id))
 
 

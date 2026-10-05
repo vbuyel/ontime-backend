@@ -38,6 +38,7 @@ from services.analytics import AnalyticsService
 from services.audit import AuditService
 from services.auth import AuthService
 from services.availability import AvailabilityService, Slot
+from services.availability.models import CalendarUnavailable
 from services.billing.service import BillingService
 from services.bookings import BookingService
 from services.catalog import CatalogService
@@ -46,9 +47,11 @@ from services.email import EmailService
 from services.email.protocols import EmailSender
 from services.integrations import IntegrationService
 from services.integrations.google import (
+    GoogleApiError,
     GoogleCalendarApi,
     GoogleCalendarService,
     HttpGoogleCalendarApi,
+    InvalidGrant,
 )
 from services.messaging.telegram import HttpTelegramApi, TelegramApi, TelegramSupportService
 from services.messaging.viber import HttpViberSender, ViberSender, ViberService
@@ -218,6 +221,14 @@ def build_services(email_sender: EmailSender, adapters: Adapters | None = None) 
 
     catalog.set_usage_sync(sync_org_bill)
     personnel.set_usage_sync(sync_org_bill)
+
+    def external_busy(personnel_id: str, start: datetime, end: datetime, tz: Any):
+        try:
+            return google.external_busy(personnel_id, start, end, tz)
+        except (GoogleApiError, InvalidGrant, PermissionError) as exc:
+            raise CalendarUnavailable(str(exc)) from exc
+
+    availability.set_external_busy(external_busy)
 
     # Handlers run ONLY in the relay (worker process), never inside a request, and
     # must be idempotent — see EventBus.

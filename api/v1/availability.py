@@ -19,5 +19,12 @@ def list_slots(
     day: date = Query(description="Calendar day in the organization's timezone"),
     service: AvailabilityService = Depends(get_availability_service),
 ) -> list[Slot]:
-    """Free slots of a day; times carry the organization's UTC offset."""
+    """Free slots of a day in the organization's timezone.
+
+    Working hours, schedule exceptions, existing bookings, the past, ``min_lead_minutes``,
+    and — when the master connected Google Calendar — that calendar's busy time are all
+    applied here. Raw calendar events are not returned. A master without a calendar still
+    gets slots. If their calendar is connected but Google cannot be read, that master is
+    omitted for the day.
+    """
     return service.slots(str(service_id), day)

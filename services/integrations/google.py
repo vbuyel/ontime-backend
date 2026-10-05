@@ -16,9 +16,10 @@ import hashlib
 import secrets
 import uuid
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 from typing import TYPE_CHECKING, Any, Protocol
 from urllib.parse import urlencode
+from zoneinfo import ZoneInfo
 
 import httpx
 
@@ -72,6 +73,11 @@ class GoogleCalendarApi(Protocol):
         """``False`` when the event does not exist."""
         ...
     def delete_event(self, access_token: str, event_id: str) -> None: ...
+    def list_events(
+        self, access_token: str, time_min: datetime, time_max: datetime
+    ) -> list[dict[str, Any]]:
+        """Events overlapping ``[time_min, time_max)``. Titles stay inside this process."""
+        ...
 
 
 class HttpGoogleCalendarApi:
@@ -147,6 +153,61 @@ class HttpGoogleCalendarApi:
             raise PermissionError("access token rejected")
         if resp.status_code >= 300:
             raise GoogleApiError(f"delete answered {resp.status_code}")
+
+    def list_events(
+        self, access_token: str, time_min: datetime, time_max: datetime
+    ) -> list[dict[str, Any]]:
+        items: list[dict[str, Any]] = []
+        page: str | None = None
+        for _ in range(10):
+            params: dict[str, str] = {
+                "timeMin": time_min.astimezone(UTC).isoformat(),
+                "timeMax": time_max.astimezone(UTC).isoformat(),
+                "singleEvents": "true",
+                "orderBy": "startTime",
+                "maxResults": "250",
+                "showDeleted": "false",
+            }
+            if page:
+                params["pageToken"] = page
+            try:
+                resp = self._http.get(EVENTS_URL, params=params, headers=self._auth(access_token))
+            except httpx.HTTPError as exc:
+                raise GoogleApiError("calendar request failed") from exc
+            if resp.status_code == 401:
+                raise PermissionError("access token rejected")
+            if resp.status_code >= 300:
+                raise GoogleApiError(f"list answered {resp.status_code}")
+            body = resp.json()
+            items.extend(body.get("items") or [])
+            page = body.get("nextPageToken")
+            if not page:
+                break
+        return items
+
+
+def _busy_windows(events: list[dict[str, Any]], tz: ZoneInfo) -> list[tuple[datetime, datetime]]:
+    """Opaque, non-cancelled events as UTC intervals. Titles are discarded."""
+    windows: list[tuple[datetime, datetime]] = []
+    for event in events:
+        if event.get("status") == "cancelled" or event.get("transparency") == "transparent":
+            continue
+        start = _google_bound(event.get("start") or {}, tz)
+        end = _google_bound(event.get("end") or {}, tz)
+        if start is not None and end is not None and end > start:
+            windows.append((start, end))
+    return windows
+
+
+def _google_bound(value: dict[str, Any], tz: ZoneInfo) -> datetime | None:
+    if stamp := value.get("dateTime"):
+        parsed = datetime.fromisoformat(stamp)
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=tz)
+        return parsed.astimezone(UTC)
+    if day := value.get("date"):
+        return datetime.combine(date.fromisoformat(day), time.min, tz).astimezone(UTC)
+    return None
 
 
 def event_id_for(booking_id: str, token_id: uuid.UUID) -> str:
@@ -238,6 +299,29 @@ class GoogleCalendarService:
 
     def disconnect(self, user_id: str) -> None:
         self._store.delete_by_user(uuid.UUID(user_id))
+
+    def external_busy(
+        self, personnel_id: str, start: datetime, end: datetime, tz: ZoneInfo
+    ) -> list[tuple[datetime, datetime]] | None:
+        """Busy windows on this master's own calendar.
+
+        ``None`` when that master has not connected a calendar. Raises when the
+        calendar is connected but Google cannot be read.
+        """
+        token = self._store.get_personal(uuid.UUID(personnel_id))
+        if token is None:
+            return None
+        try:
+            access = self._access_token(token)
+            try:
+                raw = self._api.list_events(access, start, end)
+            except PermissionError:
+                access = self._access_token(token, force=True)
+                raw = self._api.list_events(access, start, end)
+        except InvalidGrant:
+            self._disconnect_revoked(token)
+            raise
+        return _busy_windows(raw, tz)
 
     # ------------------------------------------------------------------
     # Event handler (worker)

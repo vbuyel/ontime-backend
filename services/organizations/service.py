@@ -8,7 +8,7 @@ from typing import Any
 from services.exceptions import NotFoundError
 from services.pagination import DEFAULT_LIMIT, Page
 
-from .models import Organization, OrganizationCreate, OrganizationSettingsUpdate
+from .models import Address, Organization, OrganizationCreate, OrganizationSettingsUpdate
 from .protocols import OrganizationStore
 
 
@@ -83,4 +83,5 @@ class OrganizationService:
             timezone=raw["timezone"],
             slot_step_minutes=raw.get("slot_step_minutes", 15),
             min_lead_minutes=raw.get("min_lead_minutes", 0),
+            address=Address.model_validate(raw["address"]) if raw.get("address") else None,
         )

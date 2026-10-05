@@ -8,7 +8,7 @@ from decimal import Decimal
 from typing import Any
 
 from services.ai.provider import GeneratedImage, PromptRejected
-from services.integrations.google import InvalidGrant, TokenSet
+from services.integrations.google import GoogleApiError, InvalidGrant, TokenSet
 from services.payments.protocols import Intent, InvalidSignature, InvoiceInfo, SubscriptionInfo
 
 VALID_SIGNATURE = "valid-signature"
@@ -156,6 +156,8 @@ class FakeGoogleApi:
         self.valid_access = "access-1"
         self.refresh_result: Any = TokenSet("access-2", None, 3600)
         self.invalid_grant = False
+        self.calendar_events: list[dict[str, Any]] = []
+        self.calendar_down = False
 
     def exchange_code(self, code: str) -> TokenSet:
         if code == "bad":
@@ -192,6 +194,12 @@ class FakeGoogleApi:
         self._check(access_token)
         self.log.append(("delete", access_token, event_id))
         self.events.pop(event_id, None)
+
+    def list_events(self, access_token: str, time_min: datetime, time_max: datetime) -> list[dict[str, Any]]:
+        self._check(access_token)
+        if self.calendar_down:
+            raise GoogleApiError("down")
+        return list(self.calendar_events)
 
 
 class FakeViber:

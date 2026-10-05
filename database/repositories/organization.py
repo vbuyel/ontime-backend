@@ -41,6 +41,7 @@ class SqlOrganizationRepository(BaseSqlRepository):
             "timezone": row.timezone,
             "slot_step_minutes": row.slot_step_minutes,
             "min_lead_minutes": row.min_lead_minutes,
+            "address": row.address,
             "created_at": row.created_at,
         }
 
@@ -60,7 +61,7 @@ class SqlOrganizationRepository(BaseSqlRepository):
             row = s.get(OrganizationRow, item_id, with_for_update=True)
             if row is None or row.deleted_at is not None:
                 return None
-            for field in ("name", "timezone", "slot_step_minutes", "min_lead_minutes"):
+            for field in ("name", "timezone", "slot_step_minutes", "min_lead_minutes", "address"):
                 if field in changes:
                     setattr(row, field, changes[field])
             s.flush()

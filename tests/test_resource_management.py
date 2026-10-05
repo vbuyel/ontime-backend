@@ -77,6 +77,45 @@ def test_patch_my_organization_rejects_bad_input(client, make_tenant, body):
     assert resp.status_code == 422
 
 
+def test_patch_my_organization_saves_and_clears_address(client, make_tenant):
+    tenant = make_tenant()
+    headers = tenant["headers"]
+    org_id = tenant["organization"]["id"]
+    assert client.get(f"{API}/organizations/{org_id}").json()["address"] is None
+    assert client.get(f"{API}/organizations", headers=headers).json()["items"][0]["address"] is None
+
+    saved = client.patch(
+        f"{API}/organizations/me",
+        json={
+            "address": {
+                "country": "by",
+                "city": "Минск",
+                "street": "ул. Немига",
+                "building": "5",
+                "postal_code": "220004",
+            }
+        },
+        headers=headers,
+    )
+    assert saved.status_code == 200, saved.text
+    address = saved.json()["address"]
+    assert address["country"] == "BY"
+    assert address["region"] is None and address["apartment"] is None
+    assert address["formatted"] == "ул. Немига, 5, Минск, 220004"
+    assert client.patch(
+        f"{API}/organizations/{org_id}/settings",
+        json={"slot_step_minutes": 30},
+        headers=headers,
+    ).json()["address"] == address
+
+    cleared = client.patch(f"{API}/organizations/me", json={"address": None}, headers=headers)
+    assert cleared.status_code == 200
+    assert cleared.json()["address"] is None
+    assert client.patch(
+        f"{API}/organizations/me", json={"address": {"country": "Belarus"}}, headers=headers
+    ).status_code == 422
+
+
 def test_patch_my_organization_is_admin_only(client, booking_setup, make_staff, make_customer_user):
     staff = make_staff(booking_setup["tenant"], booking_setup["personnel"])
     customer = make_customer_user()

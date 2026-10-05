@@ -81,6 +81,17 @@ class SqlGoogleTokenRepository(BaseSqlRepository):
             ).scalar_one_or_none()
             return _tok(row) if row else None
 
+    def get_personal(self, personnel_id: uuid.UUID) -> dict | None:
+        """The master's own calendar. The business calendar (``personnel_id`` null) is not it."""
+        with self._session() as s:
+            row = s.execute(
+                select(GoogleOAuthTokenRow).where(
+                    GoogleOAuthTokenRow.personnel_id == personnel_id,
+                    GoogleOAuthTokenRow.revoked_at.is_(None),
+                )
+            ).scalar_one_or_none()
+            return _tok(row) if row else None
+
     def list_for_booking(self, organization_id: uuid.UUID, personnel_id: uuid.UUID) -> list[dict]:
         """A.12: the business calendar (admin, ``personnel_id IS NULL``) sees every master, a
         master's own calendar only that master's bookings."""

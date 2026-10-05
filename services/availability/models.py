@@ -4,6 +4,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from datetime import datetime
 from typing import Protocol
+from zoneinfo import ZoneInfo
 
 from pydantic import BaseModel
 
@@ -12,6 +13,10 @@ class Slot(BaseModel):
     personnel_id: str
     start: datetime
     end: datetime
+
+
+class CalendarUnavailable(Exception):
+    """The master's calendar is connected, but its busy time could not be read."""
 
 
 class GetOccupiedIntervals(Protocol):
@@ -27,3 +32,19 @@ class GetOccupiedIntervals(Protocol):
 
 
 Clock = Callable[[], datetime]
+
+
+class ExternalBusy(Protocol):
+    """Busy windows from a master's own calendar.
+
+    ``None`` means that master has no calendar connected. Raise
+    ``CalendarUnavailable`` when it is connected but cannot be read.
+    """
+
+    def __call__(
+        self,
+        personnel_id: str,
+        start: datetime,
+        end: datetime,
+        tz: ZoneInfo,
+    ) -> list[tuple[datetime, datetime]] | None: ...

@@ -11,7 +11,7 @@ from services.organizations.service import OrganizationService
 from services.personnel.models import Personnel
 from services.personnel.service import PersonnelService
 
-from .models import Clock, GetOccupiedIntervals, Slot
+from .models import CalendarUnavailable, Clock, ExternalBusy, GetOccupiedIntervals, Slot
 
 
 def _utc_now() -> datetime:
@@ -41,6 +41,11 @@ class AvailabilityService:
         self.organizations = organizations
         self._get_occupied_intervals = get_occupied_intervals
         self._clock = clock
+        self._external_busy: ExternalBusy | None = None
+
+    def set_external_busy(self, lookup: ExternalBusy) -> None:
+        """Late-bound Google Calendar occupancy. Wired after the calendar service exists."""
+        self._external_busy = lookup
 
     # ------------------------------------------------------------------
     # Public API
@@ -79,6 +84,9 @@ class AvailabilityService:
         earliest = self._earliest_start(org)
         result: list[Slot] = []
         for resource in eligible:
+            external = self._external_intervals(resource.id, day_start, day_end, tz)
+            if external is None:
+                continue  # calendar is connected, but Google could not be read
             result.extend(
                 self._resource_slots(
                     resource,
@@ -87,10 +95,22 @@ class AvailabilityService:
                     length,
                     timedelta(minutes=org.slot_step_minutes),
                     earliest,
-                    occupied_map.get(resource.id, []),
+                    occupied_map.get(resource.id, []) + external,
                 )
             )
         return result
+
+    def _external_intervals(
+        self, personnel_id: str, start: datetime, end: datetime, tz: ZoneInfo
+    ) -> list[tuple[datetime, datetime]] | None:
+        """Busy windows to subtract. ``None`` means skip this master for the day."""
+        if self._external_busy is None:
+            return []
+        try:
+            busy = self._external_busy(personnel_id, start, end, tz)
+        except CalendarUnavailable:
+            return None
+        return busy or []
 
     def require_slot(
         self,
