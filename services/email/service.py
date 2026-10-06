@@ -84,7 +84,7 @@ class EmailService:
         
         message = EmailMessage(
             to_email=to_email,
-            subject="Welcome to On Time!",
+            subject="Welcome to OnTime!",
             html_body=html
         )
         
@@ -122,7 +122,7 @@ class EmailService:
 
         message = EmailMessage(
             to_email=to_email,
-            subject="You have been invited to On Time",
+            subject="You have been invited to OnTime",
             html_body=html,
         )
 
@@ -170,7 +170,7 @@ class EmailService:
             )
         if template == EmailTemplate.NOTICE:
             return self.send_notice(
-                to_email, str(context.get("subject", "On Time")), str(context.get("message", ""))
+                to_email, str(context.get("subject", "OnTime")), str(context.get("message", ""))
             )
         return self.send_booking_notification(to_email, dict(context), template)
 

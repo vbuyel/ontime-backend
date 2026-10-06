@@ -2,6 +2,7 @@
 <html>
 <head>
     <meta charset="utf-8">
+    <meta name="status" content="Booking Confirmed">
     <style>
         body { font-family: Arial, sans-serif; line-height: 1.6; color: #333; }
         .container { max-width: 600px; margin: 0 auto; padding: 20px; border: 1px solid #ddd; border-radius: 5px; }
@@ -13,22 +14,22 @@
 <body>
     <div class="container">
         <div class="header">
-            <h2>Booking Confirmed</h2>
+            <h2>Бронирование подтверждено</h2>
         </div>
         <div class="content">
-            <p>Dear {customer_name},</p>
-            <p>Your booking has been successfully confirmed. Here are the details:</p>
+            <p>Здравствуйте, {customer_name}!</p>
+            <p>Ваша запись успешно подтверждена. Детали записи:</p>
             <ul>
-                <li><strong>Service:</strong> {service_name}</li>
-                <li><strong>Personnel:</strong> {personnel_name}</li>
-                <li><strong>Date:</strong> {date}</li>
-                <li><strong>Time:</strong> {time}</li>
-                <li><strong>Booking ID:</strong> {booking_id}</li>
+                <li><strong>Услуга:</strong> {service_name}</li>
+                <li><strong>Специалист:</strong> {personnel_name}</li>
+                <li><strong>Дата:</strong> {date}</li>
+                <li><strong>Время:</strong> {time}</li>
+                <li><strong>Номер записи:</strong> {booking_id}</li>
             </ul>
-            <p>We look forward to seeing you!</p>
+            <p>Ждём вас!</p>
         </div>
         <div class="footer">
-            <p>&copy; On Time App. All rights reserved.</p>
+            <p>&copy; OnTime. Все права защищены.</p>
         </div>
     </div>
 </body>
