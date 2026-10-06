@@ -2,7 +2,7 @@
 
 Money rules:
 
-* The user fee is ``platform_fee_floor`` (2.60) in the service currency, or
+* The user fee is ``platform_fee_floor`` (1.00 BYN) in the service currency, or
   ``platform_fee_rate`` (3.5%) when that percent is greater than the floor.
 * The client chooses ``on_site`` or ``prepaid`` when booking. A SetupIntent saves
   the card. That save is not a payment.
@@ -27,6 +27,12 @@ from services.shared.events import DomainEvent
 
 from .money import money, to_minor, user_fee
 from .protocols import PaymentGateway, PaymentStore
+from .scenarios import (
+    DEFAULT_ACQUIRING_RATE,
+    PaymentBreakdown,
+    PaymentScenario,
+    calculate_payment_breakdown,
+)
 
 if TYPE_CHECKING:
     from services.bookings.service import BookingService
@@ -62,6 +68,22 @@ class PaymentService:
         amount = money(service_amount)
         fee = user_fee(amount, settings.platform_fee_rate, settings.platform_fee_floor)
         return fee, money(amount + fee)
+
+    @staticmethod
+    def quote_breakdown(
+        service_amount: Decimal | float,
+        scenario: PaymentScenario | str = PaymentScenario.SCENARIO_A,
+        acquiring_rate: Decimal = DEFAULT_ACQUIRING_RATE,
+        currency: str = "BYN",
+    ) -> PaymentBreakdown:
+        """Detailed breakdown for Scenario A (Platform fee only) or Scenario B (Split payment)."""
+        return calculate_payment_breakdown(
+            service_amount=service_amount,
+            scenario=scenario,
+            acquiring_rate=acquiring_rate,
+            currency=currency,
+        )
+
 
     def require_online_payments(self, organization_id: uuid.UUID) -> None:
         org = self._store.get_organization_stripe(organization_id)

@@ -123,3 +123,12 @@ def connect_status(
     service: BillingService = Depends(get_billing_service),
 ) -> dict:
     return service.connect_status(tenant_id(user))
+
+
+@router.get("/pricing-rules")
+def get_pricing_rules() -> dict:
+    """Complete platform financial structure (organization subscriptions & client payment scenarios)."""
+    from services.billing.pricing import pricing_manifest
+
+    return pricing_manifest()
+

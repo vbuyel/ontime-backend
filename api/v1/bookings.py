@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import uuid
 from datetime import datetime
+from decimal import Decimal
 
 from fastapi import APIRouter, Depends, Query
 
@@ -113,6 +114,23 @@ def create_booking(
         )
         result.payment_status = "pending"
     return result
+
+
+@router.get("/quote")
+def quote_payment_scenario(
+    service_amount: Decimal = Query(..., ge=0, description="Service cost"),
+    scenario: str = Query(default="on_site", description="on_site (Scenario A) or prepaid (Scenario B)"),
+    currency: str = Query(default="BYN"),
+    payments: PaymentService = Depends(get_payment_service),
+) -> dict:
+    """Preview payment economics and split receiver parameters for Scenario A or B."""
+    breakdown = payments.quote_breakdown(
+        service_amount=service_amount,
+        scenario=scenario,
+        currency=currency,
+    )
+    return breakdown.model_dump()
+
 
 
 @router.get("", response_model=Page[Booking])
