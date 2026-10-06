@@ -1,7 +1,26 @@
+"""On Time API entrypoint.
+
+AI Camera live stream is always mounted (no JWT):
+
+  WS  /stream          — frontend AI Camera (``image`` + ``prompt`` JSON)
+  GET /camera/health   — pipeline mode (passthrough | styled)
+
+Styled frames need the optional dependency group:
+
+  uv sync --group realtime-camera
+  export GOOGLE_API_KEY=...   # optional Gemini prompt enrichment
+
+Frontend default: ``ws://localhost:8000/stream``
+  (or ``VITE_AI_CAMERA_WS_URL``).
+"""
+from __future__ import annotations
+
 import uuid
+from contextlib import asynccontextmanager
+from typing import AsyncIterator
 
 import structlog
-from fastapi import Depends, FastAPI, Request, Response
+from fastapi import FastAPI, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from slowapi.errors import RateLimitExceeded
@@ -16,6 +35,7 @@ from core.rate_limit import (
     handle_too_many_requests,
     limiter,
 )
+from realtime_camera import camera_lifespan, register_realtime_camera
 from services.email.smtp import SmtpEmailSender
 from services.exceptions import (
     AuthenticationError,
@@ -40,24 +60,32 @@ log = get_logger(__name__)
 
 
 def create_app() -> FastAPI:
+    @asynccontextmanager
+    async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        async with camera_lifespan(app):
+            yield
+
     app = FastAPI(
         title="On Time Scheduling Backend",
         version="0.1.0",
         description="Scalable appointment scheduling engine adhering to OOP, SOLID, and ACID principles.",
         docs_url="/docs",
         openapi_url="/openapi.json",
-        dependencies=[Depends(enforce_default_limit)],
+        lifespan=lifespan,
     )
 
     # ------------------------------------------------------------------
-    # Rate limiting (per-endpoint limits are decorators; the global one is a dependency)
+    # Rate limiting (per-endpoint via @limiter.limit; global via HTTP middleware).
+    # Must NOT be an app-level Depends — that breaks WebSocket upgrades (/stream)
+    # because Request is not injected into WS dependency resolution.
     # ------------------------------------------------------------------
     app.state.limiter = limiter
     app.add_exception_handler(RateLimitExceeded, handle_rate_limit_exceeded)  # type: ignore[arg-type]
     app.add_exception_handler(TooManyRequestsError, handle_too_many_requests)  # type: ignore[arg-type]
 
     # ------------------------------------------------------------------
-    # CORS Middleware
+    # CORS Middleware (HTTP). WebSocket /stream accepts without JWT;
+    # browser Origin is not blocked by this middleware on WS upgrade.
     # ------------------------------------------------------------------
     app.add_middleware(
         CORSMiddleware,
@@ -68,7 +96,7 @@ def create_app() -> FastAPI:
     )
 
     # ------------------------------------------------------------------
-    # Request Correlation & Structured Logging Middleware
+    # Request Correlation, Structured Logging, Global Rate Limit (HTTP only)
     # ------------------------------------------------------------------
     @app.middleware("http")
     async def request_logging_middleware(request: Request, call_next):
@@ -79,6 +107,11 @@ def create_app() -> FastAPI:
             method=request.method,
             path=request.url.path,
         )
+
+        try:
+            enforce_default_limit(request)
+        except TooManyRequestsError as exc:
+            return handle_too_many_requests(request, exc)
 
         response: Response = await call_next(request)
         response.headers["X-Request-ID"] = request_id
@@ -149,6 +182,9 @@ def create_app() -> FastAPI:
     # Mount Unified API v1 Router
     # ------------------------------------------------------------------
     app.include_router(api_v1_router, prefix="/api/v1")
+
+    # AI Camera WebSocket — same origin/port as REST (ws://localhost:8000/stream)
+    register_realtime_camera(app)
 
     log.info("application.initialized", version="0.1.0")
     return app

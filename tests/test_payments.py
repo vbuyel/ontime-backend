@@ -69,11 +69,11 @@ def test_fee_is_decimal_half_up():
     assert platform_fee(Decimal("0.50"), Decimal("0.025")) == Decimal("0.01")  # 0.0125
     assert platform_fee(Decimal("0.60"), Decimal("0.025")) == Decimal("0.02")  # 0.015 half-up
     assert money(0.1 + 0.2) == Decimal("0.30")
-    assert to_minor(Decimal("52.60")) == 5260
-    # 2.60 unless 3.5% is greater.
-    assert user_fee(Decimal("50.00"), Decimal("0.035"), Decimal("2.60")) == Decimal("2.60")
-    assert user_fee(Decimal("74.00"), Decimal("0.035"), Decimal("2.60")) == Decimal("2.60")
-    assert user_fee(Decimal("100.00"), Decimal("0.035"), Decimal("2.60")) == Decimal("3.50")
+    assert to_minor(Decimal("51.75")) == 5175
+    # 1.00 unless 3.5% is greater.
+    assert user_fee(Decimal("20.00"), Decimal("0.035"), Decimal("1.00")) == Decimal("1.00")
+    assert user_fee(Decimal("50.00"), Decimal("0.035"), Decimal("1.00")) == Decimal("1.75")
+    assert user_fee(Decimal("100.00"), Decimal("0.035"), Decimal("1.00")) == Decimal("3.50")
 
 
 # ------------------------------------------------------------------ webhooks
@@ -144,8 +144,8 @@ def test_booking_saves_a_card_and_waits_for_the_admin(client, run_worker, bookin
     assert body["status"] == "held"
     assert body["payment"] == {"intent_type": "setup_intent", "client_secret": "seti_secret"}
     assert Decimal(body["service_amount"]) == Decimal("50.00")
-    assert Decimal(body["platform_fee_amount"]) == Decimal("2.60")
-    assert Decimal(body["total_amount"]) == Decimal("2.60")  # on site: the fee alone
+    assert Decimal(body["platform_fee_amount"]) == Decimal("1.75")
+    assert Decimal(body["total_amount"]) == Decimal("1.75")  # on site: the fee alone
     assert not adapters.gateway.of("create_payment_intent")
 
     # Saving the card does not confirm, and does not charge.
@@ -163,7 +163,7 @@ def test_booking_saves_a_card_and_waits_for_the_admin(client, run_worker, bookin
     fee_calls = adapters.gateway.of("create_payment_intent")
     assert len(fee_calls) == 1
     assert fee_calls[0]["off_session"] is True
-    assert fee_calls[0]["amount_minor"] == 260
+    assert fee_calls[0]["amount_minor"] == 175
     assert fee_calls[0]["metadata"]["kind"] == "platform_fee"
     assert fee_calls[0]["payment_method"] == "pm_card"
     assert fee_calls[0]["idempotency_key"] == f"fee:{body['id']}"
@@ -178,7 +178,7 @@ def test_booking_saves_a_card_and_waits_for_the_admin(client, run_worker, bookin
 def test_prepaid_charges_service_plus_fee_once(client, run_worker, booking_setup, adapters, db_query):
     acct = connect(client, run_worker, booking_setup, adapters)
     body = book(client, booking_setup, 10, "prepaid").json()
-    assert Decimal(body["total_amount"]) == Decimal("52.60")
+    assert Decimal(body["total_amount"]) == Decimal("51.75")
     save_card(client, run_worker, body["id"])
     charged = confirm(client, booking_setup, body["id"])
     assert charged.status_code == 200, charged.text
@@ -186,8 +186,8 @@ def test_prepaid_charges_service_plus_fee_once(client, run_worker, booking_setup
     assert charged.json()["payment_status"] == "paid"
 
     intent = adapters.gateway.of("create_payment_intent")[0]
-    assert intent["amount_minor"] == 5260
-    assert intent["application_fee_minor"] == 260
+    assert intent["amount_minor"] == 5175
+    assert intent["application_fee_minor"] == 175
     assert intent["destination_account"] == acct
     assert intent["idempotency_key"] == f"pay:{body['id']}"
     assert db_query("SELECT status, kind FROM payment_transactions WHERE booking_id = :b",

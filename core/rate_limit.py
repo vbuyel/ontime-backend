@@ -2,10 +2,11 @@
 
 * ``limiter`` provides the stricter per-endpoint limits via ``@limiter.limit(...)``
   (endpoints must accept ``request: Request``).
-* ``enforce_default_limit`` is a global per-IP limit installed as an application-wide
-  FastAPI dependency. (slowapi's ``default_limits`` + ``SlowAPIMiddleware`` cannot be
-  used: the middleware resolves handlers through ``route.endpoint``, which newer
-  FastAPI versions hide behind ``_IncludedRouter``, so it silently skips every route.)
+* ``enforce_default_limit`` is a global per-IP limit invoked from the HTTP middleware
+  in ``main`` (not an app-level ``Depends`` — that breaks WebSocket upgrades).
+  slowapi's ``default_limits`` + ``SlowAPIMiddleware`` cannot be used: the middleware
+  resolves handlers through ``route.endpoint``, which newer FastAPI versions hide
+  behind ``_IncludedRouter``, so it silently skips every route.
 * ``hit_login_email_limit`` is a second, per-account bucket for ``/auth/login`` so
   that one account cannot be brute-forced from many IP addresses.
 
@@ -65,7 +66,7 @@ def hit_login_email_limit(email: str) -> None:
 
 
 def enforce_default_limit(request: Request) -> None:
-    """Global per-IP request limit (FastAPI dependency)."""
+    """Global per-IP request limit (call from HTTP middleware only)."""
     if not limiter.enabled:
         return
     if not _strategy.hit(_default_item, "default", get_remote_address(request)):

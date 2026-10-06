@@ -20,7 +20,7 @@ def platform_fee(service_amount: Decimal, rate: Decimal) -> Decimal:
 def user_fee(service_amount: Decimal, rate: Decimal, floor: Decimal) -> Decimal:
     """User fee: ``floor``, or ``rate`` of the price when that percent is larger.
 
-    The product rule is 2.60 BYN, or 3.5% when 3.5% is greater than 2.60. Both
+    The product rule is 1.00 BYN, or 3.5% when 3.5% is greater than 1.00. Both
     numbers are in the service currency (the catalogue prices the visit in BYN).
     """
     percent = platform_fee(service_amount, rate)

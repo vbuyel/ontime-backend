@@ -18,6 +18,17 @@ x-app-env: &app-env
   S3_ACCESS_KEY: ${S3_ACCESS_KEY:-minioadmin}
   S3_SECRET_KEY: ${S3_SECRET_KEY:-minioadmin}
   S3_PUBLIC_BASE_URL: ${S3_PUBLIC_BASE_URL:-http://localhost:9000/ontime-media}
+  # AI Camera (WS /stream) — Gemini enrichment; styled pipeline is in the image
+  GOOGLE_API_KEY: ${GOOGLE_API_KEY:-}
+  GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+  GEMINI_MODEL: ${GEMINI_MODEL:-gemini-3.7-flash}
+  # Cheapest Nano Banana first; free-tier image output is currently unavailable (billing).
+  GEMINI_IMAGE_MODEL: ${GEMINI_IMAGE_MODEL:-gemini-3.1-flash-lite-image}
+  GEMINI_IMAGE_MODELS: ${GEMINI_IMAGE_MODELS:-gemini-3.1-flash-lite-image,gemini-3.1-flash-image,gemini-nano-banana-2.1,gemini-3-pro-image}
+  GEMINI_INTERVAL_S: ${GEMINI_INTERVAL_S:-3.0}
+  GEMINI_IMAGE_INTERVAL_S: ${GEMINI_IMAGE_INTERVAL_S:-4.0}
+  STREAM_JPEG_QUALITY: ${STREAM_JPEG_QUALITY:-75}
+  STREAM_MAX_EDGE: ${STREAM_MAX_EDGE:-512}
 
 services:
   db:

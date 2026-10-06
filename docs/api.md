@@ -217,7 +217,7 @@ The server builds that list from working hours, schedule exceptions, existing bo
 }
 ```
 
-The user fee is 2.60 in the service currency, or 3.5% of the service price when that percent is greater than 2.60. Catalogue prices are in BYN, so the floor is 2.60 BYN.
+The user fee is 1.00 in the service currency, or 3.5% of the service price when that percent is greater than 1.00. Catalogue prices are in BYN, so the floor is 1.00 BYN.
 
 `payment_type` is required: `on_site` (на месте) or `prepaid` (заранее). The client pays exactly once, and only when an admin confirms:
 

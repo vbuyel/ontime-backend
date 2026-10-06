@@ -69,8 +69,8 @@ class Settings(BaseSettings):
     stripe_ai_price_id: str = ""  # optional customer "AI Result" subscription, $5.99
     platform_fee_rate: Decimal = Decimal("0.035")
     # Client fee per booking = max(floor, rate × price), in the service currency.
-    # The rule is 2.60 BYN, or 3.5% when that percent is greater than 2.60.
-    platform_fee_floor: Decimal = Decimal("2.60")
+    # The rule is 1.00 BYN, or 3.5% when that percent is greater than 1.00.
+    platform_fee_floor: Decimal = Decimal("1.00")
     org_base_amount: Decimal = Decimal("15.00")
     org_personnel_amount: Decimal = Decimal("3.00")
     org_service_amount: Decimal = Decimal("0.50")
