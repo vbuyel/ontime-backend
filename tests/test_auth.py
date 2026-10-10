@@ -205,7 +205,47 @@ def test_business_registration_creates_org_and_admin_atomically(client):
     assert user["role"] == "admin" and user["organization_id"]
     org = client.get(f"/api/v1/organizations/{user['organization_id']}").json()
     assert org["name"] == "Salon" and org["timezone"] == "Europe/Kyiv"
+    assert org["address"] is None
     assert "hashed_password" not in user
+
+
+def test_business_registration_saves_optional_address(client):
+    resp = client.post(
+        "/api/v1/auth/register/business",
+        json={
+            "organization_name": "Salon Address",
+            "timezone": "Europe/Minsk",
+            "email": "address-owner@example.com",
+            "password": PASSWORD,
+            "address": {
+                "country": "by",
+                "city": "Минск",
+                "street": "ул. Немига",
+                "building": "5",
+                "postal_code": "220004",
+            },
+        },
+    )
+    assert resp.status_code == 201, resp.text
+    org_id = resp.json()["organization_id"]
+    address = client.get(f"/api/v1/organizations/{org_id}").json()["address"]
+    assert address["country"] == "BY"
+    assert address["region"] is None and address["apartment"] is None
+    assert address["formatted"] == "ул. Немига, 5, Минск, 220004"
+
+
+def test_business_registration_rejects_invalid_address_country(client):
+    resp = client.post(
+        "/api/v1/auth/register/business",
+        json={
+            "organization_name": "Salon",
+            "timezone": "Europe/Minsk",
+            "email": "bad-address@example.com",
+            "password": PASSWORD,
+            "address": {"country": "Belarus"},
+        },
+    )
+    assert resp.status_code == 422
 
 
 def test_failed_business_registration_leaves_no_organization(client, make_tenant):

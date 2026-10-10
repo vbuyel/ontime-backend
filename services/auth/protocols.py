@@ -27,6 +27,7 @@ class UserStore(Protocol):
         timezone: str,
         email: str,
         hashed_password: str,
+        address: dict | None = None,
     ) -> dict:
         """Create organization + admin user in ONE transaction."""
         ...

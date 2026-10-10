@@ -7,6 +7,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from services.customers.phone import normalize_phone
+from services.organizations.models import Address
 
 from .passwords import NormalizedEmail, Password
 
@@ -18,6 +19,7 @@ class BusinessRegister(BaseModel):
     timezone: str = "UTC"
     email: NormalizedEmail
     password: Password
+    address: Address | None = None
 
     @field_validator("timezone")
     @classmethod

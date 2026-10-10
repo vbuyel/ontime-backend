@@ -100,10 +100,18 @@ class SqlUserRepository(BaseSqlRepository):
         timezone: str,
         email: str,
         hashed_password: str,
+        address: dict | None = None,
     ) -> dict:
         try:
             with self._transaction() as s:
-                s.add(OrganizationRow(id=organization_id, name=organization_name, timezone=timezone))
+                s.add(
+                    OrganizationRow(
+                        id=organization_id,
+                        name=organization_name,
+                        timezone=timezone,
+                        address=address,
+                    )
+                )
                 s.flush()
                 row = UserRow(
                     id=user_id,

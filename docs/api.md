@@ -118,7 +118,7 @@ There is no public `POST /organizations`. A business is created only by `POST /a
 
 `PATCH` sends only the fields that change. An empty body or an unknown field is 422.
 
-`address` is on every organization body (`GET /organizations`, `GET /organizations/{id}`, `PATCH /organizations/me`, `PATCH /organizations/{id}/settings`). It is `null` until an admin saves one. `country` is an ISO 3166-1 alpha-2 code. `formatted` is the line to show; when it is omitted the server joins the non-empty parts (street, building, apartment, city, region, postal code).
+`address` is on every organization body (`GET /organizations`, `GET /organizations/{id}`, `PATCH /organizations/me`, `PATCH /organizations/{id}/settings`). It is `null` until set at `POST /auth/register/business` or by an admin via `PATCH /organizations/me`. `country` is an ISO 3166-1 alpha-2 code. `formatted` is the line to show; when it is omitted the server joins the non-empty parts (street, building, apartment, city, region, postal code).
 
 ```json
 {
@@ -355,7 +355,7 @@ Public. Authenticated by signature, not by a user token. Return quickly; the wor
 
 | Method | Path | Body |
 | --- | --- | --- |
-| `POST` | `/auth/register/business` | `organization_name`, `timezone`, `email`, `password`. Creates the organization and its `admin`. 201 `UserResponse`. |
+| `POST` | `/auth/register/business` | `organization_name`, `timezone`, `email`, `password`, optional `address`. Creates the organization and its `admin`. 201 `UserResponse`. |
 | `POST` | `/auth/register/customer` | `first_name`, `last_name`, `phone`, `email`, `password`. 409 if that phone already has a profile. |
 | `POST` | `/auth/accept-invitation` | `token`, `password`. Creates the `staff` user on the invited master. Invalid, expired, or used token → 422. |
 | `POST` | `/auth/login` | `email`, `password` → `{access_token, refresh_token, token_type:"bearer"}`. |
