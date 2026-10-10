@@ -54,7 +54,9 @@ def connect_google(client, user: dict, adapters) -> None:
         f"/api/v1/integrations/google/callback?code=ok&state={state}", follow_redirects=False
     )
     assert callback.status_code == 303
-    assert "google=connected" in callback.headers["location"]
+    location = callback.headers["location"]
+    assert "tab=calendar" in location
+    assert "google=connected" in location
     assert adapters.google_api.events == {}
 
 
@@ -103,6 +105,12 @@ def test_google_connect_needs_configuration(client, booking_setup):
     assert resp.status_code == 409
 
 
+def test_google_status_reports_unconfigured(client, booking_setup):
+    headers = booking_setup["tenant"]["headers"]
+    status = client.get("/api/v1/integrations/google/status", headers=headers).json()
+    assert status == {"configured": False, "connected": False, "scope": "personal"}
+
+
 def test_google_oauth_state_is_one_time_and_bound(client, booking_setup, adapters, monkeypatch):
     enable_google(monkeypatch)
     headers = booking_setup["tenant"]["headers"]
@@ -118,12 +126,15 @@ def test_google_oauth_state_is_one_time_and_bound(client, booking_setup, adapter
     first = client.get(f"/api/v1/integrations/google/callback?code=ok&state={state}",
                        follow_redirects=False)
     assert first.status_code == 303
+    assert "tab=calendar" in first.headers["location"]
+    assert "google=connected" in first.headers["location"]
     replay = client.get(f"/api/v1/integrations/google/callback?code=ok&state={state}",
                         follow_redirects=False)
     assert replay.status_code == 422  # the state was consumed
 
     status = client.get("/api/v1/integrations/google/status", headers=headers).json()
-    assert status == {"connected": True, "scope": "business"}  # admin sees every master
+    # admin sees every master
+    assert status == {"configured": True, "connected": True, "scope": "business"}
 
 
 def test_google_syncs_insert_patch_delete(client, run_worker, booking_setup, adapters, monkeypatch,

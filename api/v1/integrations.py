@@ -46,11 +46,11 @@ def google_callback(
     error: str | None = None,
     google: GoogleCalendarService = Depends(get_google_service),
 ) -> RedirectResponse:
-    target = f"{settings.frontend_url}/settings/integrations"
+    target = f"{settings.frontend_url}/settings?tab=calendar"
     if error or not code or not state:
-        return RedirectResponse(f"{target}?google=denied", status_code=303)
+        return RedirectResponse(f"{target}&google=denied", status_code=303)
     google.complete(code, state)
-    return RedirectResponse(f"{target}?google=connected", status_code=303)
+    return RedirectResponse(f"{target}&google=connected", status_code=303)
 
 
 @router.get("/google/status")

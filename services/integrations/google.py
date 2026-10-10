@@ -243,10 +243,17 @@ class GoogleCalendarService:
     # ------------------------------------------------------------------
     # OAuth (API process)
     # ------------------------------------------------------------------
+    def _is_configured(self) -> bool:
+        return bool(
+            settings.google_client_id
+            and settings.google_client_secret
+            and self._cipher.configured
+        )
+
     def connect_url(self, user_id: str, role: str) -> str:
         if role not in ("admin", "staff"):
             raise PermissionDeniedError("Insufficient permissions")
-        if not (settings.google_client_id and self._cipher.configured):
+        if not self._is_configured():
             raise ConflictError("Google Calendar is not configured")
         state = secrets.token_urlsafe(32)
         self._store.create_state(state, uuid.UUID(user_id), datetime.now(UTC) + STATE_TTL)
@@ -292,8 +299,10 @@ class GoogleCalendarService:
 
     def status(self, user_id: str) -> dict[str, Any]:
         token = self._store.get_by_user(uuid.UUID(user_id))
+        connected = token is not None and token["revoked_at"] is None
         return {
-            "connected": token is not None and token["revoked_at"] is None,
+            "configured": self._is_configured(),
+            "connected": connected,
             "scope": "business" if token and token["personnel_id"] is None else "personal",
         }
 

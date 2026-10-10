@@ -282,9 +282,9 @@ Mail is queued by the worker. This API does not send it.
 | Method | Path | Who |
 | --- | --- | --- |
 | `GET` | `/integrations/calendar-events` | `admin` |
-| `GET` | `/integrations/google/connect` | `admin` or `staff`. Returns `{url}` for Google consent. An admin connects the business calendar; a master connects their own. |
-| `GET` | `/integrations/google/callback` | Google redirect. Not in the OpenAPI schema. Lands on `{FRONTEND_URL}/settings/integrations`. |
-| `GET` | `/integrations/google/status` | `admin` or `staff` |
+| `GET` | `/integrations/google/connect` | `admin` or `staff`. Returns `{url}` for Google consent. An admin connects the business calendar; a master connects their own. Requires `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, and `TOKEN_ENCRYPTION_KEY`. 409 if any are missing. |
+| `GET` | `/integrations/google/callback` | Google redirect. Not in the OpenAPI schema. Lands on `{FRONTEND_URL}/settings?tab=calendar&google=connected` (or `google=denied`). |
+| `GET` | `/integrations/google/status` | `admin` or `staff`. `{configured, connected, scope}`. `configured` is true when the three Google env vars above are set. `scope` is `business` (admin calendar) or `personal` (master). |
 | `DELETE` | `/integrations/google` | `admin` or `staff`. 204. |
 
 ---

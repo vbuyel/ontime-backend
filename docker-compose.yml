@@ -18,6 +18,11 @@ x-app-env: &app-env
   S3_ACCESS_KEY: ${S3_ACCESS_KEY:-minioadmin}
   S3_SECRET_KEY: ${S3_SECRET_KEY:-minioadmin}
   S3_PUBLIC_BASE_URL: ${S3_PUBLIC_BASE_URL:-http://localhost:9000/ontime-media}
+  # Google Calendar OAuth (connect in Settings → Calendar)
+  TOKEN_ENCRYPTION_KEY: ${TOKEN_ENCRYPTION_KEY:-}
+  GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
+  GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
+  GOOGLE_REDIRECT_URI: ${GOOGLE_REDIRECT_URI:-http://localhost:8000/api/v1/integrations/google/callback}
   # AI Camera (WS /stream) — Gemini enrichment; styled pipeline is in the image
   GOOGLE_API_KEY: ${GOOGLE_API_KEY:-}
   GEMINI_API_KEY: ${GEMINI_API_KEY:-}
