@@ -15,6 +15,11 @@ from sqlalchemy.sql.elements import ColumnElement
 
 from database.models.booking import BookingRow
 from database.models.customer import CustomerRow, OrganizationCustomerRow
+from database.models.features import (
+    NotificationPreferenceRow,
+    TelegramBindingRow,
+    TelegramLinkTokenRow,
+)
 from database.models.user import (
     EmailChangeTokenRow,
     PasswordResetTokenRow,
@@ -62,7 +67,11 @@ def cancel_active_bookings(
 
 
 def deactivate_users(s: Session, *conditions: ColumnElement[bool]) -> list[uuid.UUID]:
-    """Disable accounts, free their e-mail, drop their sessions and pending tokens."""
+    """Disable accounts, free their e-mail, drop their sessions and pending tokens.
+
+    The Telegram binding goes too: the user row survives (deactivated), so the
+    ``ON DELETE CASCADE`` on the binding never fires.
+    """
     placeholder = func.concat(
         "deleted-", func.replace(cast(UserRow.id, String), "-", ""), "@deleted.invalid"
     )
@@ -85,6 +94,11 @@ def deactivate_users(s: Session, *conditions: ColumnElement[bool]) -> list[uuid.
         )
         s.execute(delete(PasswordResetTokenRow).where(PasswordResetTokenRow.user_id.in_(user_ids)))
         s.execute(delete(EmailChangeTokenRow).where(EmailChangeTokenRow.user_id.in_(user_ids)))
+        s.execute(delete(TelegramBindingRow).where(TelegramBindingRow.user_id.in_(user_ids)))
+        s.execute(delete(TelegramLinkTokenRow).where(TelegramLinkTokenRow.user_id.in_(user_ids)))
+        s.execute(
+            delete(NotificationPreferenceRow).where(NotificationPreferenceRow.user_id.in_(user_ids))
+        )
     return user_ids
 
 

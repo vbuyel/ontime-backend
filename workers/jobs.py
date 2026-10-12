@@ -14,6 +14,7 @@ PURGE_OUTBOX = 4
 # 5 was charge_platform_fees (the old T-5h fee). Do not reuse the lock id.
 PROCESS_OVERDUE = 6
 AI_GENERATIONS = 7
+PURGE_TELEGRAM = 8
 
 
 def build_jobs(services: dict[str, Any]) -> list[Job]:
@@ -44,4 +45,5 @@ def build_jobs(services: dict[str, Any]) -> list[Job]:
         ),
         Job("process_overdue", PROCESS_OVERDUE, timedelta(days=1), services["billing"].process_overdue),
         Job("ai_generations", AI_GENERATIONS, timedelta(seconds=10), services["ai"].process_queue),
+        Job("purge_telegram", PURGE_TELEGRAM, timedelta(days=1), services["telegram"].purge),
     ]

@@ -118,8 +118,8 @@ def get_google_service(request: Request) -> Any:
     return request.app.state.services["google"]
 
 
-def get_viber_service(request: Request) -> Any:
-    return request.app.state.services["viber"]
+def get_messaging_service(request: Request) -> Any:
+    return request.app.state.services["messaging"]
 
 
 def get_telegram_service(request: Request) -> Any:

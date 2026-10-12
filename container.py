@@ -53,8 +53,13 @@ from services.integrations.google import (
     HttpGoogleCalendarApi,
     InvalidGrant,
 )
-from services.messaging.telegram import HttpTelegramApi, TelegramApi, TelegramSupportService
-from services.messaging.viber import HttpViberSender, ViberSender, ViberService
+from services.messaging.service import MessagingService
+from services.messaging.telegram import (
+    EVENT_UPDATE,
+    HttpTelegramApi,
+    TelegramApi,
+    TelegramSupportService,
+)
 from services.notifications import NotificationService
 from services.organizations import OrganizationService
 from services.outbox import OutboxRelay
@@ -88,7 +93,6 @@ class Adapters:
     storage: StorageService
     image_provider: ImageProvider
     google_api: GoogleCalendarApi
-    viber: ViberSender | None = None
     telegram: TelegramApi | None = None
     extras: dict[str, Any] = field(default_factory=dict)
 
@@ -99,9 +103,9 @@ def default_adapters() -> Adapters:
         storage=build_storage(),
         image_provider=build_provider(),
         google_api=HttpGoogleCalendarApi(),
-        viber=HttpViberSender(settings.viber_auth_token) if settings.viber_auth_token else None,
+        # Notifications need only the token; the support chat is optional.
         telegram=HttpTelegramApi(settings.telegram_bot_token)
-        if settings.telegram_bot_token and settings.telegram_admin_chat_id
+        if settings.telegram_bot_token
         else None,
     )
 
@@ -181,7 +185,7 @@ def build_services(email_sender: EmailSender, adapters: Adapters | None = None) 
         personnel=personnel,
         organizations=organizations,
         messaging=messaging_repo,
-        viber=adapters.viber,
+        telegram=adapters.telegram,
     )
     integrations = IntegrationService(cal_repo)
     audit = AuditService(audit_repo)
@@ -204,10 +208,8 @@ def build_services(email_sender: EmailSender, adapters: Adapters | None = None) 
         personnel,
         notifications,
     )
-    viber = ViberService(messaging_repo)
-    telegram = TelegramSupportService(
-        messaging_repo, adapters.telegram or _NoTelegram()
-    )
+    messaging = MessagingService(messaging_repo)
+    telegram = TelegramSupportService(messaging_repo, adapters.telegram or _NoTelegram())
     portfolio = PortfolioService(personnel, portfolio_repo, adapters.storage)
 
     def booking_gate(org_id: Any, payment_type: str) -> None:
@@ -249,6 +251,7 @@ def build_services(email_sender: EmailSender, adapters: Adapters | None = None) 
     events.subscribe("stripe.event", stripe_webhooks.handle)
     events.subscribe("storage.object_deleted", portfolio.handle)
     events.subscribe("user.registered", notifications.handle)
+    events.subscribe(EVENT_UPDATE, telegram.handle_event)
     # Integration clean-up (Stripe, Google, S3 — phase 5) will subscribe here as well.
     events.subscribe("organization.deleted", audit.handle)
 
@@ -276,7 +279,7 @@ def build_services(email_sender: EmailSender, adapters: Adapters | None = None) 
         "billing": billing,
         "stripe_webhooks": stripe_webhooks,
         "google": google,
-        "viber": viber,
+        "messaging": messaging,
         "telegram": telegram,
         "portfolio": portfolio,
         "ai": ai,

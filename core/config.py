@@ -90,11 +90,10 @@ class Settings(BaseSettings):
     google_redirect_uri: str = "http://localhost:8000/api/v1/integrations/google/callback"
 
     # --- Messengers ---
-    viber_auth_token: str = ""
-    viber_bot_uri: str = ""  # e.g. "ontime" -> viber://pa?chatURI=ontime&context=<token>
     telegram_bot_token: str = ""
+    telegram_bot_username: str = ""  # without "@"; builds the https://t.me/<name>?start= link
     telegram_webhook_secret: str = ""
-    telegram_admin_chat_id: str = ""
+    telegram_admin_chat_id: str = ""  # the one platform-wide support chat
 
     # --- Object storage (S3-compatible; MinIO locally) ---
     s3_endpoint_url: str = ""
@@ -117,6 +116,15 @@ class Settings(BaseSettings):
     def _split_origins(cls, value: object) -> object:
         if isinstance(value, str):
             return [o.strip() for o in value.split(",") if o.strip()]
+        return value
+
+    @field_validator("telegram_webhook_secret")
+    @classmethod
+    def _strong_webhook_secret(cls, value: str) -> str:
+        # Empty disables the webhook (it fails closed). A set value is the only thing that
+        # authenticates Telegram's calls, so it must not be guessable.
+        if value and len(value) < 32:
+            raise ValueError("TELEGRAM_WEBHOOK_SECRET must be at least 32 characters")
         return value
 
     @field_validator("cors_origins")

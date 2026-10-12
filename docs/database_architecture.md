@@ -47,7 +47,7 @@ erDiagram
     personnel ||--o{ invitations : invited
 ```
 
-`domain_outbox`, `audit_log`, `stripe_events`, `google_oauth_states`, `viber_link_tokens`, and `telegram_message_map` are operational tables. They are described in section 3.
+`domain_outbox`, `audit_log`, `stripe_events`, `google_oauth_states`, `telegram_link_tokens`, `telegram_updates`, and `telegram_message_map` are operational tables. They are described in section 3.
 
 ---
 
@@ -149,7 +149,7 @@ An anonymised profile frees the number. `payment_transactions` use `ON DELETE RE
 | `working_hours` | Weekly hours, weekday 0 = Monday | unique `(personnel_id, weekday)` |
 | `schedule_exceptions` | One date off or alternate hours | unique `(personnel_id, day)` |
 | `bookings` | Appointment plus money snapshot | status, hold expiry, cancellation, payment columns in §2.3 |
-| `customer_profiles` | Global person | E.164 `phone`, optional `email`, `stripe_customer_id`, `viber_user_id` |
+| `customer_profiles` | Global person | E.164 `phone`, optional `email`, `stripe_customer_id` |
 | `organization_customers` | A business's client list | PK `(organization_id, customer_id)`, `notes` |
 
 ### Identity
@@ -190,9 +190,13 @@ An anonymised profile frees the number. `payment_transactions` use `ON DELETE RE
 | `ai_generations` | Queue: `queued | running | succeeded | failed`. Partial index on queued rows. |
 | `google_oauth_tokens` | Fernet-encrypted access and refresh tokens. One row per user. `personnel_id` null means the business calendar. |
 | `google_oauth_states` | Short-lived OAuth `state`. |
-| `notification_preferences` | Per customer: `email_enabled`, `viber_enabled`. |
-| `viber_link_tokens` | One-time deep-link token. |
-| `telegram_message_map` | Maps an admin-chat message id back to the user's chat. |
+| `notification_preferences` | Per user (any role): `email_enabled`, `telegram_enabled`. No row means both on. |
+| `telegram_bindings` | One Telegram chat per user (`user_id` PK) and one user per chat (`chat_id` unique). Its presence is the Telegram opt-in. |
+| `telegram_link_tokens` | One-time deep-link tokens, stored as a SHA-256 hash. One pending token per user, 15 minutes. |
+| `telegram_updates` | Seen Telegram `update_id` values: Telegram redelivers until it gets a 2xx. |
+| `telegram_message_map` | Support routing: `(admin_chat_id, admin_message_id)` to the user's chat. Message ids are only unique per chat, hence the composite key. Pruned after 30 days. |
+
+`notifications.channel` is `internal`, `email` or `telegram`. The e-mail and Telegram rows form two queues (`queued` to `sent` or `failed`); `recipient` is the address or the chat id. Erasure deactivates a user instead of deleting the row, so `deactivate_users` removes the binding, link tokens and preferences explicitly.
 
 Objects themselves live in S3-compatible storage (RustFS in Compose). The database stores keys only.
 

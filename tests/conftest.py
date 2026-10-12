@@ -183,14 +183,13 @@ def email_sender(monkeypatch: pytest.MonkeyPatch) -> FakeEmailSender:
 
 @pytest.fixture
 def adapters(monkeypatch: pytest.MonkeyPatch) -> Any:
-    """Fake Stripe / S3 / Google / Viber / Telegram / AI, injected into the composition root."""
+    """Fake Stripe / S3 / Google / Telegram / AI, injected into the composition root."""
     from fakes import (
         FakeGateway,
         FakeGoogleApi,
         FakeImageProvider,
         FakeStorage,
         FakeTelegram,
-        FakeViber,
     )
 
     import main
@@ -201,7 +200,6 @@ def adapters(monkeypatch: pytest.MonkeyPatch) -> Any:
         storage=FakeStorage(),
         image_provider=FakeImageProvider(),
         google_api=FakeGoogleApi(),
-        viber=FakeViber(),
         telegram=FakeTelegram(),
     )
     monkeypatch.setattr(main, "default_adapters", lambda: fakes)

@@ -17,6 +17,7 @@ from sqlalchemy import (
     Numeric,
     String,
     Text,
+    UniqueConstraint,
     desc,
     func,
     text,
@@ -141,29 +142,61 @@ class GoogleOAuthStateRow(Base):
 
 
 class NotificationPreferenceRow(Base):
+    """Per-user channel consent. Telegram is only used once the user has a binding."""
+
     __tablename__ = "notification_preferences"
 
-    customer_id: Mapped[uuid.UUID] = mapped_column(
-        ForeignKey("customer_profiles.id", ondelete="CASCADE"), primary_key=True
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), primary_key=True
     )
     email_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
-    viber_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    telegram_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     updated_at: Mapped[datetime] = _touch()
 
 
-class ViberLinkTokenRow(Base):
-    __tablename__ = "viber_link_tokens"
+class TelegramBindingRow(Base):
+    """A user's Telegram chat. One chat per user and one user per chat."""
+
+    __tablename__ = "telegram_bindings"
+    __table_args__ = (UniqueConstraint("chat_id", name="uq_telegram_bindings_chat"),)
+
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), primary_key=True
+    )
+    chat_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    linked_at: Mapped[datetime] = _now()
+
+
+class TelegramLinkTokenRow(Base):
+    __tablename__ = "telegram_link_tokens"
+    __table_args__ = (Index("ix_telegram_link_tokens_user", "user_id"),)
 
     token: Mapped[str] = mapped_column(String(80), primary_key=True)
-    customer_id: Mapped[uuid.UUID] = mapped_column(
-        ForeignKey("customer_profiles.id", ondelete="CASCADE"), nullable=False
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), nullable=False
     )
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
 
 
-class TelegramMessageRow(Base):
-    __tablename__ = "telegram_message_map"
+class TelegramUpdateRow(Base):
+    """Seen ``update_id`` values: Telegram redelivers until it gets a 2xx."""
 
+    __tablename__ = "telegram_updates"
+
+    update_id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    received_at: Mapped[datetime] = _now()
+
+
+class TelegramMessageRow(Base):
+    """Support routing: a copy forwarded into the admin chat -> the user it came from.
+
+    Telegram message ids are only unique inside one chat, hence the composite key.
+    """
+
+    __tablename__ = "telegram_message_map"
+    __table_args__ = (Index("ix_telegram_message_map_created", "created_at"),)
+
+    admin_chat_id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
     admin_message_id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
     user_chat_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
     created_at: Mapped[datetime] = _now()

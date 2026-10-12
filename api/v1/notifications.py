@@ -1,18 +1,21 @@
 """Notification API v1 endpoints."""
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Query, Response
 from pydantic import BaseModel
 
-from api.dependencies import get_notification_service, get_viber_service
-from api.guards import ADMIN, CUSTOMER, require_role, tenant_id
+from api.dependencies import get_messaging_service, get_notification_service
+from api.guards import ADMIN, CUSTOMER, STAFF, require_role, tenant_id
 from services.auth.models import CurrentUser
-from services.exceptions import PermissionDeniedError
+from services.messaging.service import MessagingService
 from services.notifications.models import Notification
 from services.notifications.service import NotificationService
 from services.pagination import DEFAULT_LIMIT, MAX_LIMIT, Page
 
 router = APIRouter(prefix="/notifications", tags=["notifications"])
+
+# Every signed-in user has notification settings: clients, masters and owners.
+ANY_USER = require_role(ADMIN, STAFF, CUSTOMER)
 
 
 @router.get("", response_model=Page[Notification])
@@ -29,42 +32,50 @@ def list_notifications(
 
 class NotificationPreferences(BaseModel):
     email_enabled: bool = True
-    viber_enabled: bool = True
+    telegram_enabled: bool = True
 
 
 class NotificationPreferencesOut(NotificationPreferences):
-    viber_linked: bool
+    telegram_linked: bool
 
 
-def _customer_id(user: CurrentUser) -> str:
-    if user.customer_id is None:
-        raise PermissionDeniedError("Insufficient permissions")
-    return user.customer_id
+class TelegramLink(BaseModel):
+    deep_link: str
+    expires_in: str
 
 
 @router.get("/preferences", response_model=NotificationPreferencesOut)
 def get_preferences(
-    user: CurrentUser = Depends(require_role(CUSTOMER)),
-    viber=Depends(get_viber_service),
+    user: CurrentUser = Depends(ANY_USER),
+    messaging: MessagingService = Depends(get_messaging_service),
 ) -> dict:
-    return viber.preferences(_customer_id(user))
+    return messaging.preferences(user.id)
 
 
 @router.put("/preferences", response_model=NotificationPreferencesOut)
 def put_preferences(
     data: NotificationPreferences,
-    user: CurrentUser = Depends(require_role(CUSTOMER)),
-    viber=Depends(get_viber_service),
+    user: CurrentUser = Depends(ANY_USER),
+    messaging: MessagingService = Depends(get_messaging_service),
 ) -> dict:
-    """Channel consent: which channels may be used for notifications."""
-    viber.set_preferences(_customer_id(user), data.email_enabled, data.viber_enabled)
-    return viber.preferences(_customer_id(user))
+    """Channel consent. Telegram is only used once a chat has been linked."""
+    messaging.set_preferences(user.id, data.email_enabled, data.telegram_enabled)
+    return messaging.preferences(user.id)
 
 
-@router.post("/viber/link")
-def viber_link(
-    user: CurrentUser = Depends(require_role(CUSTOMER)),
-    viber=Depends(get_viber_service),
+@router.post("/telegram/link", response_model=TelegramLink)
+def telegram_link(
+    user: CurrentUser = Depends(ANY_USER),
+    messaging: MessagingService = Depends(get_messaging_service),
 ) -> dict[str, str]:
-    """A one-time Viber deep link; opening it in Viber subscribes the account to the bot."""
-    return viber.link_url(_customer_id(user))
+    """A one-time deep link; opening it in Telegram connects that chat to this account."""
+    return messaging.link_url(user.id)
+
+
+@router.delete("/telegram/link", status_code=204)
+def telegram_unlink(
+    user: CurrentUser = Depends(ANY_USER),
+    messaging: MessagingService = Depends(get_messaging_service),
+) -> Response:
+    messaging.unlink(user.id)
+    return Response(status_code=204)

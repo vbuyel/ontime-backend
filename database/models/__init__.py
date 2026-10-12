@@ -14,8 +14,10 @@ from .features import (
     NotificationPreferenceRow,
     StripeEventRow,
     SubscriptionRow,
+    TelegramBindingRow,
+    TelegramLinkTokenRow,
     TelegramMessageRow,
-    ViberLinkTokenRow,
+    TelegramUpdateRow,
 )
 from .integration import CalendarSyncRow
 from .misc import PaymentTransactionRow, PortfolioItemRow
@@ -45,8 +47,10 @@ __all__ = [
     "NotificationPreferenceRow",
     "StripeEventRow",
     "SubscriptionRow",
+    "TelegramBindingRow",
+    "TelegramLinkTokenRow",
     "TelegramMessageRow",
-    "ViberLinkTokenRow",
+    "TelegramUpdateRow",
     "Base",
     "OrganizationRow",
     "ServiceRow",

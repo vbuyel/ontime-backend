@@ -1,4 +1,4 @@
-"""In-memory stand-ins for every third-party edge (Stripe, S3, Google, Viber, Telegram, AI)."""
+"""In-memory stand-ins for every third-party edge (Stripe, S3, Google, Telegram, AI)."""
 from __future__ import annotations
 
 import json
@@ -9,6 +9,7 @@ from typing import Any
 
 from services.ai.provider import GeneratedImage, PromptRejected
 from services.integrations.google import GoogleApiError, InvalidGrant, TokenSet
+from services.messaging.telegram import TelegramSendError
 from services.payments.protocols import Intent, InvalidSignature, InvoiceInfo, SubscriptionInfo
 
 VALID_SIGNATURE = "valid-signature"
@@ -202,29 +203,28 @@ class FakeGoogleApi:
         return list(self.calendar_events)
 
 
-class FakeViber:
-    def __init__(self) -> None:
-        self.sent: list[tuple[str, str]] = []
-        self.fail = False
-
-    def send(self, viber_user_id: str, text: str) -> None:
-        if self.fail:
-            raise RuntimeError("viber down")
-        self.sent.append((viber_user_id, text))
-
-
 class FakeTelegram:
     def __init__(self) -> None:
         self.forwarded: list[tuple[str, int, int]] = []
         self.sent: list[tuple[Any, str]] = []
         self._next = 5000
+        self.fail = False  # a transient Bot API outage
+        self.blocked: set[int] = set()  # chats whose user blocked the bot (HTTP 403)
 
     def forward_message(self, to_chat: str, from_chat: int, message_id: int) -> int:
+        if self.fail:
+            raise TelegramSendError("forwardMessage: 502 Bad Gateway")
         self._next += 1
         self.forwarded.append((to_chat, from_chat, message_id))
         return self._next
 
     def send_message(self, chat_id: Any, text: str) -> None:
+        if int(chat_id) in self.blocked:
+            raise TelegramSendError(
+                "sendMessage: 403 Forbidden: bot was blocked by the user", permanent=True
+            )
+        if self.fail:
+            raise TelegramSendError("sendMessage: 502 Bad Gateway")
         self.sent.append((chat_id, text))
 
 

@@ -138,12 +138,17 @@ def test_failing_handler_does_not_break_the_api_and_event_is_redelivered(
     assert count(db_query, "SELECT count(*) FROM calendar_syncs") == 1
     assert count(db_query, "SELECT count(*) FROM audit_log WHERE event = 'booking.held'") == 1
     assert count(db_query, "SELECT count(*) FROM notifications WHERE channel = 'internal'") == 1
-    assert (
-        count(
-            db_query,
-            "SELECT count(*) FROM notifications WHERE channel = 'email' AND kind = 'booking.held'",
+    # E-mail goes to the client and to the organization's admin: each exactly once,
+    # although the event was handled twice.
+    recipients = [
+        row[0]
+        for row in db_query(
+            "SELECT recipient FROM notifications "
+            "WHERE channel = 'email' AND kind = 'booking.held' ORDER BY recipient"
         )
-        == 1
+    ]
+    assert recipients == sorted(
+        [booking_setup["customer"]["email"], booking_setup["tenant"]["email"]]
     )
 
 

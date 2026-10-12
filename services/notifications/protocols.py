@@ -37,6 +37,7 @@ class NotificationStore(Protocol):
         limit: int,
         max_attempts: int,
         backoff: Callable[[int], timedelta],
+        channel: str = "email",
     ) -> BatchResult: ...
 
     def list_all(

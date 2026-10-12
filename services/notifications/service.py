@@ -1,8 +1,14 @@
 """Notification domain service.
 
-Nothing here talks to SMTP inside a request. E-mails are *queued* as rows in
-``notifications`` (``channel='email'``, status ``queued``) and sent by the worker
-(`deliver_pending`) with retries, so a slow or dead mail server never affects the API.
+Nothing here talks to SMTP or Telegram inside a request, or inside the event handler.
+Messages are *queued* as rows in ``notifications`` (``channel='email'`` or
+``'telegram'``, status ``queued``) and sent by the worker (`deliver_pending`) with
+retries and a dead-letter state, so a slow or dead provider never affects the API and
+one channel failing never affects the other.
+
+A booking event reaches up to three kinds of recipient — the client, the master and the
+organization's admins — each on both channels they have opted into. E-mail is always
+available; Telegram only once the user has linked a chat.
 """
 from __future__ import annotations
 
@@ -15,10 +21,12 @@ from core.config import settings
 from services.email.models import EmailTemplate
 from services.exceptions import DomainError
 from services.logging import get_logger
+from services.messaging.telegram import TelegramSendError
 from services.pagination import DEFAULT_LIMIT, Page
 from services.shared.events import DomainEvent
-from services.shared.retry import BatchResult, exponential_backoff
+from services.shared.retry import BatchResult, PermanentDeliveryError, exponential_backoff
 
+from . import text
 from .models import Notification
 from .protocols import NotificationStore
 
@@ -28,6 +36,7 @@ if TYPE_CHECKING:
     from services.catalog.service import CatalogService
     from services.customers.service import CustomerService
     from services.email.service import EmailService
+    from services.messaging.telegram import TelegramApi
     from services.organizations.service import OrganizationService
     from services.personnel.service import PersonnelService
 
@@ -67,11 +76,11 @@ class NotificationService:
         batch_size: int | None = None,
         max_attempts: int | None = None,
         messaging: Any = None,
-        viber: Any = None,
+        telegram: TelegramApi | None = None,
     ) -> None:
         self._store = store
-        self._messaging = messaging  # SqlMessagingRepository: contact + preferences
-        self._viber = viber  # ViberSender | None
+        self._messaging = messaging  # SqlMessagingRepository: contacts + preferences
+        self._telegram = telegram
         self._email_service = email_service
         self._bookings = bookings
         self._customers = customers
@@ -102,7 +111,7 @@ class NotificationService:
             status="sent",
             dedupe_key=self._dedupe(event, "internal"),
         )
-        self._queue_booking_email(event, booking_id, org_id)
+        self._fan_out(event, booking_id, org_id)
 
     @staticmethod
     def _dedupe(event: DomainEvent, suffix: str) -> str | None:
@@ -119,80 +128,112 @@ class NotificationService:
             dedupe_key=self._dedupe(event, "email"),
         )
 
-    def _queue_booking_email(
+    # ------------------------------------------------------------------
+    # Fan-out: client + master + admins, e-mail + Telegram
+    # ------------------------------------------------------------------
+    def _fan_out(
         self, event: DomainEvent, booking_id: uuid.UUID, org_id: uuid.UUID | None
     ) -> None:
         template = _EVENT_TEMPLATES.get(event.name)
-        if template is None or not (self._email_service and self._bookings and self._customers):
+        if template is None or not (self._bookings and self._customers):
             return
         try:
             booking = self._bookings.get(str(booking_id))
             customer = self._customers.get(booking.customer_id)
         except DomainError as exc:
             # Permanent: the booking / client is gone — retrying cannot help.
-            log.info("notification.skip_email", booking_id=str(booking_id), reason=str(exc))
+            log.info("notification.skip_fanout", booking_id=str(booking_id), reason=str(exc))
             return
         context = self._booking_context(booking, customer)
-        contact = self._contact(customer.id)
-        if self._send_viber(event, booking_id, org_id, contact, context):
-            return
-        if not contact["email_enabled"]:
-            return
-        if not customer.email:
-            log.info("notification.skip_email_no_recipient", booking_id=str(booking_id))
-            return
+        contact = self._customer_contact(customer.id)
 
-        self.queue_email(
+        # The client. The e-mail dedupe key keeps its historical shape.
+        if customer.email and contact["email_enabled"]:
+            self.queue_email(
+                kind=event.name,
+                to_email=customer.email,
+                template=template,
+                context=context,
+                organization_id=org_id,
+                booking_id=booking_id,
+                dedupe_key=self._dedupe(event, "email"),
+            )
+        elif not customer.email:
+            log.info("notification.skip_email_no_recipient", booking_id=str(booking_id))
+        self._queue_telegram_for(
+            contact,
             kind=event.name,
-            to_email=customer.email,
-            template=template,
-            context=context,
+            message=text.customer_text(event.name, context),
             organization_id=org_id,
             booking_id=booking_id,
-            dedupe_key=self._dedupe(event, "email"),
+            dedupe_key=self._dedupe(event, f"telegram:{contact['user_id']}"),
         )
 
-    # ------------------------------------------------------------------
-    # Viber channel (5.6): preferred when linked and enabled, e-mail is the fallback
-    # ------------------------------------------------------------------
-    def _contact(self, customer_id: str) -> dict[str, Any]:
-        default = {"viber_user_id": None, "email_enabled": True, "viber_enabled": True}
+        # The master and the admins (a solo owner is both: one entry per user).
+        if self._messaging is None or org_id is None:
+            return
+        subject, body = text.staff_message(event.name, context)
+        for staff in self._messaging.staff_contacts(org_id, uuid.UUID(booking.personnel_id)):
+            if staff["user_id"] == contact["user_id"]:
+                continue  # never notify the client twice
+            if staff["email_enabled"] and staff["email"]:
+                self.queue_email(
+                    kind=event.name,
+                    to_email=staff["email"],
+                    template=EmailTemplate.NOTICE,
+                    context={"subject": subject, "message": body},
+                    organization_id=org_id,
+                    booking_id=booking_id,
+                    dedupe_key=self._dedupe(event, f"email:{staff['user_id']}"),
+                )
+            self._queue_telegram_for(
+                staff,
+                kind=event.name,
+                message=body,
+                organization_id=org_id,
+                booking_id=booking_id,
+                dedupe_key=self._dedupe(event, f"telegram:{staff['user_id']}"),
+            )
+
+    def _queue_telegram_for(
+        self,
+        contact: dict[str, Any],
+        *,
+        kind: str,
+        message: str,
+        organization_id: uuid.UUID | None,
+        booking_id: uuid.UUID | None,
+        dedupe_key: str | None,
+    ) -> bool:
+        """Queue a Telegram message when the user linked a chat and wants them.
+
+        Linking is the opt-in: no binding means no message, whatever the preference says.
+        """
+        if self._telegram is None or not contact["chat_id"] or not contact["telegram_enabled"]:
+            return False
+        return self.queue_telegram(
+            kind=kind,
+            chat_id=contact["chat_id"],
+            message=message,
+            organization_id=organization_id,
+            booking_id=booking_id,
+            dedupe_key=dedupe_key,
+        )
+
+    def _customer_contact(self, customer_id: str) -> dict[str, Any]:
+        """Channels of the account behind a client profile; a walk-in client has none."""
+        default: dict[str, Any] = {
+            "user_id": None,
+            "chat_id": None,
+            "email_enabled": True,
+            "telegram_enabled": False,
+        }
         if self._messaging is None:
             return default
         try:
-            return self._messaging.get_contact(uuid.UUID(customer_id))
+            return self._messaging.customer_contact(uuid.UUID(customer_id))
         except ValueError:
             return default
-
-    def _send_viber(
-        self,
-        event: DomainEvent,
-        booking_id: uuid.UUID,
-        org_id: uuid.UUID | None,
-        contact: dict[str, Any],
-        context: dict[str, str],
-    ) -> bool:
-        """``True`` when the message was (or already had been) delivered via Viber."""
-        if not (self._viber and contact["viber_user_id"] and contact["viber_enabled"]):
-            return False
-        dedupe = self._dedupe(event, "viber")
-        if dedupe and self._store.exists_dedupe_key(dedupe):
-            return True
-        title = event.name.removeprefix("booking.").replace("_", " ").capitalize()
-        text = (
-            f"{title}: {context['service_name']} with {context['personnel_name']}, "
-            f"{context['date']} {context['time']}"
-        )
-        try:
-            self._viber.send(contact["viber_user_id"], text)
-        except Exception as exc:  # fall back to e-mail; never fail the whole event
-            log.warning("notification.viber_failed", booking_id=str(booking_id), error=str(exc))
-            return False
-        self._store.add(
-            uuid.uuid4(), org_id, booking_id, event.name,
-            channel="viber", status="sent", dedupe_key=dedupe,
-        )
-        return True
 
     # ------------------------------------------------------------------
     # Queueing (cheap INSERTs — safe to call from a request)
@@ -219,6 +260,30 @@ class NotificationService:
             recipient=to_email,
             template=template.value,
             payload=context,
+            dedupe_key=dedupe_key,
+        )
+        return created is not None
+
+    def queue_telegram(
+        self,
+        *,
+        kind: str,
+        chat_id: int,
+        message: str,
+        organization_id: uuid.UUID | None = None,
+        booking_id: uuid.UUID | None = None,
+        dedupe_key: str | None = None,
+    ) -> bool:
+        """Put a Telegram message in the queue. ``False`` if ``dedupe_key`` was already queued."""
+        created = self._store.add(
+            uuid.uuid4(),
+            organization_id,
+            booking_id,
+            kind,
+            channel="telegram",
+            status="queued",
+            recipient=str(chat_id),
+            payload={"text": message},
             dedupe_key=dedupe_key,
         )
         return created is not None
@@ -282,25 +347,44 @@ class NotificationService:
     # Worker side
     # ------------------------------------------------------------------
     def deliver_pending(self) -> BatchResult:
-        """Send one batch of queued e-mails (retry / fail bookkeeping is in the store)."""
-        if self._email_service is None:
-            return BatchResult()
-        result = self._store.dispatch_queued(
-            self._send_queued,
-            limit=self._batch_size,
-            max_attempts=self._max_attempts,
-            backoff=exponential_backoff,
-        )
-        if result.total:
-            log.info(
-                "notification.email_batch",
-                sent=result.done,
-                retried=result.retried,
-                failed=result.dead,
+        """Send one batch from each queue (retry / fail bookkeeping is in the store).
+
+        The queues are independent: a Telegram outage never delays e-mail, and the other
+        way round.
+        """
+        done = retried = dead = 0
+        channels: list[str] = []
+        if self._email_service is not None:
+            channels.append("email")
+        if self._telegram is not None:
+            channels.append("telegram")
+        for channel in channels:
+            result = self._store.dispatch_queued(
+                self._send_queued,
+                limit=self._batch_size,
+                max_attempts=self._max_attempts,
+                backoff=exponential_backoff,
+                channel=channel,
             )
-        return result
+            if result.total:
+                log.info(
+                    "notification.batch",
+                    channel=channel,
+                    sent=result.done,
+                    retried=result.retried,
+                    failed=result.dead,
+                )
+            done, retried, dead = done + result.done, retried + result.retried, dead + result.dead
+        return BatchResult(done=done, retried=retried, dead=dead)
 
     def _send_queued(self, row: dict) -> None:
+        """Deliver one queued row through the channel it was queued for."""
+        if row.get("channel", "email") == "telegram":
+            self._send_telegram(row)
+        else:
+            self._send_email(row)
+
+    def _send_email(self, row: dict) -> None:
         assert self._email_service is not None
         sent = self._email_service.send_templated(
             EmailTemplate(row["template"]), row["recipient"], row["payload"]
@@ -308,8 +392,22 @@ class NotificationService:
         if not sent:
             raise EmailDeliveryError("mail transport rejected the message")
 
+    def _send_telegram(self, row: dict) -> None:
+        assert self._telegram is not None
+        chat_id = int(row["recipient"])
+        try:
+            self._telegram.send_message(chat_id, str(row["payload"]["text"]))
+        except TelegramSendError as exc:
+            if not exc.permanent:
+                raise
+            # The user blocked or deleted the bot: stop messaging them and don't retry.
+            if self._messaging is not None:
+                self._messaging.unlink_chat(chat_id)
+            raise PermanentDeliveryError(str(exc)) from None
+
     def queue_reminders(self, now: datetime | None = None) -> int:
-        """Queue reminders (see ``REMINDER_LEADS``) for confirmed bookings; returns how many were new.
+        """Queue reminders (see ``REMINDER_LEADS``) for confirmed bookings; returns how many
+        messages were new.
 
         Idempotent: the dedupe key is ``booking + lead + start time`` so a re-scan
         never double-sends, while a rescheduled booking is reminded again.
@@ -321,32 +419,43 @@ class NotificationService:
         for label, lead in REMINDER_LEADS:
             after = max(now, now + lead - REMINDER_CATCH_UP)
             for booking in self._bookings.list_confirmed_starting_between(after, now + lead):
-                if self._queue_reminder(booking, label):
-                    queued += 1
+                queued += self._queue_reminder(booking, label)
         if queued:
             log.info("notification.reminders_queued", count=queued)
         return queued
 
-    def _queue_reminder(self, booking: Booking, label: str) -> bool:
+    def _queue_reminder(self, booking: Booking, label: str) -> int:
         assert self._customers is not None
-        dedupe_key = f"reminder:{booking.id}:{label}:{int(booking.start.timestamp())}"
-        if self._store.exists_dedupe_key(dedupe_key):
-            return False
         try:
             customer = self._customers.get(booking.customer_id)
         except DomainError:
-            return False
-        if not customer.email:
-            return False
-        return self.queue_email(
-            kind=f"booking.reminder.{label}",
-            to_email=customer.email,
-            template=EmailTemplate.BOOKING_REMINDER,
-            context=self._booking_context(booking, customer),
-            organization_id=uuid.UUID(booking.organization_id),
-            booking_id=uuid.UUID(booking.id),
-            dedupe_key=dedupe_key,
+            return 0
+        key = f"reminder:{booking.id}:{label}:{int(booking.start.timestamp())}"
+        kind = f"{text.REMINDER_PREFIX}{label}"
+        context = self._booking_context(booking, customer)
+        contact = self._customer_contact(customer.id)
+        org_id = uuid.UUID(booking.organization_id)
+        booking_id = uuid.UUID(booking.id)
+        queued = 0
+        if customer.email and contact["email_enabled"]:
+            queued += self.queue_email(
+                kind=kind,
+                to_email=customer.email,
+                template=EmailTemplate.BOOKING_REMINDER,
+                context=context,
+                organization_id=org_id,
+                booking_id=booking_id,
+                dedupe_key=key,
+            )
+        queued += self._queue_telegram_for(
+            contact,
+            kind=kind,
+            message=text.customer_text(kind, context),
+            organization_id=org_id,
+            booking_id=booking_id,
+            dedupe_key=f"{key}:telegram",
         )
+        return queued
 
     def _booking_context(self, booking: Booking, customer: Any) -> dict[str, str]:
         local_start = booking.start

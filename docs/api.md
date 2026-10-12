@@ -80,7 +80,7 @@ Collection endpoints return:
 | 400 | Malformed webhook body, or an uncategorised domain error |
 | 401 | Missing or invalid token. `WWW-Authenticate: Bearer` |
 | 402 | Unpaid organization subscription, or a client action that needs AI Result |
-| 403 | Authenticated, wrong role, or a bad webhook signature (Viber, Telegram) |
+| 403 | Authenticated, wrong role, or a bad webhook secret (Telegram) |
 | 404 | Unknown id, or a resource in another organization |
 | 409 | Slot taken, illegal status change, duplicate phone or e-mail |
 | 422 | Business-rule or schema validation |
@@ -270,10 +270,13 @@ Filters, all combinable with `limit` and `cursor`: `status` (repeat the paramete
 | Method | Path | Who |
 | --- | --- | --- |
 | `GET` | `/notifications` | `admin`. In-app log for the organization. |
-| `GET` / `PUT` | `/notifications/preferences` | `customer`. `email_enabled`, `viber_enabled`. Response also has `viber_linked`. |
-| `POST` | `/notifications/viber/link` | `customer`. One-time Viber deep link. |
+| `GET` / `PUT` | `/notifications/preferences` | Any signed-in user (`admin`, `staff`, `customer`). `email_enabled`, `telegram_enabled`. The response also has `telegram_linked`. |
+| `POST` | `/notifications/telegram/link` | Any signed-in user. Returns `{deep_link, expires_in}`: an `https://t.me/<bot>?start=<token>` link, valid for 15 minutes and for one use. 409 when the bot is not configured. |
+| `DELETE` | `/notifications/telegram/link` | Any signed-in user. Unlinks the Telegram chat. 204. |
 
-Mail is queued by the worker. This API does not send it.
+A booking event is delivered to the client, to the booking's master, and to every admin of the organization, each on the channels they have enabled. Telegram is used only after the user linked a chat; e-mail and Telegram are independent, and one failing does not affect the other. Messages to staff carry the client's name but never their phone or e-mail.
+
+Messages are queued; the worker sends them. This API does not.
 
 ---
 
@@ -344,8 +347,7 @@ Public. Authenticated by signature, not by a user token. Return quickly; the wor
 | Method | Path | Check |
 | --- | --- | --- |
 | `POST` | `/webhooks/stripe` | `Stripe-Signature`. 400 if invalid. Body `{"received":true,"duplicate":false}`. Duplicate event ids are stored once. |
-| `POST` | `/webhooks/viber` | `X-Viber-Content-Signature`. 403 if invalid. |
-| `POST` | `/webhooks/telegram` | `X-Telegram-Bot-Api-Secret-Token`. 403 if invalid. |
+| `POST` | `/webhooks/telegram` | `X-Telegram-Bot-Api-Secret-Token`. 403 if missing or wrong, 400 for a body that is not a JSON object. The update is stored and acknowledged with 200; the worker processes it. A redelivered `update_id` is ignored. |
 
 ---
 
@@ -393,7 +395,8 @@ Missing or invalid token → 401. Wrong role → 403. Another tenant's resource 
 | Google connect / status / disconnect | — | — | own calendar | business calendar |
 | `GET /organizations` | — | — | own | own |
 | Customer CRUD | — | — | own org | own org |
-| Notification preferences, Viber link, AI | — | yes | — | — |
+| Notification preferences, Telegram link | — | yes | yes | yes |
+| AI | — | yes | — | — |
 
 ---
 

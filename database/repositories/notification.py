@@ -12,7 +12,7 @@ from core.privacy import scrub_emails
 from database.models.notification import NotificationRow
 from services.logging import get_logger
 from services.pagination import DEFAULT_LIMIT, clamp_limit, decode_cursor, encode_cursor
-from services.shared.retry import BatchResult, truncate_error
+from services.shared.retry import BatchResult, PermanentDeliveryError, truncate_error
 
 from .base import BaseSqlRepository
 
@@ -20,7 +20,7 @@ log = get_logger(__name__)
 
 
 class SqlNotificationRepository(BaseSqlRepository):
-    """In-app notification log and the outgoing e-mail queue."""
+    """In-app notification log and the outgoing e-mail / Telegram queues."""
 
     def add(
         self,
@@ -84,12 +84,14 @@ class SqlNotificationRepository(BaseSqlRepository):
         limit: int,
         max_attempts: int,
         backoff: Callable[[int], timedelta],
+        channel: str = "email",
     ) -> BatchResult:
-        """Send up to *limit* due e-mails; ``send`` raises to signal a failure.
+        """Send up to *limit* due messages of *channel*; ``send`` raises to signal a failure.
 
         ``SKIP LOCKED``: concurrent workers never pick the same message. A failed
-        message is retried with back-off and ends as ``failed`` after *max_attempts*.
-        Once final, the payload (possibly a one-time link) is erased.
+        message is retried with back-off and ends as ``failed`` after *max_attempts*
+        (at once for a ``PermanentDeliveryError``). Once final, the payload (possibly
+        a one-time link) is erased.
         """
         done = retried = dead = 0
         with self._transaction() as s:
@@ -97,7 +99,7 @@ class SqlNotificationRepository(BaseSqlRepository):
                 s.execute(
                     select(NotificationRow)
                     .where(
-                        NotificationRow.channel == "email",
+                        NotificationRow.channel == channel,
                         NotificationRow.status == "queued",
                         NotificationRow.next_attempt_at <= func.now(),
                     )
@@ -114,6 +116,7 @@ class SqlNotificationRepository(BaseSqlRepository):
                     send(
                         {
                             "id": row.id,
+                            "channel": row.channel,
                             "kind": row.kind,
                             "recipient": row.recipient,
                             "template": row.template,
@@ -123,12 +126,13 @@ class SqlNotificationRepository(BaseSqlRepository):
                 except Exception as exc:
                     row.attempts += 1
                     row.last_error = scrub_emails(truncate_error(exc))
-                    if row.attempts >= max_attempts:
+                    if row.attempts >= max_attempts or isinstance(exc, PermanentDeliveryError):
                         row.status = "failed"
                         row.payload = None
                         dead += 1
                         log.error(
-                            "notification.email_failed_permanently",
+                            "notification.delivery_failed_permanently",
+                            channel=row.channel,
                             notification_id=str(row.id),
                             kind=row.kind,
                             attempts=row.attempts,
@@ -138,7 +142,8 @@ class SqlNotificationRepository(BaseSqlRepository):
                         row.next_attempt_at = now + backoff(row.attempts)
                         retried += 1
                         log.warning(
-                            "notification.email_retry",
+                            "notification.delivery_retry",
+                            channel=row.channel,
                             notification_id=str(row.id),
                             kind=row.kind,
                             attempts=row.attempts,

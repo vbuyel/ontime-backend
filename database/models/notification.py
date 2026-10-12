@@ -3,8 +3,10 @@
 One table serves two purposes:
 
 * ``channel='internal'`` — the in-app log of booking lifecycle events (always ``sent``);
-* ``channel='email'`` — the outgoing e-mail queue: ``queued -> sent | failed``, with
-  retries (``attempts`` / ``next_attempt_at`` / ``last_error``) driven by the worker.
+* ``channel='email'`` / ``channel='telegram'`` — the outgoing queues:
+  ``queued -> sent | failed``, with retries (``attempts`` / ``next_attempt_at`` /
+  ``last_error``) driven by the worker. For e-mail ``recipient`` is the address, for
+  Telegram the chat id.
 
 ``dedupe_key`` makes enqueueing idempotent (outbox redelivery, reminder re-scans).
 """
@@ -24,7 +26,9 @@ from database.base import Base
 class NotificationRow(Base):
     __tablename__ = "notifications"
     __table_args__ = (
-        CheckConstraint("channel IN ('internal','email')", name="ck_notifications_channel"),
+        CheckConstraint(
+            "channel IN ('internal','email','telegram')", name="ck_notifications_channel"
+        ),
         CheckConstraint("status IN ('queued','sent','failed')", name="ck_notifications_status"),
         Index("ix_notifications_org_created", "organization_id", "created_at"),
         Index("uq_notifications_dedupe_key", "dedupe_key", unique=True),
@@ -32,6 +36,11 @@ class NotificationRow(Base):
             "ix_notifications_email_queue",
             "next_attempt_at",
             postgresql_where=text("channel = 'email' AND status = 'queued'"),
+        ),
+        Index(
+            "ix_notifications_telegram_queue",
+            "next_attempt_at",
+            postgresql_where=text("channel = 'telegram' AND status = 'queued'"),
         ),
     )
 
