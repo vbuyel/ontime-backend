@@ -53,6 +53,7 @@ class SqlUserRepository(BaseSqlRepository):
             "role": row.role,
             "is_active": row.is_active,
             "last_login_at": row.last_login_at,
+            "sessions_valid_after": row.sessions_valid_after,
             "created_at": row.created_at,
         }
         if with_password:
@@ -315,6 +316,7 @@ class SqlUserRepository(BaseSqlRepository):
                     return None
                 token.used = True
                 user.email = token.new_email
+                user.sessions_valid_after = datetime.now(UTC)
                 if user.customer_id is not None:
                     s.execute(
                         update(CustomerRow)
@@ -380,7 +382,13 @@ class SqlUserRepository(BaseSqlRepository):
             return result.first() is not None
 
     def revoke_user_tokens(self, user_id: uuid.UUID) -> None:
+        """Revoke every refresh token and cut off the access tokens issued so far."""
         with self._transaction() as s:
+            s.execute(
+                update(UserRow)
+                .where(UserRow.id == user_id)
+                .values(sessions_valid_after=datetime.now(UTC))
+            )
             stmt = (
                 update(RefreshTokenRow)
                 .where(
@@ -434,11 +442,16 @@ class SqlUserRepository(BaseSqlRepository):
                 "created_at": row.created_at,
             }
 
-    def mark_reset_token_used(self, token_id: uuid.UUID) -> None:
+    def mark_reset_token_used(self, token_id: uuid.UUID) -> bool:
+        """Atomically consume the token; ``False`` if it was already used."""
         with self._transaction() as s:
-            row = s.get(PasswordResetTokenRow, token_id)
-            if row:
-                row.used = True
+            result = s.execute(
+                update(PasswordResetTokenRow)
+                .where(PasswordResetTokenRow.id == token_id, PasswordResetTokenRow.used.is_(False))
+                .values(used=True)
+                .returning(PasswordResetTokenRow.id)
+            )
+            return result.first() is not None
 
     # ------------------------------------------------------------------
     # Housekeeping

@@ -513,6 +513,8 @@ def test_password_reset_flow_revokes_sessions(client, email_sender, make_tenant)
     assert client.post(LOGIN, json={"email": tenant["email"], "password": tenant["password"]}).status_code == 422
     assert client.post(LOGIN, json={"email": tenant["email"], "password": new_password}).status_code == 200
     assert refresh(client, tenant["tokens"]["refresh_token"]).status_code == 401
+    # The old access token dies with the old password (no 30-minute tail).
+    assert client.get(ME, headers=tenant["headers"]).status_code == 401
     # Single use.
     assert client.post("/api/v1/auth/reset-password", json={"token": token, "new_password": new_password}).status_code == 422
 
@@ -521,3 +523,25 @@ def test_forgot_password_does_not_reveal_unknown_emails(client, email_sender):
     resp = client.post("/api/v1/auth/forgot-password", json={"email": "ghost@example.com"})
     assert resp.status_code == 202
     assert email_sender.sent_messages == []
+
+
+def test_password_change_invalidates_existing_access_tokens(client, make_tenant):
+    tenant = make_tenant()
+    resp = client.patch(
+        ME,
+        json={"current_password": tenant["password"], "new_password": "A brand new passphrase"},
+        headers=tenant["headers"],
+    )
+    assert resp.status_code == 200
+    assert client.get(ME, headers=tenant["headers"]).status_code == 401
+
+
+def test_camera_ticket_is_not_an_access_token(client, make_customer_user):
+    account = make_customer_user()
+    resp = client.post("/api/v1/ai/camera-ticket", headers=account["headers"])
+    assert resp.status_code == 200
+    assert client.get(ME, headers=bearer(resp.json()["ticket"])).status_code == 401
+
+
+def test_camera_ticket_is_for_customers_only(client, make_tenant):
+    assert client.post("/api/v1/ai/camera-ticket", headers=make_tenant()["headers"]).status_code == 403

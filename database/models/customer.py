@@ -4,7 +4,7 @@ from __future__ import annotations
 import uuid
 from datetime import datetime
 
-from sqlalchemy import DateTime, ForeignKey, Index, String, Text, func, text
+from sqlalchemy import Boolean, DateTime, ForeignKey, Index, String, Text, func, text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from database.base import Base
@@ -65,6 +65,11 @@ class OrganizationCustomerRow(Base):
         ForeignKey("customer_profiles.id", ondelete="CASCADE"), primary_key=True
     )
     notes: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # False when the business linked an existing profile by phone + name alone: it
+    # then does not see the person's e-mail until the person books with it themselves.
+    contact_visible: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, server_default=text("true")
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=text("now()")
     )

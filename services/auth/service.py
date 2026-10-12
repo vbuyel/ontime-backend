@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import hmac
 import secrets
 import uuid
 from datetime import UTC, datetime, timedelta
@@ -33,10 +34,13 @@ from .models import (
 )
 from .protocols import UserStore
 from .security import (
+    burn_password_check,
     create_access_token,
+    create_camera_ticket,
     create_refresh_token,
     decode_token,
     hash_password,
+    password_fingerprint,
     verify_password,
 )
 
@@ -184,7 +188,11 @@ class AuthService:
     # ------------------------------------------------------------------
     @staticmethod
     def _access_claims(raw_user: dict) -> dict:
-        claims: dict = {"sub": str(raw_user["id"]), "role": raw_user["role"]}
+        claims: dict = {
+            "sub": str(raw_user["id"]),
+            "role": raw_user["role"],
+            "pwv": password_fingerprint(raw_user["hashed_password"]),
+        }
         if raw_user.get("organization_id") is not None:
             claims["org"] = str(raw_user["organization_id"])
         return claims
@@ -206,6 +214,7 @@ class AuthService:
     def login(self, data: UserLogin) -> TokenPair:
         raw_user = self._store.get_by_email(data.email)
         if not raw_user or not raw_user.get("is_active", True):
+            burn_password_check(data.password)
             raise ValidationError("Invalid email or password")
         if not verify_password(data.password, raw_user["hashed_password"]):
             raise ValidationError("Invalid email or password")
@@ -232,7 +241,7 @@ class AuthService:
         if _as_aware(row["expires_at"]) < datetime.now(UTC):
             raise AuthenticationError(_INVALID_REFRESH)
 
-        raw_user = self._store.get_by_id(row["user_id"])
+        raw_user = self._store.get_by_id(row["user_id"], with_password=True)
         if not raw_user or not raw_user.get("is_active", True):
             raise AuthenticationError(_INVALID_REFRESH)
 
@@ -278,8 +287,11 @@ class AuthService:
             raise ValidationError("Invalid or expired reset token")
 
         user_id = raw_token["user_id"]
+        # Consume first (compare-and-set): of two concurrent requests with the same
+        # token only one may set a password.
+        if not self._store.mark_reset_token_used(raw_token["id"]):
+            raise ValidationError("Invalid or expired reset token")
         self._store.update_password(user_id, hash_password(data.new_password))
-        self._store.mark_reset_token_used(raw_token["id"])
         self._store.revoke_user_tokens(user_id)
         log.info("user.password_reset", user_id=str(user_id))
 
@@ -348,8 +360,35 @@ class AuthService:
     def authenticate(self, access_token: str) -> CurrentUser:
         """Resolve an access token to an active user or raise ``AuthenticationError``."""
         payload = decode_token(access_token, "access")
+        return self._active_user(payload)
+
+    def authenticate_camera(self, ticket: str) -> CurrentUser:
+        """Resolve a ``WS /stream`` ticket (see ``issue_camera_ticket``)."""
+        payload = decode_token(ticket, "camera")
         raw_user = self._store.get_by_id(uuid.UUID(payload["sub"]))
         if raw_user is None or not raw_user.get("is_active", True):
+            raise AuthenticationError("Invalid or expired token")
+        return CurrentUser(**self._response_fields(raw_user))
+
+    def issue_camera_ticket(self, user_id: str) -> str:
+        return create_camera_ticket(user_id)
+
+    def _active_user(self, payload: dict) -> CurrentUser:
+        raw_user = self._store.get_by_id(uuid.UUID(payload["sub"]), with_password=True)
+        if raw_user is None or not raw_user.get("is_active", True):
+            raise AuthenticationError("Invalid or expired token")
+        # A token minted before the last logout-everywhere / password / e-mail change
+        # is dead.
+        cutoff = raw_user.get("sessions_valid_after")
+        issued = payload.get("iat")
+        if cutoff is not None and (
+            not isinstance(issued, int | float) or issued < _as_aware(cutoff).timestamp()
+        ):
+            raise AuthenticationError("Invalid or expired token")
+        pwv = payload.get("pwv")
+        if not isinstance(pwv, str) or not hmac.compare_digest(
+            pwv, password_fingerprint(raw_user["hashed_password"])
+        ):
             raise AuthenticationError("Invalid or expired token")
         return CurrentUser(**self._response_fields(raw_user))
 

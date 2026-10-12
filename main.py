@@ -1,8 +1,9 @@
 """On Time API entrypoint.
 
-AI Camera live stream is always mounted (no JWT):
+AI Camera live stream is always mounted:
 
-  WS  /stream          — frontend AI Camera (``image`` + ``prompt`` JSON)
+  WS  /stream?ticket=… — frontend AI Camera (``image`` + ``prompt`` JSON); the ticket
+                         comes from ``POST /api/v1/ai/camera-ticket`` (customers)
   GET /camera/health   — pipeline mode (passthrough | styled)
 
 Styled frames need the optional dependency group:
@@ -15,6 +16,7 @@ Frontend default: ``ws://localhost:8000/stream``
 """
 from __future__ import annotations
 
+import re
 import uuid
 from contextlib import asynccontextmanager
 from typing import AsyncIterator
@@ -58,6 +60,8 @@ from services.logging import configure_logging, get_logger
 configure_logging()
 log = get_logger(__name__)
 
+_REQUEST_ID_RE = re.compile(r"[A-Za-z0-9._-]{1,64}")
+
 
 def create_app() -> FastAPI:
     @asynccontextmanager
@@ -69,8 +73,10 @@ def create_app() -> FastAPI:
         title="On Time Scheduling Backend",
         version="0.1.0",
         description="Scalable appointment scheduling engine adhering to OOP, SOLID, and ACID principles.",
-        docs_url="/docs",
-        openapi_url="/openapi.json",
+        # The full API map is not published in production.
+        docs_url=None if settings.is_production else "/docs",
+        redoc_url=None if settings.is_production else "/redoc",
+        openapi_url=None if settings.is_production else "/openapi.json",
         lifespan=lifespan,
     )
 
@@ -84,8 +90,8 @@ def create_app() -> FastAPI:
     app.add_exception_handler(TooManyRequestsError, handle_too_many_requests)  # type: ignore[arg-type]
 
     # ------------------------------------------------------------------
-    # CORS Middleware (HTTP). WebSocket /stream accepts without JWT;
-    # browser Origin is not blocked by this middleware on WS upgrade.
+    # CORS Middleware (HTTP). It does not apply to the WebSocket upgrade: /stream
+    # is protected by its own short-lived ticket instead.
     # ------------------------------------------------------------------
     app.add_middleware(
         CORSMiddleware,
@@ -100,7 +106,10 @@ def create_app() -> FastAPI:
     # ------------------------------------------------------------------
     @app.middleware("http")
     async def request_logging_middleware(request: Request, call_next):
-        request_id = request.headers.get("X-Request-ID", str(uuid.uuid4()))
+        # A client-supplied id is echoed into logs and headers: accept only a plain token.
+        request_id = request.headers.get("X-Request-ID", "")
+        if not _REQUEST_ID_RE.fullmatch(request_id):
+            request_id = str(uuid.uuid4())
         structlog.contextvars.clear_contextvars()
         structlog.contextvars.bind_contextvars(
             request_id=request_id,

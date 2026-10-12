@@ -33,8 +33,9 @@ class BePaidGateway:
 
     def __init__(
         self,
-        shop_id: str = "ontime_shop_by",
-        secret_key: str = "bepaid_secret_key",
+        shop_id: str,
+        # No default: a guessable built-in secret would let anyone forge webhooks.
+        secret_key: str,
         api_base_url: str = "https://checkout.bepaid.by/ctp/api",
     ) -> None:
         self.shop_id = shop_id

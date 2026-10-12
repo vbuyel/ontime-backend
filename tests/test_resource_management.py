@@ -267,7 +267,7 @@ def test_shared_customer_profile_cannot_be_edited_by_a_business(
     shared = make_customer(a)
     again = client.post(  # the same person is also a client of business B
         f"{API}/customers",
-        json={"first_name": "x", "last_name": "y", "phone": shared["phone"]},
+        json={"first_name": shared["first_name"], "last_name": shared["last_name"], "phone": shared["phone"]},
         headers=b["headers"],
     )
     assert again.status_code == 201
@@ -277,12 +277,68 @@ def test_shared_customer_profile_cannot_be_edited_by_a_business(
     account = make_customer_user()
     mine = client.post(
         f"{API}/customers",
-        json={"first_name": "x", "last_name": "y", "phone": account["user"]["customer_id"] and _phone_of(client, account)},
+        json={"first_name": "Grace", "last_name": "Hopper", "phone": account["user"]["customer_id"] and _phone_of(client, account)},
         headers=a["headers"],
     )
     assert mine.status_code == 201
     resp = client.patch(f"{API}/customers/{mine.json()['id']}", json={"first_name": "Evil"}, headers=a["headers"])
     assert resp.status_code == 409
+
+
+def test_logout_everywhere_kills_access_tokens_too(client, make_tenant):
+    tenant = make_tenant()
+    assert client.get(f"{API}/auth/me", headers=tenant["headers"]).status_code == 200
+    assert client.post(f"{API}/auth/sessions/revoke-all", headers=tenant["headers"]).status_code == 204
+    assert client.get(f"{API}/auth/me", headers=tenant["headers"]).status_code == 401
+    # A fresh sign-in works straight away.
+    login = client.post(f"{API}/auth/login", json={"email": tenant["email"], "password": tenant["password"]})
+    assert login.status_code == 200
+    fresh = {"Authorization": f"Bearer {login.json()['access_token']}"}
+    assert client.get(f"{API}/auth/me", headers=fresh).status_code == 200
+
+
+def test_known_name_and_phone_do_not_reveal_the_email(client, make_tenant, make_customer_user):
+    account = make_customer_user(first_name="Grace", last_name="Hopper")
+    phone = _phone_of(client, account)
+    business = make_tenant()
+    h = business["headers"]
+
+    linked = client.post(
+        f"{API}/customers",
+        json={"first_name": "grace", "last_name": "HOPPER", "phone": phone},
+        headers=h,
+    )
+    assert linked.status_code == 201, linked.text
+    body = linked.json()
+    assert body["email"] is None
+    assert account["email"] not in linked.text
+
+    got = client.get(f"{API}/customers/{body['id']}", headers=h)
+    assert got.status_code == 200 and got.json()["email"] is None
+    listed = client.get(f"{API}/customers", headers=h).json()["items"]
+    assert [c["email"] for c in listed] == [None]
+    # The hidden address cannot be probed through the search either.
+    probe = client.get(f"{API}/customers", params={"q": account["email"]}, headers=h).json()
+    assert probe["items"] == []
+
+    # Once the person books with this business, the address becomes visible to it.
+    client.app.state.services["customers"].ensure_linked(
+        business["organization"]["id"], body["id"]
+    )
+    assert client.get(f"{API}/customers/{body['id']}", headers=h).json()["email"] == account["email"]
+
+
+def test_phone_alone_does_not_reveal_another_businesses_client(client, make_tenant, make_customer):
+    a, b = make_tenant(), make_tenant()
+    theirs = make_customer(a, email="private@example.com")
+    probe = client.post(
+        f"{API}/customers",
+        json={"first_name": "Any", "last_name": "Body", "phone": theirs["phone"]},
+        headers=b["headers"],
+    )
+    assert probe.status_code == 409
+    assert "private@example.com" not in probe.text
+    assert client.get(f"{API}/customers/{theirs['id']}", headers=b["headers"]).status_code == 404
 
 
 def _phone_of(client: Any, account: dict) -> str:
@@ -336,9 +392,12 @@ def test_change_email_needs_confirmation_from_the_new_address(client, make_tenan
     message = next(m for m in reversed(email_sender.sent_messages) if m.to_email == new_email)
     token = re.search(r"token=([\w\-]+)", message.html_body).group(1)  # type: ignore[union-attr]
 
+    assert client.get(me, headers=tenant["headers"]).status_code == 200  # still valid until confirmed
     confirmed = client.post(f"{API}/auth/me/email/confirm", json={"token": token})
     assert confirmed.status_code == 200, confirmed.text
     assert confirmed.json()["email"] == new_email
+    # The access token issued before the change is dead at once (not after 30 minutes).
+    assert client.get(me, headers=tenant["headers"]).status_code == 401
     assert client.post(f"{API}/auth/login", json={"email": new_email, "password": tenant["password"]}).status_code == 200
     assert client.post(f"{API}/auth/login", json={"email": tenant["email"], "password": tenant["password"]}).status_code == 422
     # A link works once.
@@ -435,7 +494,7 @@ def test_delete_customer_shared_with_another_business_only_leaves_this_one(clien
     mine = make_customer(a)
     client.post(
         f"{API}/customers",
-        json={"first_name": "x", "last_name": "y", "phone": mine["phone"]},
+        json={"first_name": mine["first_name"], "last_name": mine["last_name"], "phone": mine["phone"]},
         headers=b["headers"],
     )
     assert client.delete(f"{API}/customers/{mine['id']}", headers=a["headers"]).status_code == 204

@@ -19,8 +19,18 @@ class CustomerStore(Protocol):
     ) -> dict: ...
     def get(self, item_id: uuid.UUID) -> dict | None: ...
     def get_by_phone(self, phone: str) -> dict | None: ...
-    def link_to_organization(self, organization_id: uuid.UUID, customer_id: uuid.UUID) -> bool:
+    def link_to_organization(
+        self,
+        organization_id: uuid.UUID,
+        customer_id: uuid.UUID,
+        contact_visible: bool = True,
+    ) -> bool:
         """Add to the organization's client base. Returns False if already linked."""
+        ...
+    def get_for_organization(
+        self, organization_id: uuid.UUID, customer_id: uuid.UUID
+    ) -> dict | None:
+        """A client of the base with the e-mail hidden unless ``contact_visible``."""
         ...
     def is_linked(self, organization_id: uuid.UUID, customer_id: uuid.UUID) -> bool: ...
     def update(

@@ -40,7 +40,7 @@ async def camera_lifespan(_app: FastAPI) -> AsyncIterator[None]:
 
 
 def register_realtime_camera(app: FastAPI) -> None:
-    """Attach ``GET /camera/health`` and ``WS /stream`` (no JWT)."""
+    """Attach ``GET /camera/health`` and ``WS /stream`` (camera ticket required)."""
 
     @app.get("/camera/health")
     async def camera_health() -> JSONResponse:

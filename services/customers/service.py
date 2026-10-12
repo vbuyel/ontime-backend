@@ -29,6 +29,17 @@ def _parse_uuid(value: str) -> uuid.UUID | None:
         return None
 
 
+def _name_key(value: object) -> str:
+    return " ".join(str(value or "").split()).casefold()
+
+
+def _same_person(profile: dict, data: CustomerCreate) -> bool:
+    """The caller already knows who the existing profile belongs to."""
+    return _name_key(profile.get("first_name")) == _name_key(data.first_name) and _name_key(
+        profile.get("last_name")
+    ) == _name_key(data.last_name)
+
+
 class CustomerService:
     def __init__(self, store: CustomerStore) -> None:
         self._store = store
@@ -37,10 +48,16 @@ class CustomerService:
         """Add a client to *organization_id*'s client base.
 
         If a global profile with this (E.164) phone already exists it is reused
-        and linked instead of failing, so two businesses can serve the same person.
+        and linked instead of failing, so two businesses can serve the same person —
+        but only when the submitted name matches it, and the business then does not
+        see the stored e-mail (nor can it search by it). Otherwise any business could
+        type in a name and a phone number and read back a stranger's e-mail. The e-mail
+        becomes visible once the person books with that business.
         """
         org_id = uuid.UUID(organization_id)
         existing = self._store.get_by_phone(data.phone)
+        if existing is not None and not _same_person(existing, data):
+            raise ConflictError("A customer with this phone already exists")
         if existing is None:
             raw = self._store.add(
                 customer_id=uuid.uuid4(),
@@ -50,8 +67,11 @@ class CustomerService:
                 email=data.email,
             )
         else:
-            raw = existing
-        if not self._store.link_to_organization(org_id, raw["id"]):
+            # Linked by phone + name only: the business does not get the stored e-mail.
+            raw = {**existing, "email": None}
+        if not self._store.link_to_organization(
+            org_id, raw["id"], contact_visible=existing is None
+        ):
             raise ConflictError("A customer with this phone already exists")
         return self._to_domain(raw)
 
@@ -66,9 +86,14 @@ class CustomerService:
     def get_for_organization(self, organization_id: str, item_id: str) -> Customer:
         """Tenant-scoped lookup: 404 unless the customer is in the organization's base."""
         pk = _parse_uuid(item_id)
-        if pk is None or not self._store.is_linked(uuid.UUID(organization_id), pk):
+        raw = (
+            self._store.get_for_organization(uuid.UUID(organization_id), pk)
+            if pk is not None
+            else None
+        )
+        if raw is None:
             raise NotFoundError("Customer not found")
-        return self.get(item_id)
+        return self._to_domain(raw)
 
     def update(self, organization_id: str, item_id: str, changes: dict[str, Any]) -> Customer:
         """Edit a client of the organization (see the repository for the sharing rule)."""

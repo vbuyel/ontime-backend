@@ -150,16 +150,54 @@ class SqlCustomerRepository(BaseSqlRepository):
             anonymize_customers(s, orphaned_customers(s, [customer_id]), now)
             return True
 
-    def link_to_organization(self, organization_id: uuid.UUID, customer_id: uuid.UUID) -> bool:
-        """Add the customer to the organization's client base. False if already linked."""
-        stmt = (
-            pg_insert(OrganizationCustomerRow)
-            .values(organization_id=organization_id, customer_id=customer_id)
-            .on_conflict_do_nothing()
-            .returning(OrganizationCustomerRow.customer_id)
+    def link_to_organization(
+        self,
+        organization_id: uuid.UUID,
+        customer_id: uuid.UUID,
+        contact_visible: bool = True,
+    ) -> bool:
+        """Add the customer to the organization's client base. False if already linked.
+
+        ``contact_visible=True`` (the person booked, or the business created the profile)
+        also upgrades an existing link, so a hidden e-mail is revealed once the person
+        books with that business.
+        """
+        stmt = pg_insert(OrganizationCustomerRow).values(
+            organization_id=organization_id,
+            customer_id=customer_id,
+            contact_visible=contact_visible,
         )
+        if contact_visible:
+            stmt = stmt.on_conflict_do_update(
+                index_elements=["organization_id", "customer_id"],
+                set_={"contact_visible": True},
+            )
+        else:
+            stmt = stmt.on_conflict_do_nothing()
+        stmt = stmt.returning(OrganizationCustomerRow.customer_id)
         with self._transaction() as s:
             return s.execute(stmt).first() is not None
+
+    def get_for_organization(
+        self, organization_id: uuid.UUID, customer_id: uuid.UUID
+    ) -> dict | None:
+        """A live profile of the organization's base, e-mail hidden when not visible."""
+        with self._session() as s:
+            row = s.execute(
+                select(CustomerRow, OrganizationCustomerRow.contact_visible)
+                .join(
+                    OrganizationCustomerRow,
+                    OrganizationCustomerRow.customer_id == CustomerRow.id,
+                )
+                .where(
+                    OrganizationCustomerRow.organization_id == organization_id,
+                    CustomerRow.id == customer_id,
+                    CustomerRow.deleted_at.is_(None),
+                )
+            ).first()
+            if row is None:
+                return None
+            return self._to_dict(row[0], contact_visible=row[1])
 
     def is_linked(self, organization_id: uuid.UUID, customer_id: uuid.UUID) -> bool:
         with self._session() as s:
@@ -177,7 +215,7 @@ class SqlCustomerRepository(BaseSqlRepository):
     ) -> tuple[list[dict], str | None]:
         limit_val = clamp_limit(limit)
         stmt = (
-            select(CustomerRow)
+            select(CustomerRow, OrganizationCustomerRow.contact_visible)
             .join(
                 OrganizationCustomerRow,
                 OrganizationCustomerRow.customer_id == CustomerRow.id,
@@ -197,7 +235,11 @@ class SqlCustomerRepository(BaseSqlRepository):
                 or_(
                     CustomerRow.first_name.ilike(pattern, escape="\\"),
                     CustomerRow.last_name.ilike(pattern, escape="\\"),
-                    CustomerRow.email.ilike(pattern, escape="\\"),
+                    # A hidden e-mail must not be searchable either (guess-and-check).
+                    and_(
+                        OrganizationCustomerRow.contact_visible.is_(True),
+                        CustomerRow.email.ilike(pattern, escape="\\"),
+                    ),
                 )
             )
 
@@ -218,24 +260,25 @@ class SqlCustomerRepository(BaseSqlRepository):
         )
 
         with self._session() as s:
-            rows = list(s.execute(stmt).scalars().all())
+            rows = list(s.execute(stmt).all())
 
             next_cursor = None
             if len(rows) > limit_val:
                 items = rows[:limit_val]
-                next_cursor = encode_cursor(items[-1].created_at, items[-1].id)
+                last = items[-1][0]
+                next_cursor = encode_cursor(last.created_at, last.id)
             else:
                 items = rows
 
-            return [self._to_dict(r) for r in items], next_cursor
+            return [self._to_dict(r, contact_visible=v) for r, v in items], next_cursor
 
     @staticmethod
-    def _to_dict(r: CustomerRow) -> dict:
+    def _to_dict(r: CustomerRow, contact_visible: bool = True) -> dict:
         return {
             "id": r.id,
             "first_name": r.first_name,
             "last_name": r.last_name,
             "phone": r.phone,
-            "email": r.email,
+            "email": r.email if contact_visible else None,
             "created_at": r.created_at,
         }

@@ -5,8 +5,8 @@ Usage:
   # In-process (no server required):
   python scripts/smoke_ai_camera_ws.py
 
-  # Against a running API:
-  python scripts/smoke_ai_camera_ws.py --url ws://localhost:8000/stream
+  # Against a running API (ticket from POST /api/v1/ai/camera-ticket as a customer):
+  python scripts/smoke_ai_camera_ws.py --url ws://localhost:8000/stream --ticket <ticket>
 """
 from __future__ import annotations
 
@@ -15,6 +15,7 @@ import base64
 import json
 import os
 import sys
+from urllib.parse import urlencode
 
 
 def _tiny_jpeg_b64() -> str:
@@ -133,16 +134,23 @@ def _ensure_env() -> None:
 
 def smoke_inprocess() -> None:
     _ensure_env()
+    from types import SimpleNamespace
+
     from fastapi.testclient import TestClient
 
     from main import app
+
+    # The stream needs a camera ticket; in-process, accept any ticket as a customer.
+    app.state.services["auth"].authenticate_camera = lambda _ticket: SimpleNamespace(
+        id="smoke", role="customer"
+    )
 
     client = TestClient(app)
     health = client.get("/camera/health")
     assert health.status_code == 200, health.text
     print("health:", health.json())
 
-    with client.websocket_connect("/stream") as ws:
+    with client.websocket_connect("/stream?ticket=smoke") as ws:
         ws.send_json({"image": _tiny_jpeg_b64(), "prompt": "cyberpunk"})
         msg = ws.receive_json()
         assert "image" in msg, msg
@@ -159,7 +167,7 @@ def smoke_inprocess() -> None:
         print("ok: received image bytes≈", len(base64.b64decode(msg["image"])))
 
 
-def smoke_live(url: str) -> None:
+def smoke_live(url: str, ticket: str) -> None:
     try:
         from websockets.sync.client import connect
     except ImportError as exc:
@@ -169,7 +177,8 @@ def smoke_live(url: str) -> None:
         ) from exc
 
     payload = json.dumps({"image": _tiny_jpeg_b64(), "prompt": "cyberpunk"})
-    with connect(url) as ws:
+    sep = "&" if "?" in url else "?"
+    with connect(f"{url}{sep}{urlencode({'ticket': ticket})}") as ws:
         ws.send(payload)
         raw = ws.recv()
         msg = json.loads(raw)
@@ -184,9 +193,12 @@ def main() -> int:
         default="",
         help="Live WS URL (default: in-process TestClient against main:app)",
     )
+    parser.add_argument("--ticket", default="", help="Camera ticket (required with --url)")
     args = parser.parse_args()
     if args.url:
-        smoke_live(args.url)
+        if not args.ticket:
+            parser.error("--ticket is required with --url")
+        smoke_live(args.url, args.ticket)
     else:
         smoke_inprocess()
     return 0

@@ -45,7 +45,8 @@ services:
       POSTGRES_USER: ${POSTGRES_USER:-on_time_user}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-on_time_password}
     ports:
-      - "${POSTGRES_PORT:-5432}:5432"
+      # Loopback only: the default credentials below must never face the network.
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
       - ./docker/init-db:/docker-entrypoint-initdb.d:ro
@@ -72,8 +73,8 @@ services:
     container_name: on_time_mailpit
     restart: unless-stopped
     ports:
-      - "${SMTP_UI_PORT:-8025}:8025"
-      - "${SMTP_PORT:-1025}:1025"
+      - "127.0.0.1:${SMTP_UI_PORT:-8025}:8025"
+      - "127.0.0.1:${SMTP_PORT:-1025}:1025"
     environment:
       MP_MAX_MESSAGES: 500
       MP_DATABASE: ""
@@ -163,8 +164,8 @@ services:
       RUSTFS_CONSOLE_ADDRESS: 0.0.0.0:9001
       RUSTFS_CONSOLE_ENABLE: "true"
     ports:
-      - "${MINIO_PORT:-9000}:9000"
-      - "${MINIO_CONSOLE_PORT:-9001}:9001"
+      - "127.0.0.1:${MINIO_PORT:-9000}:9000"
+      - "127.0.0.1:${MINIO_CONSOLE_PORT:-9001}:9001"
     volumes:
       - rustfs_data:/data
 

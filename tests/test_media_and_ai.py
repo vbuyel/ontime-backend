@@ -255,3 +255,49 @@ def test_prompt_length(client, make_customer_user, bad):
     user = make_customer_user()
     assert client.post("/api/v1/ai/generations", headers=user["headers"],
                        json={"prompt": bad}).status_code == 422
+
+
+# --- live AI camera (WS /stream) ---------------------------------------------------------
+def _camera_ticket(client, account) -> str:
+    resp = client.post("/api/v1/ai/camera-ticket", headers=account["headers"])
+    assert resp.status_code == 200, resp.text
+    return resp.json()["ticket"]
+
+
+@pytest.mark.parametrize("query", ["", "?ticket=garbage"])
+def test_camera_stream_refuses_without_a_valid_ticket(client, query):
+    from starlette.websockets import WebSocketDisconnect
+
+    with pytest.raises(WebSocketDisconnect) as refused, client.websocket_connect(f"/stream{query}"):
+        pass
+    assert refused.value.code == 1008
+
+
+def test_camera_stream_refuses_an_access_token_as_ticket(client, make_customer_user):
+    from starlette.websockets import WebSocketDisconnect
+
+    account = make_customer_user()
+    access = account["tokens"]["access_token"]
+    with pytest.raises(WebSocketDisconnect), client.websocket_connect(f"/stream?ticket={access}"):
+        pass
+
+
+def test_camera_stream_accepts_a_ticket_and_caps_parallel_streams(client, make_customer_user):
+    from starlette.websockets import WebSocketDisconnect
+
+    from realtime_camera.stream import MAX_STREAMS_PER_USER
+
+    ticket = _camera_ticket(client, make_customer_user())
+    url = f"/stream?ticket={ticket}"
+    opened = [client.websocket_connect(url) for _ in range(MAX_STREAMS_PER_USER)]
+    for ws in opened:
+        ws.__enter__()
+    try:
+        with pytest.raises(WebSocketDisconnect), client.websocket_connect(url):
+            pass
+    finally:
+        for ws in opened:
+            ws.__exit__(None, None, None)
+    # Closing frees the slots again.
+    with client.websocket_connect(url):
+        pass
