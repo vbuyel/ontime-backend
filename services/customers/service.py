@@ -105,6 +105,14 @@ class CustomerService:
             raise NotFoundError("Customer not found")
         return self._to_domain(raw)
 
+    def update_own_profile(self, customer_id: str, changes: dict[str, Any]) -> Customer:
+        """A customer changes their own name (businesses cannot touch a shared profile)."""
+        pk = _parse_uuid(customer_id)
+        raw = self._store.update_own_profile(pk, changes) if pk is not None else None
+        if raw is None:
+            raise NotFoundError("Customer not found")
+        return self._to_domain(raw)
+
     def delete(self, organization_id: str, item_id: str) -> None:
         """Remove a client from the organization's base (erasing the profile if orphaned)."""
         pk = _parse_uuid(item_id)

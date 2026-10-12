@@ -9,7 +9,7 @@ Organization, monthly, USD:
 A catalogue service is billed once. It can be assigned to only one master.
 
 The client pays the platform fee once per booking (in the service currency) and
-may add an optional AI Result subscription at ``ai_result_amount`` USD.
+may add an optional AI Result subscription at ``ai_result_amount`` in ``ai_result_currency`` (BYN).
 """
 from __future__ import annotations
 
@@ -77,8 +77,8 @@ def pricing_manifest() -> dict[str, Any]:
                 "floor": str(settings.platform_fee_floor),  # 1.00 BYN
             },
             "ai_result": {
-                "currency": "USD",
-                "amount": money(settings.ai_result_amount),  # $5.99 optional
+                "currency": settings.ai_result_currency,
+                "amount": money(settings.ai_result_amount),  # 29.99 BYN / month, optional
                 "monthly_quota": settings.ai_monthly_quota,
                 "daily_quota": settings.ai_daily_quota,
             },

@@ -115,7 +115,7 @@ class AiService:
         return {
             "active": sub is not None,
             "price_amount": settings.ai_result_amount,
-            "currency": "USD",
+            "currency": settings.ai_result_currency,
             "monthly_quota": settings.ai_monthly_quota,
             "used_this_month": usage["used_this_month"],
         }

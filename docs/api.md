@@ -323,7 +323,7 @@ The client pays separately: the platform fee (ПС) once per booked service, in 
 
 ## 14. AI Result
 
-`customer` only. Optional. The subscription is **$5.99** USD (`price_amount` on `GET /ai/subscription`, whether or not it is active). Generation needs that subscription. The monthly quota is `AI_MONTHLY_QUOTA` (default 70).
+`customer` only. Optional. The subscription is **29.99 BYN / month** (`price_amount` and `currency` on `GET /ai/subscription`, whether or not it is active; set by `AI_RESULT_AMOUNT` / `AI_RESULT_CURRENCY`). Generation needs that subscription. The monthly quota is `AI_MONTHLY_QUOTA` (default 70).
 
 | Method | Path | Result |
 | --- | --- | --- |

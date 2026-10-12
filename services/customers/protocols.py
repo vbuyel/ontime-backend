@@ -36,6 +36,9 @@ class CustomerStore(Protocol):
     def update(
         self, organization_id: uuid.UUID, customer_id: uuid.UUID, changes: dict[str, Any]
     ) -> dict | None: ...
+    def update_own_profile(
+        self, customer_id: uuid.UUID, changes: dict[str, Any]
+    ) -> dict | None: ...
     def remove_from_organization(
         self, organization_id: uuid.UUID, customer_id: uuid.UUID, now: datetime
     ) -> bool: ...

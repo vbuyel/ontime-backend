@@ -44,3 +44,20 @@ class CustomerUpdate(PatchModel):
     @classmethod
     def _normalize_phone(cls, value: str | None) -> str | None:
         return normalize_phone(value) if value is not None else None
+
+
+class CustomerSelfUpdate(PatchModel):
+    """``PATCH /customers/me``: a customer changes their own name."""
+
+    first_name: str | None = Field(default=None, min_length=1, max_length=100)
+    last_name: str | None = Field(default=None, min_length=1, max_length=100)
+
+    @field_validator("first_name", "last_name")
+    @classmethod
+    def _strip(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        value = " ".join(value.split())
+        if not value:
+            raise ValueError("Name cannot be blank")
+        return value

@@ -128,7 +128,8 @@ def test_pricing_manifest():
     assert manifest["organization"]["base_amount"] == Decimal("15.00")
     assert manifest["organization"]["personnel_unit_amount"] == Decimal("3.00")
     assert manifest["organization"]["service_unit_amount"] == Decimal("0.50")
-    assert manifest["client"]["ai_result"]["amount"] == Decimal("5.99")
+    assert manifest["client"]["ai_result"]["amount"] == Decimal("29.99")
+    assert manifest["client"]["ai_result"]["currency"] == "BYN"
     assert "scenario_a" in manifest["client"]["service_payment_scenarios"]
     assert "scenario_b" in manifest["client"]["service_payment_scenarios"]
 

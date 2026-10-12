@@ -150,8 +150,8 @@ def test_ai_requires_subscription_and_consent(client, make_customer_user, adapte
     subscribe(client, run_worker, user, adapters)
     status = client.get("/api/v1/ai/subscription", headers=user["headers"]).json()
     assert status["active"] is True
-    assert Decimal(status["price_amount"]) == Decimal("5.99")
-    assert status["currency"] == "USD"
+    assert Decimal(status["price_amount"]) == Decimal("29.99")
+    assert status["currency"] == "BYN"
     assert status["monthly_quota"] == 70
 
     no_consent = client.post(
@@ -301,3 +301,21 @@ def test_camera_stream_accepts_a_ticket_and_caps_parallel_streams(client, make_c
     # Closing frees the slots again.
     with client.websocket_connect(url):
         pass
+
+
+def test_camera_end_to_end_ticket_frame_roundtrip(client, make_customer_user):
+    """Customer signs in -> ticket -> WebSocket -> a frame goes in, a frame comes back."""
+    import base64
+
+    cv2 = pytest.importorskip("cv2")
+    np = pytest.importorskip("numpy")
+    ok, encoded = cv2.imencode(".jpg", np.full((48, 64, 3), 127, dtype=np.uint8))
+    assert ok
+
+    account = make_customer_user()
+    ticket = _camera_ticket(client, account)
+    with client.websocket_connect(f"/stream?ticket={ticket}") as ws:
+        ws.send_json({"image": base64.b64encode(encoded.tobytes()).decode(), "prompt": "warm light"})
+        message = ws.receive_json()
+        assert "image" in message, message
+        assert base64.b64decode(message["image"])[:2] == b"\xff\xd8"  # a JPEG

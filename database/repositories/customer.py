@@ -111,6 +111,18 @@ class SqlCustomerRepository(BaseSqlRepository):
                 raise ConflictError("A customer with this phone already exists") from exc
             raise
 
+    def update_own_profile(self, customer_id: uuid.UUID, changes: dict[str, Any]) -> dict | None:
+        """The person edits their own name; ``None`` for a missing / erased profile."""
+        with self._transaction() as s:
+            row = s.get(CustomerRow, customer_id, with_for_update=True)
+            if row is None or row.deleted_at is not None:
+                return None
+            for field in ("first_name", "last_name"):
+                if field in changes:
+                    setattr(row, field, changes[field])
+            s.flush()
+            return self._to_dict(row)
+
     def remove_from_organization(
         self, organization_id: uuid.UUID, customer_id: uuid.UUID, now: datetime
     ) -> bool:

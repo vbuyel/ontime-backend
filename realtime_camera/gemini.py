@@ -12,6 +12,7 @@ from realtime_camera.config import (
     GEMINI_IMAGE_MODEL,
     GEMINI_IMAGE_MODELS,
     GEMINI_INTERVAL_S,
+    GEMINI_MAX_COOLDOWN_S,
     GEMINI_MODEL,
     GOOGLE_API_KEY,
     log,
@@ -23,6 +24,32 @@ _genai_client = None
 _genai_failed = False
 # Global cooldown after 429 so we don't burn the free tier every 4s.
 _image_edit_cooldown_until = 0.0
+# After a failed prompt enrichment, use the user's own prompt for a while instead of
+# asking an overloaded model again every GEMINI_INTERVAL_S.
+_enrich_cooldown_until = 0.0
+ENRICH_COOLDOWN_TRANSIENT_S = 15.0
+ENRICH_COOLDOWN_ERROR_S = 60.0
+
+# "503 UNAVAILABLE ... high demand", gateway / deadline errors: worth a quick retry.
+_TRANSIENT_MARKERS = ("503", "UNAVAILABLE", "500", "INTERNAL", "504", "DEADLINE_EXCEEDED")
+
+
+def is_transient_error(exc: Exception) -> bool:
+    text = str(exc)
+    return any(marker in text for marker in _TRANSIENT_MARKERS)
+
+
+async def _generate_with_retry(client, *, attempts: int = 3, **kwargs):
+    """``generate_content`` with a short exponential backoff on transient Google errors."""
+    for attempt in range(attempts):
+        try:
+            return await client.aio.models.generate_content(**kwargs)
+        except Exception as exc:  # noqa: BLE001
+            if attempt == attempts - 1 or not is_transient_error(exc):
+                raise
+            delay = 0.5 * (2**attempt)
+            log.info("gemini.retry attempt=%d in=%.1fs err=%s", attempt + 1, delay, str(exc)[:80])
+            await asyncio.sleep(delay)
 
 
 def get_genai_client():
@@ -51,7 +78,8 @@ def image_edit_cooldown_remaining() -> float:
 
 def _set_image_cooldown(seconds: float, reason: str) -> None:
     global _image_edit_cooldown_until
-    _image_edit_cooldown_until = time.perf_counter() + max(seconds, 0.0)
+    seconds = min(max(seconds, 0.0), GEMINI_MAX_COOLDOWN_S)
+    _image_edit_cooldown_until = time.perf_counter() + seconds
     log.warning(
         "gemini.image_edit_cooldown_s=%.0f reason=%s",
         seconds,
@@ -60,9 +88,12 @@ def _set_image_cooldown(seconds: float, reason: str) -> None:
 
 
 async def enrich_prompt_with_gemini(image, user_prompt: str) -> str:
+    global _enrich_cooldown_until
     client = get_genai_client()
     if client is None or not user_prompt.strip():
         return user_prompt.strip() or "photorealistic"
+    if time.perf_counter() < _enrich_cooldown_until:
+        return user_prompt.strip()
 
     instruction = (
         "You enrich real-time image-edit prompts. "
@@ -72,14 +103,17 @@ async def enrich_prompt_with_gemini(image, user_prompt: str) -> str:
         f"User request: {user_prompt.strip()}"
     )
     try:
-        response = await client.aio.models.generate_content(
-            model=GEMINI_MODEL,
-            contents=[instruction, image],
+        response = await _generate_with_retry(
+            client, model=GEMINI_MODEL, contents=[instruction, image]
         )
         text = (response.text or "").strip().replace("\n", " ")
         return text[:400] if text else user_prompt.strip()
     except Exception as exc:  # noqa: BLE001
-        log.warning("gemini.enrich_failed err=%s", exc)
+        cooldown = ENRICH_COOLDOWN_TRANSIENT_S if is_transient_error(exc) else ENRICH_COOLDOWN_ERROR_S
+        _enrich_cooldown_until = time.perf_counter() + cooldown
+        log.warning(
+            "gemini.enrich_failed err=%s — using the plain prompt for %.0fs", str(exc)[:200], cooldown
+        )
         return user_prompt.strip()
 
 
@@ -97,6 +131,8 @@ def _parse_retry_seconds(exc: Exception) -> float:
         return int(m.group(1)) * 3600 + int(m.group(2)) * 60
     if "429" in text or "RESOURCE_EXHAUSTED" in text:
         return 15 * 60
+    if is_transient_error(exc):
+        return 10.0  # "high demand" spikes pass quickly
     return 30.0
 
 
@@ -157,7 +193,9 @@ async def edit_frame_with_gemini(image, edit_prompt: str) -> np.ndarray | None:
 
     for model in models:
         try:
-            response = await client.aio.models.generate_content(
+            response = await _generate_with_retry(
+                client,
+                attempts=2,
                 model=model,
                 contents=[instruction, image],
                 config=types.GenerateContentConfig(

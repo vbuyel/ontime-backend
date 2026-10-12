@@ -31,6 +31,9 @@ else:
         m for m in GEMINI_IMAGE_MODELS if m != GEMINI_IMAGE_MODEL
     ]
 
+# Google may answer a 429 with a retry delay of hours. Never stay locked out that long:
+# once billing / quota is fixed the camera should recover within minutes, not after a restart.
+GEMINI_MAX_COOLDOWN_S = float(os.getenv("GEMINI_MAX_COOLDOWN_S", "600"))
 GEMINI_INTERVAL_S = float(os.getenv("GEMINI_INTERVAL_S", "3.0"))
 GEMINI_IMAGE_INTERVAL_S = float(os.getenv("GEMINI_IMAGE_INTERVAL_S", "4.0"))
 JPEG_QUALITY = int(os.getenv("STREAM_JPEG_QUALITY", "75"))

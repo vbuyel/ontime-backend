@@ -176,3 +176,47 @@ def test_orm_models_match_the_migrated_schema():
         ctx = MigrationContext.configure(conn, opts={"compare_type": True})
         diff = compare_metadata(ctx, Base.metadata)
     assert diff == []
+
+
+# ------------------------------------------------ a customer edits their own name
+def test_customer_changes_own_name_and_businesses_see_it(
+    client, make_tenant, make_customer_user
+):
+    account = make_customer_user(first_name="Grace", last_name="Hopper")
+    me = "/api/v1/customers/me"
+    assert client.get(me, headers=account["headers"]).json()["first_name"] == "Grace"
+
+    resp = client.patch(
+        me, json={"first_name": "  Ada  ", "last_name": "Lovelace"}, headers=account["headers"]
+    )
+    assert resp.status_code == 200, resp.text
+    assert (resp.json()["first_name"], resp.json()["last_name"]) == ("Ada", "Lovelace")
+    # phone and e-mail are not editable here
+    assert client.patch(me, json={"phone": "+375291234567"}, headers=account["headers"]).status_code == 422
+    assert client.patch(me, json={"first_name": " "}, headers=account["headers"]).status_code == 422
+    assert client.patch(me, json={}, headers=account["headers"]).status_code == 422
+
+    # The business that has this client sees the new name.
+    business = make_tenant()
+    from sqlalchemy import text
+
+    from database import engine
+
+    with engine.begin() as conn:
+        phone = conn.execute(
+            text("SELECT phone FROM customer_profiles WHERE id = :i"),
+            {"i": account["user"]["customer_id"]},
+        ).scalar_one()
+    linked = client.post(
+        "/api/v1/customers",
+        json={"first_name": "Ada", "last_name": "Lovelace", "phone": phone},
+        headers=business["headers"],
+    )
+    assert linked.status_code == 201  # matches only because the name really changed
+
+
+def test_own_profile_endpoints_are_customer_only(client, make_tenant):
+    headers = make_tenant()["headers"]
+    assert client.get("/api/v1/customers/me", headers=headers).status_code == 403
+    assert client.patch("/api/v1/customers/me", json={"first_name": "X"}, headers=headers).status_code == 403
+    assert client.get("/api/v1/customers/me").status_code == 401

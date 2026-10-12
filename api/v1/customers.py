@@ -4,10 +4,11 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends, Query
 
 from api.dependencies import get_customer_service
-from api.guards import ADMIN, STAFF, require_role, tenant_id
+from api.guards import ADMIN, CUSTOMER, STAFF, require_role, tenant_id
 from services.auth.models import CurrentUser
-from services.customers.models import Customer, CustomerCreate, CustomerUpdate
+from services.customers.models import Customer, CustomerCreate, CustomerSelfUpdate, CustomerUpdate
 from services.customers.service import CustomerService
+from services.exceptions import PermissionDeniedError
 from services.pagination import DEFAULT_LIMIT, MAX_LIMIT, Page
 
 router = APIRouter(prefix="/customers", tags=["customers"])
@@ -36,6 +37,32 @@ def list_customers(
     return service.list_for_organization(
         tenant_id(user), cursor=cursor, limit=limit, phone=phone, q=q
     )
+
+
+def _own_customer_id(user: CurrentUser) -> str:
+    if user.customer_id is None:
+        raise PermissionDeniedError("Insufficient permissions")
+    return user.customer_id
+
+
+# ``/me`` must be declared before ``/{customer_id}`` or it would be read as an id.
+@router.get("/me", response_model=Customer)
+def get_my_profile(
+    user: CurrentUser = Depends(require_role(CUSTOMER)),
+    service: CustomerService = Depends(get_customer_service),
+) -> Customer:
+    """The signed-in customer's own profile."""
+    return service.get(_own_customer_id(user))
+
+
+@router.patch("/me", response_model=Customer)
+def update_my_profile(
+    data: CustomerSelfUpdate,
+    user: CurrentUser = Depends(require_role(CUSTOMER)),
+    service: CustomerService = Depends(get_customer_service),
+) -> Customer:
+    """Change your own first / last name. Businesses see the new name straight away."""
+    return service.update_own_profile(_own_customer_id(user), data.changes())
 
 
 @router.get("/{customer_id}", response_model=Customer)

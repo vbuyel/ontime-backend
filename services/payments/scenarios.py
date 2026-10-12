@@ -37,7 +37,7 @@ Business Logic:
   - Каждая услуга: $0.5
 * Клиент:
   - Каждая услуга: ПС (Сценарий А или Сценарий Б)
-  - AI Result: $5.99 (опционально)
+  - AI Result: 29.99 BYN/мес (опционально)
 """
 from __future__ import annotations
 

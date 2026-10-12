@@ -66,7 +66,7 @@ class Settings(BaseSettings):
     stripe_org_base_price_id: str = ""
     stripe_org_personnel_price_id: str = ""
     stripe_org_service_price_id: str = ""
-    stripe_ai_price_id: str = ""  # optional customer "AI Result" subscription, $5.99
+    stripe_ai_price_id: str = ""  # optional customer "AI Result" subscription (29.99 BYN / month)
     platform_fee_rate: Decimal = Decimal("0.035")
     # Client fee per booking = max(floor, rate × price), in the service currency.
     # The rule is 1.00 BYN, or 3.5% when that percent is greater than 1.00.
@@ -74,7 +74,10 @@ class Settings(BaseSettings):
     org_base_amount: Decimal = Decimal("15.00")
     org_personnel_amount: Decimal = Decimal("3.00")
     org_service_amount: Decimal = Decimal("0.50")
-    ai_result_amount: Decimal = Decimal("5.99")
+    # What the app shows for the customer "AI Result" subscription. The charge itself is
+    # whatever STRIPE_AI_PRICE_ID defines — keep the two in step.
+    ai_result_amount: Decimal = Decimal("29.99")
+    ai_result_currency: str = Field(default="BYN", min_length=3, max_length=3)
     subscription_trial_days: int = Field(default=14, ge=0)
     overdue_deletion_days: int = Field(default=28, ge=1)
 
