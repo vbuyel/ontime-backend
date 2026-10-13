@@ -65,12 +65,12 @@ services:
     # Storage limit: 200 MB container writable layer
     storage_opt:
       size: "200M"
-    # RAM limit: 8 GB (8 gm)
-    mem_limit: 8g
+    # RAM limit: 2 GB (2 gm)
+    mem_limit: 2G
     deploy:
       resources:
         limits:
-          memory: 8G
+          memory: 2G
         reservations:
           memory: 256M
 
@@ -126,12 +126,12 @@ services:
     # Storage limit: 200 MB container writable layer
     storage_opt:
       size: "200M"
-    # RAM limit: 8 GB (8 gm)
-    mem_limit: 8g
+    # RAM limit: 2 GB (2 gm)
+    mem_limit: 2G
     deploy:
       resources:
         limits:
-          memory: 8G
+          memory: 2G
         reservations:
           memory: 256M
 
@@ -155,7 +155,7 @@ services:
     environment:
       <<: *app-env
     stop_grace_period: 30s
-    mem_limit: 1g
+    mem_limit: 512M
 
   # MinIO images were removed from Docker Hub. RustFS is S3-compatible on the same ports.
   rustfs:
