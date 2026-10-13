@@ -179,21 +179,21 @@ class UnconfiguredProvider:
 def build_provider() -> ImageProvider:
     """Pick providers from ``AI_PROVIDER``.
 
-    ``auto`` chains every configured one, cheapest first: local GPU, Cloudflare (free
-    allowance), then OpenAI. A single name pins that provider.
+    ``auto`` chains every configured one: Cloudflare (free allowance), then the local GPU
+    as its fallback, then OpenAI. A single name pins that provider.
     """
     available: dict[str, ImageProvider] = {}
-    # A placeholder such as "..." in .env must not count as a configured service.
-    if settings.local_image_url.startswith(("http://", "https://")):
-        available["local"] = LocalImageProvider(
-            settings.local_image_url, settings.local_image_token
-        )
     if settings.cloudflare_account_id and settings.cloudflare_api_token:
         available["cloudflare"] = CloudflareImageProvider(
             settings.cloudflare_account_id,
             settings.cloudflare_api_token,
             settings.cloudflare_image_model,
             settings.cloudflare_image_size,
+        )
+    # A placeholder such as "..." in .env must not count as a configured service.
+    if settings.local_image_url.startswith(("http://", "https://")):
+        available["local"] = LocalImageProvider(
+            settings.local_image_url, settings.local_image_token
         )
     if settings.openai_api_key:
         available["openai"] = OpenAIImageProvider(settings.openai_api_key, settings.ai_image_model)

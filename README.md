@@ -296,12 +296,12 @@ There is no live stream. The flow is:
 4. The worker (`ai_generations` job) runs the provider and stores the result in S3.
 5. `GET /api/v1/ai/generations/{id}` — poll until `status` is `succeeded` or `failed`.
 
-Providers (`AI_PROVIDER=auto` chains the configured ones, cheapest first):
+Providers (`AI_PROVIDER=auto` chains the configured ones in this order):
 
 | Provider | Settings | Notes |
 |---|---|---|
-| Self-hosted FLUX.2 klein 4B | `LOCAL_IMAGE_URL`, `LOCAL_IMAGE_TOKEN` | `gpu_image_service/`, about 13 GB VRAM |
 | Cloudflare Workers AI | `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN` | free 10,000 neurons/day |
+| Self-hosted FLUX.2 klein 4B | `LOCAL_IMAGE_URL`, `LOCAL_IMAGE_TOKEN` | `gpu_image_service/`, about 13 GB VRAM |
 | OpenAI | `OPENAI_API_KEY` | paid |
 
 `AI_GLOBAL_DAILY_LIMIT` caps generations per UTC day across all customers.

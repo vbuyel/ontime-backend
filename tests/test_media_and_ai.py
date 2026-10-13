@@ -380,6 +380,21 @@ def test_fallback_provider_skips_unavailable_but_not_rejections():
         FallbackProvider([("a", Down())]).generate("p", None)
 
 
+def test_auto_provider_tries_cloudflare_before_local(monkeypatch):
+    from core.config import settings
+    from services.ai.provider import FallbackProvider, build_provider
+
+    monkeypatch.setattr(settings, "ai_provider", "auto")
+    monkeypatch.setattr(settings, "cloudflare_account_id", "acc")
+    monkeypatch.setattr(settings, "cloudflare_api_token", "tok")
+    monkeypatch.setattr(settings, "local_image_url", "http://gpu:8100")
+    monkeypatch.setattr(settings, "openai_api_key", "")
+
+    provider = build_provider()
+    assert isinstance(provider, FallbackProvider)
+    assert [name for name, _ in provider._providers] == ["cloudflare", "local"]
+
+
 def test_ai_global_daily_limit(client, make_customer_user, adapters, run_worker, monkeypatch):
     from core.config import settings
 

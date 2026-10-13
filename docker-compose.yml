@@ -29,7 +29,7 @@ x-app-env: &app-env
   GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
   GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
   GOOGLE_REDIRECT_URI: ${GOOGLE_REDIRECT_URI:-http://localhost:8000/api/v1/integrations/google/callback}
-  # AI Result (photo -> generation). auto = local GPU -> Cloudflare -> OpenAI, if configured.
+  # AI Result (photo -> generation). auto = Cloudflare -> local GPU -> OpenAI, if configured.
   AI_PROVIDER: ${AI_PROVIDER:-auto}
   CLOUDFLARE_ACCOUNT_ID: ${CLOUDFLARE_ACCOUNT_ID:-}
   CLOUDFLARE_API_TOKEN: ${CLOUDFLARE_API_TOKEN:-}
@@ -38,6 +38,9 @@ x-app-env: &app-env
   LOCAL_IMAGE_URL: ${LOCAL_IMAGE_URL:-}
   LOCAL_IMAGE_TOKEN: ${LOCAL_IMAGE_TOKEN:-}
   AI_GLOBAL_DAILY_LIMIT: ${AI_GLOBAL_DAILY_LIMIT:-0}
+  # Per-customer caps (checked before any provider runs, local GPU included).
+  AI_DAILY_QUOTA: ${AI_DAILY_QUOTA:-10}
+  AI_MONTHLY_QUOTA: ${AI_MONTHLY_QUOTA:-70}
   OPENAI_API_KEY: ${OPENAI_API_KEY:-}
   AI_SUBSCRIPTION_REQUIRED: ${AI_SUBSCRIPTION_REQUIRED:-true}
 

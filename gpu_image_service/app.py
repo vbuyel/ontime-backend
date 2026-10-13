@@ -32,7 +32,10 @@ def _load() -> Flux2KleinPipeline:
     global _pipe
     if _pipe is None:
         pipe = Flux2KleinPipeline.from_pretrained(MODEL_ID, torch_dtype=torch.bfloat16)
-        pipe.enable_model_cpu_offload()  # fits ~13 GB cards; drop it on larger GPUs
+        if torch.cuda.is_available():
+            pipe.enable_model_cpu_offload()  # fits ~13 GB cards; drop it on larger GPUs
+        elif torch.backends.mps.is_available():
+            pipe.to("mps")  # Apple Silicon: unified memory, needs ~16 GB free
         _pipe = pipe
     return _pipe
 
@@ -44,7 +47,7 @@ def _auth(authorization: str = Header(default="")) -> None:
 
 @app.get("/health")
 def health() -> dict:
-    return {"status": "ok", "model": MODEL_ID, "cuda": torch.cuda.is_available()}
+    return {"status": "ok", "model": MODEL_ID, "cuda": torch.cuda.is_available(), "mps": torch.backends.mps.is_available()}
 
 
 @app.post("/generate", dependencies=[Depends(_auth)])

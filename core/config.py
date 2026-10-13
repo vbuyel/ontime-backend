@@ -106,7 +106,7 @@ class Settings(BaseSettings):
     upload_url_ttl_seconds: int = Field(default=600, ge=60)
 
     # --- AI Result ---
-    # auto | local | cloudflare | openai. "auto" chains every configured provider, cheapest first.
+    # auto | local | cloudflare | openai. "auto" chains every configured provider: Cloudflare -> local -> OpenAI.
     ai_provider: str = "auto"
     openai_api_key: str = ""
     # Cloudflare Workers AI (free allowance 10,000 neurons/day; FLUX.2 klein 4B edits photos).
