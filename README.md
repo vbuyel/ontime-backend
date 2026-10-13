@@ -284,59 +284,27 @@ Once running, access the following endpoints:
 | **ReDoc UI** | Alternative API documentation | [http://localhost:8000/redoc](http://localhost:8000/redoc) |
 | **API Base URL** | Unified API v1 root | `http://localhost:8000/api/v1` |
 | **Health Check** | API health and version status | [http://localhost:8000/api/v1/health/ready](http://localhost:8000/api/v1/health/ready) |
-| **AI Camera WebSocket** | Live frame stream (no JWT) | `ws://localhost:8000/stream` |
-| **AI Camera health** | Pipeline mode (`passthrough` / `styled`) | [http://localhost:8000/camera/health](http://localhost:8000/camera/health) |
 
-### AI Camera (frontend live stream)
+### AI Result (photo → generation)
 
-The OnTime frontend AI Camera (`public/ai-camera/index.html`) connects to:
+There is no live stream. The flow is:
 
-```text
-ws://localhost:8000/stream
-```
+1. `POST /api/v1/ai/upload-url` — presigned upload for the client's photo.
+2. Upload the photo to the returned URL.
+3. `POST /api/v1/ai/generations` — `{ prompt, source_storage_key, consent_photo_processing: true }`
+   (a photo and the consent are mandatory). Answers `202`; the job is queued.
+4. The worker (`ai_generations` job) runs the provider and stores the result in S3.
+5. `GET /api/v1/ai/generations/{id}` — poll until `status` is `succeeded` or `failed`.
 
-Set in `ontime-frontend` (optional override):
+Providers (`AI_PROVIDER=auto` chains the configured ones, cheapest first):
 
-```env
-VITE_AI_CAMERA_WS_URL=ws://localhost:8000/stream
-```
+| Provider | Settings | Notes |
+|---|---|---|
+| Self-hosted FLUX.2 klein 4B | `LOCAL_IMAGE_URL`, `LOCAL_IMAGE_TOKEN` | `gpu_image_service/`, about 13 GB VRAM |
+| Cloudflare Workers AI | `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN` | free 10,000 neurons/day |
+| OpenAI | `OPENAI_API_KEY` | paid |
 
-**Message contract (JSON):**
-
-- Client → server (~12 FPS): `{ "image": "<base64 jpeg>", "prompt": "<style>" }`
-  - `image` accepts bare base64 or a `data:image/jpeg;base64,...` data-URL
-  - `prompt` may be empty
-- Server → client: `{ "image": "<base64 jpeg>" }`
-
-No auth / JWT on `/stream`. REST `/api/v1/ai/...` is unchanged.
-
-Docker Compose installs the `realtime-camera` group (OpenCV + Gemini, **no torch** —
-CUDA wheels previously filled Docker Desktop disk). Set `GOOGLE_API_KEY` in `.env`:
-
-```bash
-# If a previous torch build failed with "no space left on device", free space first:
-docker builder prune -af && docker system prune -af
-
-docker compose up -d --build
-curl http://localhost:8000/camera/health
-# expect: "mode": "styled", "gemini_configured": true
-```
-
-Frontend: `ws://localhost:8000/stream` (or `VITE_AI_CAMERA_WS_URL`).
-
-Local (non-Docker) styled frames:
-
-```bash
-uv sync --group realtime-camera
-```
-
-Smoke test (no external tools required):
-
-```bash
-PYTHONPATH=. python scripts/smoke_ai_camera_ws.py
-# or against a live server:
-PYTHONPATH=. python scripts/smoke_ai_camera_ws.py --url ws://localhost:8000/stream
-```
+`AI_GLOBAL_DAILY_LIMIT` caps generations per UTC day across all customers.
 
 ---
 

@@ -1,4 +1,4 @@
-"""AI Result API: customers visualise a service outcome (subscription + quota)."""
+"""AI Result API: upload a photo, queue a generation, poll the result (no live stream)."""
 from __future__ import annotations
 
 from decimal import Decimal
@@ -6,12 +6,10 @@ from decimal import Decimal
 from fastapi import APIRouter, Depends
 from pydantic import BaseModel
 
-from api.dependencies import get_ai_service, get_auth_service
+from api.dependencies import get_ai_service
 from api.guards import CUSTOMER, require_role
 from services.ai.service import AiService, Generation, GenerationCreate
 from services.auth.models import CurrentUser
-from services.auth.security import CAMERA_TICKET_TTL
-from services.auth.service import AuthService
 from services.exceptions import PermissionDeniedError
 from services.portfolio.service import UploadRequest
 
@@ -36,23 +34,6 @@ class AiSubscriptionResponse(BaseModel):
     currency: str
     monthly_quota: int
     used_this_month: int
-
-
-class CameraTicketResponse(BaseModel):
-    ticket: str
-    expires_in: int
-
-
-@router.post("/camera-ticket", response_model=CameraTicketResponse)
-def camera_ticket(
-    user: CurrentUser = Depends(require_role(CUSTOMER)),
-    auth: AuthService = Depends(get_auth_service),
-) -> CameraTicketResponse:
-    """Short-lived ticket for ``WS /stream?ticket=...`` (the live AI camera)."""
-    return CameraTicketResponse(
-        ticket=auth.issue_camera_ticket(user.id),
-        expires_in=int(CAMERA_TICKET_TTL.total_seconds()),
-    )
 
 
 @router.post("/subscription/checkout", response_model=UrlResponse)

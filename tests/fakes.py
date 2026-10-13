@@ -146,7 +146,7 @@ class FakeStorage:
         self.objects.pop(key, None)
         self.deleted.append(key)
 
-    def url(self, key: str) -> str:
+    def url(self, key: str, private: bool = False) -> str:
         return f"https://cdn.test/{key}"
 
 

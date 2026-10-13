@@ -3,11 +3,15 @@ from __future__ import annotations
 
 import uuid
 from typing import Any, Protocol
+from urllib.parse import urlsplit
 
 from core.config import settings
 from services.exceptions import ConflictError, ExternalServiceError, ValidationError
+from services.logging import get_logger
 
 from .images import ALLOWED_TYPES, sniff_image_type, strip_metadata
+
+log = get_logger(__name__)
 
 
 class StorageService(Protocol):
@@ -16,7 +20,7 @@ class StorageService(Protocol):
     def get(self, key: str) -> bytes: ...
     def put(self, key: str, data: bytes, content_type: str) -> None: ...
     def delete(self, key: str) -> None: ...
-    def url(self, key: str) -> str: ...
+    def url(self, key: str, private: bool = False) -> str: ...
 
 
 class S3Storage:
@@ -28,16 +32,73 @@ class S3Storage:
         from botocore.config import Config
 
         self._bucket = settings.s3_bucket
-        self._client = boto3.client(
-            "s3",
-            endpoint_url=settings.s3_endpoint_url or None,
-            region_name=settings.s3_region,
-            aws_access_key_id=settings.s3_access_key or None,
-            aws_secret_access_key=settings.s3_secret_key or None,
-            config=Config(signature_version="s3v4", s3={"addressing_style": "path"}),
+        self._bucket_ready = False
+
+        def make_client(endpoint: str | None):
+            return boto3.client(
+                "s3",
+                endpoint_url=endpoint,
+                region_name=settings.s3_region,
+                aws_access_key_id=settings.s3_access_key or None,
+                aws_secret_access_key=settings.s3_secret_key or None,
+                config=Config(signature_version="s3v4", s3={"addressing_style": "path"}),
+            )
+
+        self._client = make_client(settings.s3_endpoint_url or None)
+        # Signed links are opened by the browser, which cannot resolve an in-cluster host such
+        # as ``rustfs``. SigV4 binds the host, so they are signed against the public one.
+        public = urlsplit(settings.s3_public_base_url)
+        self._public_client = (
+            make_client(f"{public.scheme}://{public.netloc}") if public.netloc else self._client
         )
 
+    def _ensure_bucket(self) -> None:
+        """Create the bucket on first use (a fresh RustFS/MinIO volume has none)."""
+        if self._bucket_ready:
+            return
+        from botocore.exceptions import ClientError
+
+        try:
+            self._client.head_bucket(Bucket=self._bucket)
+        except ClientError as exc:
+            if exc.response.get("Error", {}).get("Code") not in ("404", "NoSuchBucket", "NotFound"):
+                raise ExternalServiceError("Storage unavailable") from exc
+            try:
+                self._client.create_bucket(Bucket=self._bucket)
+            except ClientError as create_exc:
+                raise ExternalServiceError("Storage unavailable") from create_exc
+        self._apply_cors()
+        self._bucket_ready = True
+
+    def _apply_cors(self) -> None:
+        """Browsers upload straight to the bucket (presigned POST): without CORS headers the
+        preflight is refused and the upload dies as a bare network error."""
+        from botocore.exceptions import ClientError
+
+        origins = sorted({*settings.cors_origins, settings.frontend_url.rstrip("/")})
+        if not origins:
+            return
+        try:
+            self._client.put_bucket_cors(
+                Bucket=self._bucket,
+                CORSConfiguration={
+                    "CORSRules": [
+                        {
+                            "AllowedOrigins": origins,
+                            "AllowedMethods": ["GET", "POST", "PUT", "HEAD"],
+                            "AllowedHeaders": ["*"],
+                            "ExposeHeaders": ["ETag"],
+                            "MaxAgeSeconds": 3600,
+                        }
+                    ]
+                },
+            )
+        except ClientError as exc:
+            # Managed S3 may manage CORS elsewhere (console / IaC); not fatal here.
+            log.warning("storage.cors_not_applied", error=str(exc)[:200])
+
     def presign_upload(self, key: str, content_type: str, max_bytes: int) -> dict[str, Any]:
+        self._ensure_bucket()
         # A presigned POST (not PUT) can enforce a size ceiling in the signed policy.
         return self._client.generate_presigned_post(
             self._bucket,
@@ -72,15 +133,17 @@ class S3Storage:
             raise ExternalServiceError("Storage unavailable") from exc
 
     def put(self, key: str, data: bytes, content_type: str) -> None:
+        self._ensure_bucket()
         self._client.put_object(Bucket=self._bucket, Key=key, Body=data, ContentType=content_type)
 
     def delete(self, key: str) -> None:
         self._client.delete_object(Bucket=self._bucket, Key=key)
 
-    def url(self, key: str) -> str:
-        if settings.s3_public_base_url:
+    def url(self, key: str, private: bool = False) -> str:
+        """Public CDN link, or (``private``) a one-hour signed link for personal media."""
+        if settings.s3_public_base_url and not private:
             return f"{settings.s3_public_base_url.rstrip('/')}/{key}"
-        return self._client.generate_presigned_url(
+        return self._public_client.generate_presigned_url(
             "get_object", Params={"Bucket": self._bucket, "Key": key}, ExpiresIn=3600
         )
 

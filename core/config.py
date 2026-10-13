@@ -106,10 +106,32 @@ class Settings(BaseSettings):
     upload_url_ttl_seconds: int = Field(default=600, ge=60)
 
     # --- AI Result ---
+    # auto | local | cloudflare | openai. "auto" chains every configured provider, cheapest first.
+    ai_provider: str = "auto"
     openai_api_key: str = ""
+    # Cloudflare Workers AI (free allowance 10,000 neurons/day; FLUX.2 klein 4B edits photos).
+    cloudflare_account_id: str = ""
+    cloudflare_api_token: str = ""
+    cloudflare_image_model: str = "@cf/black-forest-labs/flux-2-klein-4b"
+    cloudflare_image_size: int = Field(default=1024, ge=256, le=2048)
+    # Self-hosted GPU service (gpu_image_service/). Empty URL disables it.
+    local_image_url: str = ""
+    local_image_token: str = ""
+    # Account-wide cap per UTC day for the free allowance (0 = unlimited).
+    ai_global_daily_limit: int = Field(default=0, ge=0)
+    # Development only: set to false to let customers generate without a Stripe subscription.
+    # Ignored (the subscription stays required) when APP_ENV=production.
+    ai_subscription_required: bool = True
     ai_image_model: str = "gpt-image-1"
     ai_monthly_quota: int = Field(default=70, ge=0)  # A.15
     ai_daily_quota: int = Field(default=10, ge=0)
+
+    @field_validator("ai_provider")
+    @classmethod
+    def _known_provider(cls, value: str) -> str:
+        if value.lower() not in {"auto", "local", "cloudflare", "openai"}:
+            raise ValueError("AI_PROVIDER must be auto, local, cloudflare or openai")
+        return value
 
     @field_validator("cors_origins", mode="before")
     @classmethod

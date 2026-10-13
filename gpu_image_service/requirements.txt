@@ -1,0 +1,9 @@
+# Install on the GPU host only (CUDA build of torch). FLUX.2 klein needs a recent diffusers.
+torch
+git+https://github.com/huggingface/diffusers.git
+transformers
+accelerate
+fastapi
+uvicorn
+python-multipart
+pillow

@@ -10,10 +10,16 @@ import httpx
 
 from core.config import settings
 from services.exceptions import ExternalServiceError
+from services.logging import get_logger
+from services.storage.convert import fit_size, image_size
+
+log = get_logger(__name__)
 
 IMAGES_URL = "https://api.openai.com/v1/images"
 # Rough per-image price used for cost accounting (the API does not return it).
 ESTIMATED_COST = Decimal("0.0400")
+# Cloudflare overflow price of a 1024x1024 klein edit; the free allowance makes it 0 until used up.
+CLOUDFLARE_ESTIMATED_COST = Decimal("0.0014")
 
 
 class PromptRejected(Exception):
@@ -54,7 +60,7 @@ class OpenAIImageProvider:
                     data={"model": self._model, "prompt": prompt, "n": "1"},
                     files={"image": ("source.png", source_image)},
                 )
-        except httpx.HTTPError as exc:
+        except (httpx.HTTPError, httpx.InvalidURL) as exc:
             raise ExternalServiceError("Image provider unreachable") from exc
         if resp.status_code == 400 and "safety" in resp.text.lower():
             raise PromptRejected(resp.text[:200])
@@ -66,12 +72,137 @@ class OpenAIImageProvider:
         raise ExternalServiceError("Unexpected provider response")
 
 
+def _is_safety_refusal(status: int, text: str) -> bool:
+    lowered = text.lower()
+    return status in (400, 422) and any(
+        word in lowered for word in ("safety", "flagged", "moderat", "nsfw")
+    )
+
+
+class CloudflareImageProvider:
+    """FLUX.2 [klein] 4B on Cloudflare Workers AI: text-to-image and photo edit in one model.
+
+    The free allowance (10,000 neurons/day, account-wide) is roughly 80 edits at 1024x1024.
+    The multipart field names (``prompt``, ``input_image_0``, ``width``, ``height``) follow
+    Cloudflare's FLUX.2 models; verify them against the model's input schema when upgrading.
+    """
+
+    def __init__(
+        self,
+        account_id: str,
+        api_token: str,
+        model: str,
+        size: int,
+        timeout: float = 120.0,
+    ) -> None:
+        self._url = (
+            f"https://api.cloudflare.com/client/v4/accounts/{account_id}/ai/run/{model}"
+        )
+        self._headers = {"Authorization": f"Bearer {api_token}"}
+        self._size = size
+        self._http = httpx.Client(timeout=timeout)
+
+    def generate(self, prompt: str, source_image: bytes | None) -> GeneratedImage:
+        # Cloudflare takes multipart/form-data for these models; a file part is the photo.
+        # Ask for the photo's own aspect ratio, so the result is not a squashed square.
+        width = height = self._size
+        photo_size = image_size(source_image) if source_image is not None else None
+        if photo_size is not None:
+            width, height = fit_size(*photo_size, self._size)
+        fields = {"prompt": prompt, "width": str(width), "height": str(height)}
+        files = {k: (None, v) for k, v in fields.items()}
+        if source_image is not None:
+            files["input_image_0"] = ("source.png", source_image, "application/octet-stream")
+        try:
+            resp = self._http.post(self._url, headers=self._headers, files=files)
+        except (httpx.HTTPError, httpx.InvalidURL) as exc:
+            raise ExternalServiceError("Image provider unreachable") from exc
+        if _is_safety_refusal(resp.status_code, resp.text):
+            raise PromptRejected(resp.text[:200])
+        if resp.status_code != 200:
+            raise ExternalServiceError(f"Image provider answered {resp.status_code}")
+        try:
+            encoded = resp.json()["result"]["image"]
+            return GeneratedImage(base64.b64decode(encoded), CLOUDFLARE_ESTIMATED_COST)
+        except (KeyError, TypeError, ValueError) as exc:
+            raise ExternalServiceError("Unexpected provider response") from exc
+
+
+class LocalImageProvider:
+    """Self-hosted FLUX.2 [klein] 4B behind ``gpu_image_service`` (see that folder)."""
+
+    def __init__(self, base_url: str, token: str, timeout: float = 180.0) -> None:
+        self._url = base_url.rstrip("/") + "/generate"
+        self._headers = {"Authorization": f"Bearer {token}"} if token else {}
+        self._http = httpx.Client(timeout=timeout)
+
+    def generate(self, prompt: str, source_image: bytes | None) -> GeneratedImage:
+        files: dict = {"prompt": (None, prompt)}
+        if source_image is not None:
+            files["image"] = ("source.png", source_image, "application/octet-stream")
+        try:
+            resp = self._http.post(self._url, headers=self._headers, files=files)
+        except (httpx.HTTPError, httpx.InvalidURL) as exc:
+            raise ExternalServiceError("Local image service unreachable") from exc
+        if resp.status_code == 422 or _is_safety_refusal(resp.status_code, resp.text):
+            raise PromptRejected(resp.text[:200])
+        if resp.status_code != 200 or not resp.content:
+            raise ExternalServiceError(f"Local image service answered {resp.status_code}")
+        return GeneratedImage(resp.content, Decimal("0"))
+
+
+class FallbackProvider:
+    """Try providers in order; move on only when one is unavailable or out of quota.
+
+    ``PromptRejected`` is final: another model would not make the prompt acceptable.
+    """
+
+    def __init__(self, providers: list[tuple[str, ImageProvider]]) -> None:
+        self._providers = providers
+
+    def generate(self, prompt: str, source_image: bytes | None) -> GeneratedImage:
+        last: ExternalServiceError | None = None
+        for name, provider in self._providers:
+            try:
+                return provider.generate(prompt, source_image)
+            except ExternalServiceError as exc:
+                log.warning("ai.provider_failed", provider=name, error=str(exc))
+                last = exc
+        raise last or ExternalServiceError("AI provider is not configured")
+
+
 class UnconfiguredProvider:
     def generate(self, prompt: str, source_image: bytes | None) -> GeneratedImage:
         raise ExternalServiceError("AI provider is not configured")
 
 
 def build_provider() -> ImageProvider:
+    """Pick providers from ``AI_PROVIDER``.
+
+    ``auto`` chains every configured one, cheapest first: local GPU, Cloudflare (free
+    allowance), then OpenAI. A single name pins that provider.
+    """
+    available: dict[str, ImageProvider] = {}
+    # A placeholder such as "..." in .env must not count as a configured service.
+    if settings.local_image_url.startswith(("http://", "https://")):
+        available["local"] = LocalImageProvider(
+            settings.local_image_url, settings.local_image_token
+        )
+    if settings.cloudflare_account_id and settings.cloudflare_api_token:
+        available["cloudflare"] = CloudflareImageProvider(
+            settings.cloudflare_account_id,
+            settings.cloudflare_api_token,
+            settings.cloudflare_image_model,
+            settings.cloudflare_image_size,
+        )
     if settings.openai_api_key:
-        return OpenAIImageProvider(settings.openai_api_key, settings.ai_image_model)
-    return UnconfiguredProvider()
+        available["openai"] = OpenAIImageProvider(settings.openai_api_key, settings.ai_image_model)
+
+    wanted = settings.ai_provider.lower()
+    if wanted != "auto":
+        return available.get(wanted) or UnconfiguredProvider()
+    if not available:
+        return UnconfiguredProvider()
+    if len(available) == 1:
+        return next(iter(available.values()))
+    return FallbackProvider([(n, p) for n, p in available.items()])

@@ -536,12 +536,3 @@ def test_password_change_invalidates_existing_access_tokens(client, make_tenant)
     assert client.get(ME, headers=tenant["headers"]).status_code == 401
 
 
-def test_camera_ticket_is_not_an_access_token(client, make_customer_user):
-    account = make_customer_user()
-    resp = client.post("/api/v1/ai/camera-ticket", headers=account["headers"])
-    assert resp.status_code == 200
-    assert client.get(ME, headers=bearer(resp.json()["ticket"])).status_code == 401
-
-
-def test_camera_ticket_is_for_customers_only(client, make_tenant):
-    assert client.post("/api/v1/ai/camera-ticket", headers=make_tenant()["headers"]).status_code == 403

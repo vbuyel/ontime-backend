@@ -1,25 +1,12 @@
 """On Time API entrypoint.
 
-AI Camera live stream is always mounted:
-
-  WS  /stream?ticket=… — frontend AI Camera (``image`` + ``prompt`` JSON); the ticket
-                         comes from ``POST /api/v1/ai/camera-ticket`` (customers)
-  GET /camera/health   — pipeline mode (passthrough | styled)
-
-Styled frames need the optional dependency group:
-
-  uv sync --group realtime-camera
-  export GOOGLE_API_KEY=...   # optional Gemini prompt enrichment
-
-Frontend default: ``ws://localhost:8000/stream``
-  (or ``VITE_AI_CAMERA_WS_URL``).
+AI Result is served by the REST API (``/api/v1/ai/...``): the client uploads a photo,
+queues a generation and polls for the result. There is no live stream.
 """
 from __future__ import annotations
 
 import re
 import uuid
-from contextlib import asynccontextmanager
-from typing import AsyncIterator
 
 import structlog
 from fastapi import FastAPI, Request, Response
@@ -37,7 +24,6 @@ from core.rate_limit import (
     handle_too_many_requests,
     limiter,
 )
-from realtime_camera import camera_lifespan, register_realtime_camera
 from services.email.smtp import SmtpEmailSender
 from services.exceptions import (
     AuthenticationError,
@@ -64,11 +50,6 @@ _REQUEST_ID_RE = re.compile(r"[A-Za-z0-9._-]{1,64}")
 
 
 def create_app() -> FastAPI:
-    @asynccontextmanager
-    async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-        async with camera_lifespan(app):
-            yield
-
     app = FastAPI(
         title="On Time Scheduling Backend",
         version="0.1.0",
@@ -77,21 +58,17 @@ def create_app() -> FastAPI:
         docs_url=None if settings.is_production else "/docs",
         redoc_url=None if settings.is_production else "/redoc",
         openapi_url=None if settings.is_production else "/openapi.json",
-        lifespan=lifespan,
     )
 
     # ------------------------------------------------------------------
     # Rate limiting (per-endpoint via @limiter.limit; global via HTTP middleware).
-    # Must NOT be an app-level Depends — that breaks WebSocket upgrades (/stream)
-    # because Request is not injected into WS dependency resolution.
     # ------------------------------------------------------------------
     app.state.limiter = limiter
     app.add_exception_handler(RateLimitExceeded, handle_rate_limit_exceeded)  # type: ignore[arg-type]
     app.add_exception_handler(TooManyRequestsError, handle_too_many_requests)  # type: ignore[arg-type]
 
     # ------------------------------------------------------------------
-    # CORS Middleware (HTTP). It does not apply to the WebSocket upgrade: /stream
-    # is protected by its own short-lived ticket instead.
+    # CORS Middleware (HTTP).
     # ------------------------------------------------------------------
     app.add_middleware(
         CORSMiddleware,
@@ -191,9 +168,6 @@ def create_app() -> FastAPI:
     # Mount Unified API v1 Router
     # ------------------------------------------------------------------
     app.include_router(api_v1_router, prefix="/api/v1")
-
-    # AI Camera WebSocket — same origin/port as REST (ws://localhost:8000/stream)
-    register_realtime_camera(app)
 
     log.info("application.initialized", version="0.1.0")
     return app

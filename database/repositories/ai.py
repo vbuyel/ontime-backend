@@ -161,6 +161,16 @@ class SqlAiRepository(BaseSqlRepository):
             ).scalar_one()
             return {"used_this_month": used}
 
+    def global_usage(self, since: datetime) -> int:
+        """Generations created since ``since`` across all customers (free-allowance budget)."""
+        with self._session() as s:
+            return s.execute(
+                select(func.count()).where(
+                    AiGenerationRow.created_at >= since,
+                    AiGenerationRow.status != "failed",
+                )
+            ).scalar_one()
+
     def get_generation(self, generation_id: uuid.UUID) -> dict | None:
         with self._session() as s:
             row = s.get(AiGenerationRow, generation_id)

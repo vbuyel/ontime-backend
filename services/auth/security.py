@@ -14,9 +14,7 @@ import jwt
 from core.config import settings
 from services.exceptions import AuthenticationError
 
-TokenType = Literal["access", "refresh", "camera"]
-
-CAMERA_TICKET_TTL = timedelta(minutes=10)
+TokenType = Literal["access", "refresh"]
 
 
 def hash_password(password: str) -> str:
@@ -84,13 +82,6 @@ def create_refresh_token(data: dict[str, Any], expires_days: int | None = None) 
         "refresh",
         timedelta(days=expires_days or settings.refresh_token_expire_days),
     )
-
-
-def create_camera_ticket(user_id: str) -> str:
-    """Short-lived credential for ``WS /stream``. Browsers cannot set headers on a
-    WebSocket handshake, so it travels in the query string — hence its own token type
-    (useless against the REST API) and a short lifetime."""
-    return _encode({"sub": user_id}, "camera", CAMERA_TICKET_TTL)
 
 
 def decode_token(token: str, expected_type: TokenType) -> dict[str, Any]:

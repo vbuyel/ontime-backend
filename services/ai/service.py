@@ -1,5 +1,6 @@
 """AI Result: visualise the outcome of a service from a text prompt and/or the client's photo.
 
+* flow: upload a photo (presigned) -> queue a generation -> poll the result; no live stream;
 * needs an active customer subscription (Stripe; status mirrored from webhooks);
 * quotas (A.15: 70 / month, plus a daily cap) are checked under a row lock;
 * generation takes 10-30 s -> a queue processed by the worker, never an API thread;
@@ -26,6 +27,8 @@ from services.exceptions import (
 )
 from services.logging import get_logger
 from services.payments.protocols import PaymentGateway
+from services.storage.convert import conform_image, image_size
+from services.storage.images import sniff_image_type
 from services.storage.service import StorageService, new_upload, validate_uploaded_image
 
 from .provider import ImageProvider, PromptRejected
@@ -110,15 +113,21 @@ class AiService:
 
     def status(self, customer_id: str) -> dict[str, Any]:
         pk = uuid.UUID(customer_id)
-        sub = self._store.active_subscription(pk)
         usage = self._store.usage(pk, datetime.now(UTC))
         return {
-            "active": sub is not None,
+            "active": self._has_access(pk),
             "price_amount": settings.ai_result_amount,
             "currency": settings.ai_result_currency,
             "monthly_quota": settings.ai_monthly_quota,
             "used_this_month": usage["used_this_month"],
         }
+
+    def _has_access(self, customer_id: uuid.UUID) -> bool:
+        # The waiver exists so the flow can be tried before Stripe is configured; it can
+        # never apply in production.
+        if not settings.ai_subscription_required and not settings.is_production:
+            return True
+        return self._store.active_subscription(customer_id) is not None
 
     # --- generations ---
     def upload_url(self, customer_id: str, content_type: str) -> dict[str, Any]:
@@ -126,16 +135,21 @@ class AiService:
 
     def create(self, customer_id: str, data: GenerationCreate) -> Generation:
         pk = uuid.UUID(customer_id)
-        if self._store.active_subscription(pk) is None:
+        if not self._has_access(pk):
             raise PaymentRequiredError("An active AI subscription is required")
         if _BLOCKED.search(data.prompt):
             raise ValidationError("This prompt is not allowed")
-        if data.source_storage_key:
-            if not data.consent_photo_processing:
-                raise ValidationError("Consent to process the photo is required")
-            validate_uploaded_image(
-                self._storage, data.source_storage_key, f"ai-src/{customer_id}/"
-            )
+        if not data.source_storage_key:
+            raise ValidationError("Upload a photo first")
+        if not data.consent_photo_processing:
+            raise ValidationError("Consent to process the photo is required")
+        validate_uploaded_image(self._storage, data.source_storage_key, f"ai-src/{customer_id}/")
+        limit = settings.ai_global_daily_limit
+        if limit:
+            day_start = datetime.now(UTC).replace(hour=0, minute=0, second=0, microsecond=0)
+            # Approximate on purpose: a few parallel requests may overshoot by a handful.
+            if self._store.global_usage(day_start) >= limit:
+                raise QuotaExceededError("AI capacity for today is used up, try again tomorrow")
         try:
             row = self._store.create_generation(
                 pk,
@@ -173,8 +187,17 @@ class AiService:
             if job["source_storage_key"]:
                 source = self._storage.get(job["source_storage_key"])
             image = self._provider.generate(job["prompt"], source)
-            key = f"ai/{job['customer_id']}/{job['id']}.png"
-            self._storage.put(key, image.data, "image/png")
+            # The result replaces the client's photo one to one: same format, same pixel size.
+            # (Providers differ: Cloudflare answers JPEG, OpenAI PNG, at their own resolution.)
+            data = conform_image(
+                image.data,
+                content_type=sniff_image_type(source) if source else None,
+                size=image_size(source) if source else None,
+            )
+            content_type = sniff_image_type(data) or "image/png"
+            extension = "jpg" if content_type == "image/jpeg" else "png"
+            key = f"ai/{job['customer_id']}/{job['id']}.{extension}"
+            self._storage.put(key, data, content_type)
             self._store.finish(job["id"], status="succeeded", storage_key=key, cost=image.cost)
         except PromptRejected as exc:
             self._store.finish(job["id"], status="failed", error=f"rejected: {exc}"[:500])
@@ -195,7 +218,12 @@ class AiService:
             id=str(row["id"]),
             status=row["status"],
             prompt=row["prompt"],
-            result_url=self._storage.url(row["storage_key"]) if row.get("storage_key") else None,
+            # Personal media: a short-lived signed link, never the public bucket path.
+            result_url=(
+                self._storage.url(row["storage_key"], private=True)
+                if row.get("storage_key")
+                else None
+            ),
             error=row.get("error"),
             created_at=row["created_at"],
         )

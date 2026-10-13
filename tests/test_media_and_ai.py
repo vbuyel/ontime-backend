@@ -137,6 +137,42 @@ def subscribe(client, run_worker, user, adapters) -> None:
     run_worker()
 
 
+def photo_job(client, adapters, user, prompt: str) -> dict:
+    """A valid generation request: a fresh uploaded photo (consumed per job) + consent."""
+    target = client.post("/api/v1/ai/upload-url", headers=user["headers"],
+                         json={"content_type": "image/jpeg"}).json()
+    upload(adapters.storage, target["storage_key"], JPEG)
+    return {"prompt": prompt, "source_storage_key": target["storage_key"],
+            "consent_photo_processing": True}
+
+
+def test_ai_subscription_waiver_is_dev_only(client, make_customer_user, adapters, monkeypatch):
+    from core.config import settings
+
+    user = make_customer_user()
+    monkeypatch.setattr(settings, "ai_subscription_required", False)
+    monkeypatch.setattr(settings, "app_env", "development")
+    assert client.get("/api/v1/ai/subscription", headers=user["headers"]).json()["active"] is True
+    resp = client.post("/api/v1/ai/generations", headers=user["headers"],
+                       json=photo_job(client, adapters, user, "short bob"))
+    assert resp.status_code == 202, resp.text
+
+    monkeypatch.setattr(settings, "app_env", "production")
+    assert client.get("/api/v1/ai/subscription", headers=user["headers"]).json()["active"] is False
+
+
+def test_ai_requires_a_photo(client, make_customer_user, adapters, run_worker, monkeypatch):
+    from core.config import settings
+
+    monkeypatch.setattr(settings, "stripe_ai_price_id", "price_ai")
+    user = make_customer_user()
+    subscribe(client, run_worker, user, adapters)
+    resp = client.post("/api/v1/ai/generations", headers=user["headers"],
+                       json={"prompt": "a bob haircut", "consent_photo_processing": True})
+    assert resp.status_code == 422
+    assert adapters.image_provider.calls == []
+
+
 def test_ai_requires_subscription_and_consent(client, make_customer_user, adapters, run_worker,
                                               monkeypatch):
     from core.config import settings
@@ -210,15 +246,18 @@ def test_ai_quota_and_rejection(client, make_customer_user, adapters, run_worker
     subscribe(client, run_worker, user, adapters)
     headers = user["headers"]
 
-    first = client.post("/api/v1/ai/generations", headers=headers, json={"prompt": "pixie cut"})
+    first = client.post("/api/v1/ai/generations", headers=headers,
+                        json=photo_job(client, adapters, user, "pixie cut"))
     assert first.status_code == 202
-    second = client.post("/api/v1/ai/generations", headers=headers, json={"prompt": "pixie cut"})
+    second = client.post("/api/v1/ai/generations", headers=headers,
+                         json=photo_job(client, adapters, user, "pixie cut"))
     assert second.status_code == 429
 
     adapters.image_provider.reject = True
     # the rejected one must not keep consuming the quota, so raise it
     monkeypatch.setattr(settings, "ai_daily_quota", 5)
-    third = client.post("/api/v1/ai/generations", headers=headers, json={"prompt": "layered cut"})
+    third = client.post("/api/v1/ai/generations", headers=headers,
+                        json=photo_job(client, adapters, user, "layered cut"))
     assert third.status_code == 202
     client.app.state.services["ai"].process_queue()
     done = client.get(f"/api/v1/ai/generations/{third.json()['id']}", headers=headers).json()
@@ -226,7 +265,8 @@ def test_ai_quota_and_rejection(client, make_customer_user, adapters, run_worker
     assert "rejected" in done["error"]
     # a failed generation frees the quota
     assert client.post("/api/v1/ai/generations", headers=headers,
-                       json={"prompt": "layered cut again"}).status_code == 202
+                       json=photo_job(client, adapters, user, "layered cut again")
+                       ).status_code == 202
 
 
 def test_ai_parallel_requests_share_one_quota(client, make_customer_user, run_worker, adapters,
@@ -241,12 +281,15 @@ def test_ai_parallel_requests_share_one_quota(client, make_customer_user, run_wo
     user = make_customer_user()
     subscribe(client, run_worker, user, adapters)
 
-    def create(_):
+    # Uploads are prepared up front so the threads race only on the quota check.
+    bodies = [photo_job(client, adapters, user, "bob") for _ in range(2)]
+
+    def create(body):
         return client.post("/api/v1/ai/generations", headers=user["headers"],
-                           json={"prompt": "bob"}).status_code
+                           json=body).status_code
 
     with ThreadPoolExecutor(max_workers=2) as pool:
-        codes = sorted(pool.map(create, range(2)))
+        codes = sorted(pool.map(create, bodies))
     assert codes == [202, 429]
 
 
@@ -257,65 +300,95 @@ def test_prompt_length(client, make_customer_user, bad):
                        json={"prompt": bad}).status_code == 422
 
 
-# --- live AI camera (WS /stream) ---------------------------------------------------------
-def _camera_ticket(client, account) -> str:
-    resp = client.post("/api/v1/ai/camera-ticket", headers=account["headers"])
-    assert resp.status_code == 200, resp.text
-    return resp.json()["ticket"]
-
-
-@pytest.mark.parametrize("query", ["", "?ticket=garbage"])
-def test_camera_stream_refuses_without_a_valid_ticket(client, query):
-    from starlette.websockets import WebSocketDisconnect
-
-    with pytest.raises(WebSocketDisconnect) as refused, client.websocket_connect(f"/stream{query}"):
-        pass
-    assert refused.value.code == 1008
-
-
-def test_camera_stream_refuses_an_access_token_as_ticket(client, make_customer_user):
-    from starlette.websockets import WebSocketDisconnect
-
+def test_live_camera_is_gone(client, make_customer_user):
     account = make_customer_user()
-    access = account["tokens"]["access_token"]
-    with pytest.raises(WebSocketDisconnect), client.websocket_connect(f"/stream?ticket={access}"):
-        pass
+    assert client.post("/api/v1/ai/camera-ticket", headers=account["headers"]).status_code in (404, 405)
+    assert client.get("/camera/health").status_code == 404
 
 
-def test_camera_stream_accepts_a_ticket_and_caps_parallel_streams(client, make_customer_user):
-    from starlette.websockets import WebSocketDisconnect
-
-    from realtime_camera.stream import MAX_STREAMS_PER_USER
-
-    ticket = _camera_ticket(client, make_customer_user())
-    url = f"/stream?ticket={ticket}"
-    opened = [client.websocket_connect(url) for _ in range(MAX_STREAMS_PER_USER)]
-    for ws in opened:
-        ws.__enter__()
-    try:
-        with pytest.raises(WebSocketDisconnect), client.websocket_connect(url):
-            pass
-    finally:
-        for ws in opened:
-            ws.__exit__(None, None, None)
-    # Closing frees the slots again.
-    with client.websocket_connect(url):
-        pass
-
-
-def test_camera_end_to_end_ticket_frame_roundtrip(client, make_customer_user):
-    """Customer signs in -> ticket -> WebSocket -> a frame goes in, a frame comes back."""
+# --- providers -----------------------------------------------------------------
+def _png_b64() -> str:
     import base64
 
-    cv2 = pytest.importorskip("cv2")
-    np = pytest.importorskip("numpy")
-    ok, encoded = cv2.imencode(".jpg", np.full((48, 64, 3), 127, dtype=np.uint8))
-    assert ok
+    return base64.b64encode(b"\x89PNG\r\n\x1a\nok").decode()
 
-    account = make_customer_user()
-    ticket = _camera_ticket(client, account)
-    with client.websocket_connect(f"/stream?ticket={ticket}") as ws:
-        ws.send_json({"image": base64.b64encode(encoded.tobytes()).decode(), "prompt": "warm light"})
-        message = ws.receive_json()
-        assert "image" in message, message
-        assert base64.b64decode(message["image"])[:2] == b"\xff\xd8"  # a JPEG
+
+def test_cloudflare_provider_sends_photo_and_decodes(monkeypatch):
+    import httpx
+
+    from services.ai.provider import CloudflareImageProvider
+
+    seen = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["url"] = str(request.url)
+        seen["auth"] = request.headers["authorization"]
+        seen["body"] = request.read()
+        return httpx.Response(200, json={"result": {"image": _png_b64()}, "success": True})
+
+    provider = CloudflareImageProvider("acc", "tok", "@cf/black-forest-labs/flux-2-klein-4b", 512)
+    provider._http = httpx.Client(transport=httpx.MockTransport(handler))
+    image = provider.generate("short bob", b"JPEGDATA")
+    assert image.data.startswith(b"\x89PNG")
+    assert seen["url"].endswith("/accounts/acc/ai/run/@cf/black-forest-labs/flux-2-klein-4b")
+    assert seen["auth"] == "Bearer tok"
+    assert b'name="input_image_0"' in seen["body"] and b"JPEGDATA" in seen["body"]
+
+
+def test_cloudflare_provider_error_mapping():
+    import httpx
+    import pytest
+
+    from services.ai.provider import CloudflareImageProvider, PromptRejected
+    from services.exceptions import ExternalServiceError
+
+    def make(status: int, text: str) -> CloudflareImageProvider:
+        p = CloudflareImageProvider("a", "t", "m", 512)
+        p._http = httpx.Client(
+            transport=httpx.MockTransport(lambda r: httpx.Response(status, text=text))
+        )
+        return p
+
+    with pytest.raises(PromptRejected):
+        make(400, "output flagged by safety").generate("x", None)
+    with pytest.raises(ExternalServiceError):
+        make(429, "daily neuron limit").generate("x", None)
+
+
+def test_fallback_provider_skips_unavailable_but_not_rejections():
+    import pytest
+
+    from services.ai.provider import FallbackProvider, GeneratedImage, PromptRejected
+    from services.exceptions import ExternalServiceError
+
+    class Down:
+        def generate(self, prompt, source_image):
+            raise ExternalServiceError("down")
+
+    class Ok:
+        def generate(self, prompt, source_image):
+            return GeneratedImage(b"img", Decimal("0"))
+
+    class Reject:
+        def generate(self, prompt, source_image):
+            raise PromptRejected("safety")
+
+    assert FallbackProvider([("a", Down()), ("b", Ok())]).generate("p", None).data == b"img"
+    with pytest.raises(PromptRejected):
+        FallbackProvider([("a", Reject()), ("b", Ok())]).generate("p", None)
+    with pytest.raises(ExternalServiceError):
+        FallbackProvider([("a", Down())]).generate("p", None)
+
+
+def test_ai_global_daily_limit(client, make_customer_user, adapters, run_worker, monkeypatch):
+    from core.config import settings
+
+    monkeypatch.setattr(settings, "stripe_ai_price_id", "price_ai")
+    monkeypatch.setattr(settings, "ai_global_daily_limit", 1)
+    user = make_customer_user()
+    subscribe(client, run_worker, user, adapters)
+    headers = user["headers"]
+    assert client.post("/api/v1/ai/generations", headers=headers,
+                       json=photo_job(client, adapters, user, "pixie cut")).status_code == 202
+    assert client.post("/api/v1/ai/generations", headers=headers,
+                       json=photo_job(client, adapters, user, "pixie cut")).status_code == 429

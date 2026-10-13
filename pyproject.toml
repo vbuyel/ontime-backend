@@ -3,7 +3,7 @@ requires = ["hatchling"]
 build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
-packages = ["api", "core", "database", "services", "workers", "realtime_camera"]
+packages = ["api", "core", "database", "services", "workers"]
 
 [project]
 name = "on-time-backend"
@@ -33,6 +33,8 @@ dependencies = [
     "boto3>=1.43.108",
     "cryptography>=50.0.2",
     "httpx>=0.27.0",
+    # AI Result: match the generated image to the client's photo (format + size)
+    "Pillow>=10.0.0",
 ]
 
 [dependency-groups]
@@ -43,15 +45,6 @@ dev = [
     "testcontainers[postgres]>=4.8.0",
     "ruff>=0.6.0",
     "mypy>=1.11.0",
-]
-# AI Camera (WS /stream): Gemini + OpenCV style stub. No torch — CUDA wheels
-# blew Docker Desktop disk (nvidia/cu13). Swap in a local diffusion engine later.
-# Install: uv sync --group realtime-camera
-realtime-camera = [
-    "google-genai>=1.0.0",
-    "opencv-python-headless>=4.10.0",
-    "Pillow>=10.0.0",
-    "numpy>=2.0.0",
 ]
 
 [tool.ruff]

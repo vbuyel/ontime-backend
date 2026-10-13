@@ -36,7 +36,6 @@ from .protocols import UserStore
 from .security import (
     burn_password_check,
     create_access_token,
-    create_camera_ticket,
     create_refresh_token,
     decode_token,
     hash_password,
@@ -361,17 +360,6 @@ class AuthService:
         """Resolve an access token to an active user or raise ``AuthenticationError``."""
         payload = decode_token(access_token, "access")
         return self._active_user(payload)
-
-    def authenticate_camera(self, ticket: str) -> CurrentUser:
-        """Resolve a ``WS /stream`` ticket (see ``issue_camera_ticket``)."""
-        payload = decode_token(ticket, "camera")
-        raw_user = self._store.get_by_id(uuid.UUID(payload["sub"]))
-        if raw_user is None or not raw_user.get("is_active", True):
-            raise AuthenticationError("Invalid or expired token")
-        return CurrentUser(**self._response_fields(raw_user))
-
-    def issue_camera_ticket(self, user_id: str) -> str:
-        return create_camera_ticket(user_id)
 
     def _active_user(self, payload: dict) -> CurrentUser:
         raw_user = self._store.get_by_id(uuid.UUID(payload["sub"]), with_password=True)

@@ -29,17 +29,17 @@ x-app-env: &app-env
   GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
   GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
   GOOGLE_REDIRECT_URI: ${GOOGLE_REDIRECT_URI:-http://localhost:8000/api/v1/integrations/google/callback}
-  # AI Camera (WS /stream) — Gemini enrichment; styled pipeline is in the image
-  GOOGLE_API_KEY: ${GOOGLE_API_KEY:-}
-  GEMINI_API_KEY: ${GEMINI_API_KEY:-}
-  GEMINI_MODEL: ${GEMINI_MODEL:-gemini-3.7-flash}
-  # Cheapest Nano Banana first; free-tier image output is currently unavailable (billing).
-  GEMINI_IMAGE_MODEL: ${GEMINI_IMAGE_MODEL:-gemini-3.1-flash-lite-image}
-  GEMINI_IMAGE_MODELS: ${GEMINI_IMAGE_MODELS:-gemini-3.1-flash-lite-image,gemini-3.1-flash-image,gemini-nano-banana-2.1,gemini-3-pro-image}
-  GEMINI_INTERVAL_S: ${GEMINI_INTERVAL_S:-3.0}
-  GEMINI_IMAGE_INTERVAL_S: ${GEMINI_IMAGE_INTERVAL_S:-4.0}
-  STREAM_JPEG_QUALITY: ${STREAM_JPEG_QUALITY:-75}
-  STREAM_MAX_EDGE: ${STREAM_MAX_EDGE:-512}
+  # AI Result (photo -> generation). auto = local GPU -> Cloudflare -> OpenAI, if configured.
+  AI_PROVIDER: ${AI_PROVIDER:-auto}
+  CLOUDFLARE_ACCOUNT_ID: ${CLOUDFLARE_ACCOUNT_ID:-}
+  CLOUDFLARE_API_TOKEN: ${CLOUDFLARE_API_TOKEN:-}
+  CLOUDFLARE_IMAGE_MODEL: ${CLOUDFLARE_IMAGE_MODEL:-@cf/black-forest-labs/flux-2-klein-4b}
+  CLOUDFLARE_IMAGE_SIZE: ${CLOUDFLARE_IMAGE_SIZE:-1024}
+  LOCAL_IMAGE_URL: ${LOCAL_IMAGE_URL:-}
+  LOCAL_IMAGE_TOKEN: ${LOCAL_IMAGE_TOKEN:-}
+  AI_GLOBAL_DAILY_LIMIT: ${AI_GLOBAL_DAILY_LIMIT:-0}
+  OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+  AI_SUBSCRIPTION_REQUIRED: ${AI_SUBSCRIPTION_REQUIRED:-true}
 
 services:
   db:
