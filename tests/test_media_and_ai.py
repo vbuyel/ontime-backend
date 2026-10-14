@@ -472,6 +472,31 @@ def test_ai_generation_uses_reference_photos(client, make_customer_user, adapter
         assert key in adapters.storage.deleted
 
 
+def test_ai_prompt_is_optional_with_reference_photos(client, make_customer_user, adapters,
+                                                     run_worker, monkeypatch):
+    from core.config import settings
+    from services.ai.service import REFERENCE_ONLY_PROMPT
+
+    monkeypatch.setattr(settings, "stripe_ai_price_id", "price_ai")
+    user = make_customer_user()
+    subscribe(client, run_worker, user, adapters)
+
+    # without extra photos the words are still required
+    short = client.post("/api/v1/ai/generations", headers=user["headers"],
+                        json=photo_job(client, adapters, user, "ab"))
+    assert short.status_code == 422
+
+    job = photo_job(client, adapters, user, "")
+    created = client.post("/api/v1/ai/generations", headers=user["headers"],
+                          json={**job, "reference_storage_keys": [_uploaded(client, adapters, user)]})
+    assert created.status_code == 202, created.text
+    assert created.json()["prompt"] == ""
+
+    assert client.app.state.services["ai"].process_queue() == 1
+    [(prompt, with_photo)] = adapters.image_provider.calls
+    assert with_photo and f"Change ONLY this: {REFERENCE_ONLY_PROMPT}" in prompt
+
+
 def test_ai_reference_photos_are_checked(client, make_customer_user, adapters, run_worker,
                                          monkeypatch):
     from core.config import settings
@@ -493,6 +518,70 @@ def test_ai_reference_photos_are_checked(client, make_customer_user, adapters, r
     same = client.post("/api/v1/ai/generations", headers=user["headers"],
                        json={**job, "reference_storage_keys": [job["source_storage_key"]]})
     assert same.status_code == 422
+
+
+class _Rewriter:
+    def __init__(self, answer: str | None) -> None:
+        self.answer = answer
+        self.calls: list[tuple[str, int]] = []
+
+    def rewrite(self, prompt: str, references: int) -> str | None:
+        self.calls.append((prompt, references))
+        return self.answer
+
+
+@pytest.mark.parametrize(
+    ("answer", "sent"),
+    [("Change the hairstyle to a short textured crop", "a short textured crop"), (None, "Кроп")],
+)
+def test_ai_prompt_is_rewritten_for_the_model(client, make_customer_user, adapters, run_worker,
+                                              monkeypatch, answer, sent):
+    from core.config import settings
+
+    monkeypatch.setattr(settings, "stripe_ai_price_id", "price_ai")
+    user = make_customer_user()
+    subscribe(client, run_worker, user, adapters)
+    rewriter = _Rewriter(answer)
+    monkeypatch.setattr(client.app.state.services["ai"], "_rewriter", rewriter)
+
+    created = client.post("/api/v1/ai/generations", headers=user["headers"],
+                          json=photo_job(client, adapters, user, "Кроп"))
+    assert created.status_code == 202, created.text
+    assert client.app.state.services["ai"].process_queue() == 1
+
+    assert rewriter.calls == [("Кроп", 0)]
+    [(prompt, _)] = adapters.image_provider.calls
+    # the model gets the rewrite, or the client's own words when rewriting failed
+    assert sent in prompt and "Keep everything else" in prompt
+    done = client.get(f"/api/v1/ai/generations/{created.json()['id']}", headers=user["headers"])
+    assert done.json()["status"] == "succeeded" and done.json()["prompt"] == "Кроп"
+
+
+def test_cloudflare_rewriter_reads_the_answer_and_survives_errors():
+    import httpx
+
+    from services.ai.rewriter import CloudflarePromptRewriter
+
+    answers = iter([
+        httpx.Response(200, json={"result": {"response": ' "Recolour the hair  jet black." '}}),
+        httpx.Response(200, json={"result": {"choices": [{"message": {"content": "Add sunglasses"}}]}}),
+        httpx.Response(500, json={"errors": ["boom"]}),
+        httpx.Response(200, json={"result": {}}),
+    ])
+    seen: list[dict] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        import json
+        seen.append(json.loads(request.read()))
+        return next(answers)
+
+    rewriter = CloudflarePromptRewriter("acc", "tok", "@cf/meta/llama-3.3-70b-instruct-fp8-fast")
+    rewriter._http = httpx.Client(transport=httpx.MockTransport(handler))
+    assert rewriter.rewrite("Черные волосы", 0) == "Recolour the hair jet black."
+    assert rewriter.rewrite("Очки", 2) == "Add sunglasses"
+    assert "reference images provided: 2" in seen[1]["messages"][1]["content"]
+    assert rewriter.rewrite("Кроп", 0) is None
+    assert rewriter.rewrite("Кроп", 0) is None
 
 
 def test_cloudflare_provider_sends_reference_photos():

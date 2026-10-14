@@ -14,7 +14,7 @@ import uuid
 from datetime import UTC, datetime, timedelta
 from typing import Annotated, Any
 
-from pydantic import BaseModel, Field, StringConstraints
+from pydantic import BaseModel, Field, StringConstraints, model_validator
 
 from core.config import settings
 from database.repositories.ai import QuotaExceeded
@@ -32,19 +32,24 @@ from services.storage.images import sniff_image_type
 from services.storage.service import StorageService, new_upload, validate_uploaded_image
 
 from .provider import FallbackProvider, ImageProvider, PromptRejected
+from .rewriter import PromptRewriter
 
 log = get_logger(__name__)
 
 MAX_ATTEMPTS = 3
 # FLUX.2 takes four input images in all: the client's photo plus three references.
 MAX_REFERENCES = 3
+MIN_PROMPT = 3
+# What the model is asked for when the client gave reference photos but no words.
+REFERENCE_ONLY_PROMPT = "the hairstyle, hair colour and look from the reference images"
 STALE_RUNNING = timedelta(minutes=10)
 # A deliberately small first line of defence; the provider has its own safety system.
 _BLOCKED = re.compile(r"\b(nude|naked|nsfw|porn|gore|child\s*abuse)\b", re.IGNORECASE)
 
 
 class GenerationCreate(BaseModel):
-    prompt: str = Field(min_length=3, max_length=1000)
+    # Optional with reference photos: the look then comes from them (see ``_check_prompt``).
+    prompt: str = Field(default="", max_length=1000)
     service_id: str | None = None
     source_storage_key: str | None = Field(default=None, max_length=500)
     # Extra photos to take the look from (a haircut, a colour); the client's photo stays the base.
@@ -53,6 +58,12 @@ class GenerationCreate(BaseModel):
     )
     # Required when a photo is used (biometric data).
     consent_photo_processing: bool = False
+
+    @model_validator(mode="after")
+    def _check_prompt(self) -> GenerationCreate:
+        if not self.reference_storage_keys and len(self.prompt.strip()) < MIN_PROMPT:
+            raise ValueError(f"Describe the look in at least {MIN_PROMPT} characters")
+        return self
 
 
 class Generation(BaseModel):
@@ -73,12 +84,12 @@ def compose_prompt(prompt: str, has_photo: bool, references: int) -> str:
     """
     if not has_photo:
         return prompt
+    # Kept short on purpose: a long preservation list drowns the one change a small model
+    # has to make, and it then hands back the photo nearly untouched.
     lines = [
         f"Edit the photo. Change ONLY this: {prompt}",
-        "Keep everything else exactly as in the original photo: the person's face, identity, "
-        "facial features, skin, expression, age, pose, body, hands, clothing, accessories, "
-        "background, lighting, colours, camera angle and framing. Do not add, remove or "
-        "restyle anything that was not asked for.",
+        "Keep everything else exactly as in the original photo: the same person, face, "
+        "expression, pose, clothing, background, lighting and framing.",
     ]
     if references:
         lines.append(
@@ -95,11 +106,13 @@ class AiService:
         gateway: PaymentGateway,
         storage: StorageService,
         provider: ImageProvider,
+        rewriter: PromptRewriter | None = None,
     ) -> None:
         self._store = store
         self._gateway = gateway
         self._storage = storage
         self._provider = provider
+        self._rewriter = rewriter
 
     # --- subscription (Stripe Checkout, status from webhooks) ---
     def subscription_checkout(self, customer_id: str) -> str:
@@ -219,6 +232,13 @@ class AiService:
         return not getattr(self._provider, "free_tier", False)
 
     def _generate(self, prompt: str, source: bytes | None, references: list[bytes]):
+        # The client's words are stored as typed; only the model sees the rewritten form.
+        if not prompt.strip():
+            prompt = REFERENCE_ONLY_PROMPT
+        elif self._rewriter is not None:
+            rewritten = self._rewriter.rewrite(prompt, len(references))
+            log.info("ai.prompt_rewritten", original=prompt, rewritten=rewritten)
+            prompt = rewritten or prompt
         prompt = compose_prompt(prompt, source is not None, len(references))
         if isinstance(self._provider, FallbackProvider) and self._free_tier_exhausted():
             return self._provider.generate(prompt, source, references, skip_free=True)

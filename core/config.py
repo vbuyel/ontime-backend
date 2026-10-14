@@ -114,6 +114,9 @@ class Settings(BaseSettings):
     cloudflare_api_token: str = ""
     cloudflare_image_model: str = "@cf/black-forest-labs/flux-2-klein-4b"
     cloudflare_image_size: int = Field(default=1024, ge=256, le=2048)
+    # Chat model that turns the client's few words into an English edit instruction
+    # (services/ai/rewriter.py). Empty disables the rewrite; the words then go as typed.
+    cloudflare_text_model: str = "@cf/meta/llama-3.3-70b-instruct-fp8-fast"
     # Self-hosted GPU service (gpu_image_service/). Empty URL disables it.
     local_image_url: str = ""
     local_image_token: str = ""

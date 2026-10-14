@@ -33,6 +33,7 @@ from database import (
     SqlUserRepository,
 )
 from services.ai.provider import ImageProvider, build_provider
+from services.ai.rewriter import PromptRewriter, build_rewriter
 from services.ai.service import AiService
 from services.analytics import AnalyticsService
 from services.audit import AuditService
@@ -94,6 +95,7 @@ class Adapters:
     image_provider: ImageProvider
     google_api: GoogleCalendarApi
     telegram: TelegramApi | None = None
+    prompt_rewriter: PromptRewriter | None = None
     extras: dict[str, Any] = field(default_factory=dict)
 
 
@@ -107,6 +109,7 @@ def default_adapters() -> Adapters:
         telegram=HttpTelegramApi(settings.telegram_bot_token)
         if settings.telegram_bot_token
         else None,
+        prompt_rewriter=build_rewriter(),
     )
 
 
@@ -195,7 +198,13 @@ def build_services(email_sender: EmailSender, adapters: Adapters | None = None) 
     # --- Phase 5 ---
     payments = PaymentService(payment_repo, adapters.gateway, bookings, notifications)
     billing = BillingService(billing_repo, adapters.gateway, organizations, notifications)
-    ai = AiService(ai_repo, adapters.gateway, adapters.storage, adapters.image_provider)
+    ai = AiService(
+        ai_repo,
+        adapters.gateway,
+        adapters.storage,
+        adapters.image_provider,
+        adapters.prompt_rewriter,
+    )
     stripe_webhooks = StripeWebhookService(
         payment_repo, adapters.gateway, payments, billing, ai
     )
