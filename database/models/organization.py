@@ -2,9 +2,9 @@
 from __future__ import annotations
 
 import uuid
-from datetime import datetime
+from datetime import date, datetime
 
-from sqlalchemy import Boolean, CheckConstraint, DateTime, Integer, String, func, text
+from sqlalchemy import Boolean, CheckConstraint, Date, DateTime, Integer, String, func, text
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -18,6 +18,9 @@ class OrganizationRow(Base):
             "slot_step_minutes IN (5, 10, 15, 20, 30, 60)", name="ck_organizations_slot_step"
         ),
         CheckConstraint("min_lead_minutes >= 0", name="ck_organizations_min_lead"),
+        CheckConstraint(
+            "legal_form IN ('individual', 'legal_entity')", name="ck_organizations_legal_form"
+        ),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
@@ -30,6 +33,11 @@ class OrganizationRow(Base):
         Integer, nullable=False, default=0, server_default=text("0")
     )
     address: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
+    # Legal details, required at registration; NULL only for organizations created earlier.
+    legal_form: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    unp: Mapped[str | None] = mapped_column(String(9), nullable=True)
+    legal_address: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
+    registration_date: Mapped[date | None] = mapped_column(Date, nullable=True)
     # Stripe Connect (5.2): the business's connected account.
     stripe_account_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
     stripe_charges_enabled: Mapped[bool] = mapped_column(

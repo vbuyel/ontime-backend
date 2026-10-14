@@ -22,6 +22,7 @@ TOKEN = os.getenv("SERVICE_TOKEN", "")
 SIZE = int(os.getenv("IMAGE_SIZE", "1024"))
 STEPS = int(os.getenv("STEPS", "4"))
 MAX_UPLOAD = 10 * 1024 * 1024
+MAX_REFERENCES = 3
 
 app = FastAPI(title="gpu-image-service")
 _pipe: Flux2KleinPipeline | None = None
@@ -50,20 +51,31 @@ def health() -> dict:
     return {"status": "ok", "model": MODEL_ID, "cuda": torch.cuda.is_available(), "mps": torch.backends.mps.is_available()}
 
 
+def _read_image(upload: UploadFile) -> Image.Image:
+    raw = upload.file.read(MAX_UPLOAD + 1)
+    if len(raw) > MAX_UPLOAD:
+        raise HTTPException(status_code=413, detail="image too large")
+    try:
+        return Image.open(io.BytesIO(raw)).convert("RGB")
+    except OSError:
+        raise HTTPException(status_code=422, detail="unreadable image") from None
+
+
 @app.post("/generate", dependencies=[Depends(_auth)])
-def generate(prompt: str = Form(min_length=1, max_length=1000), image: UploadFile | None = File(None)) -> Response:
-    source: Image.Image | None = None
-    if image is not None:
-        raw = image.file.read(MAX_UPLOAD + 1)
-        if len(raw) > MAX_UPLOAD:
-            raise HTTPException(status_code=413, detail="image too large")
-        try:
-            source = Image.open(io.BytesIO(raw)).convert("RGB")
-        except OSError:
-            raise HTTPException(status_code=422, detail="unreadable image") from None
+def generate(
+    prompt: str = Form(min_length=1, max_length=1000),
+    image: UploadFile | None = File(None),
+    references: list[UploadFile] | None = File(None),
+) -> Response:
+    references = references or []
+    if len(references) > MAX_REFERENCES:
+        raise HTTPException(status_code=422, detail="too many reference images")
+    source = _read_image(image) if image is not None else None
     kwargs = {"prompt": prompt, "guidance_scale": 1.0, "num_inference_steps": STEPS}
     if source is not None:
-        kwargs["image"] = source  # edit: keep the client's photo as the reference
+        # Edit: the client's photo first, then the looks to take from (multi-reference).
+        extra = [_read_image(upload) for upload in references]
+        kwargs["image"] = [source, *extra] if extra else source
     else:
         kwargs.update(height=SIZE, width=SIZE)
     with _lock:

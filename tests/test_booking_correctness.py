@@ -6,6 +6,7 @@ from datetime import UTC, datetime, time, timedelta
 from typing import Any
 
 from card_confirm import confirm_saved_card
+from fakes import BUSINESS_DETAILS
 
 DAY = "2030-01-07"  # a Monday
 SUNDAY = "2030-01-13"
@@ -188,6 +189,7 @@ def test_invalid_organization_timezone_is_rejected(client):
     resp = client.post(
         "/api/v1/auth/register/business",
         json={
+            **BUSINESS_DETAILS,
             "organization_name": "tz",
             "timezone": "Mars/Olympus",
             "email": "tz@example.com",

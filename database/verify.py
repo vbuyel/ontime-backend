@@ -20,7 +20,7 @@ from __future__ import annotations
 import sys
 import traceback
 import uuid
-from datetime import UTC, datetime, time
+from datetime import UTC, date, datetime, time
 
 from fastapi import HTTPException
 from sqlalchemy import select
@@ -306,6 +306,7 @@ def check_user_auth_and_hashing() -> str:
     from services.auth.security import verify_password
     from services.auth.service import AuthService
     from services.exceptions import ValidationError
+    from services.organizations.models import Address
 
     user_repo = SqlUserRepository(SessionFactory)
     auth_service = AuthService(user_repo)
@@ -320,6 +321,11 @@ def check_user_auth_and_hashing() -> str:
             timezone="Europe/London",
             email=test_email,
             password=plain_password,
+            legal_form="legal_entity",
+            unp="190000001",
+            legal_address=Address(country="GB", city="London", street="Baker St", building="221B"),
+            registration_date=date(2020, 1, 15),
+            address=Address(country="GB", city="London", street="Baker St", building="221B"),
         )
     )
 

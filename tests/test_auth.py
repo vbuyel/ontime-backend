@@ -5,6 +5,7 @@ from datetime import UTC, datetime, timedelta
 
 import jwt
 import pytest
+from fakes import BUSINESS_DETAILS
 
 from core.config import settings
 from services.auth.security import create_access_token, create_refresh_token
@@ -194,6 +195,7 @@ def test_business_registration_creates_org_and_admin_atomically(client):
     resp = client.post(
         "/api/v1/auth/register/business",
         json={
+            **BUSINESS_DETAILS,
             "organization_name": "Salon",
             "timezone": "Europe/Kyiv",
             "email": "owner@example.com",
@@ -205,14 +207,15 @@ def test_business_registration_creates_org_and_admin_atomically(client):
     assert user["role"] == "admin" and user["organization_id"]
     org = client.get(f"/api/v1/organizations/{user['organization_id']}").json()
     assert org["name"] == "Salon" and org["timezone"] == "Europe/Kyiv"
-    assert org["address"] is None
+    assert org["address"]["city"] == BUSINESS_DETAILS["address"]["city"]
     assert "hashed_password" not in user
 
 
-def test_business_registration_saves_optional_address(client):
+def test_business_registration_saves_address(client):
     resp = client.post(
         "/api/v1/auth/register/business",
         json={
+            **BUSINESS_DETAILS,
             "organization_name": "Salon Address",
             "timezone": "Europe/Minsk",
             "email": "address-owner@example.com",
@@ -238,6 +241,7 @@ def test_business_registration_rejects_invalid_address_country(client):
     resp = client.post(
         "/api/v1/auth/register/business",
         json={
+            **BUSINESS_DETAILS,
             "organization_name": "Salon",
             "timezone": "Europe/Minsk",
             "email": "bad-address@example.com",
@@ -259,6 +263,7 @@ def test_failed_business_registration_leaves_no_organization(client, make_tenant
     resp = client.post(
         "/api/v1/auth/register/business",
         json={
+            **BUSINESS_DETAILS,
             "organization_name": "Second",
             "email": "dup@example.com",
             "password": PASSWORD,
@@ -273,6 +278,7 @@ def test_business_registration_rejects_unknown_timezone(client):
     resp = client.post(
         "/api/v1/auth/register/business",
         json={
+            **BUSINESS_DETAILS,
             "organization_name": "Salon",
             "timezone": "Mars/Olympus",
             "email": "owner@example.com",
@@ -289,6 +295,7 @@ def test_role_and_organization_cannot_be_injected_into_registration(
     resp = client.post(
         "/api/v1/auth/register/business",
         json={
+            **BUSINESS_DETAILS,
             "organization_name": "Mine",
             "email": "attacker@example.com",
             "password": PASSWORD,
@@ -453,7 +460,7 @@ def test_expired_invitation_is_rejected(
 def register_business(client, email: str, password: str):
     return client.post(
         "/api/v1/auth/register/business",
-        json={"organization_name": "Org", "email": email, "password": password},
+        json={**BUSINESS_DETAILS, "organization_name": "Org", "email": email, "password": password},
     )
 
 
@@ -536,3 +543,84 @@ def test_password_change_invalidates_existing_access_tokens(client, make_tenant)
     assert client.get(ME, headers=tenant["headers"]).status_code == 401
 
 
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"legal_form": None},
+        {"legal_form": "llc"},
+        {"unp": None},
+        {"unp": "12345678"},
+        {"unp": "12345678a"},
+        {"legal_address": None},
+        {"legal_address": {"country": "BY", "city": "Минск"}},
+        {"registration_date": None},
+        {"registration_date": "2999-01-01"},
+        {"address": None},
+        {"address": {"country": "BY", "street": "ул. Немига", "building": "5"}},
+    ],
+)
+def test_business_registration_requires_legal_details(client, change):
+    payload = {
+        **BUSINESS_DETAILS,
+        "organization_name": "Salon",
+        "email": "legal@example.com",
+        "password": PASSWORD,
+    }
+    for key, value in change.items():
+        if value is None:
+            payload.pop(key)
+        else:
+            payload[key] = value
+    resp = client.post("/api/v1/auth/register/business", json=payload)
+    assert resp.status_code == 422, resp.text
+
+
+def test_individual_registration_needs_no_legal_address(client):
+    payload = {
+        **BUSINESS_DETAILS,
+        "legal_form": "individual",
+        "organization_name": "Solo",
+        "email": "solo@example.com",
+        "password": PASSWORD,
+    }
+    payload.pop("legal_address")
+    assert client.post("/api/v1/auth/register/business", json=payload).status_code == 201
+
+
+def test_legal_entity_registration_stores_legal_address(client):
+    resp = client.post(
+        "/api/v1/auth/register/business",
+        json={
+            **BUSINESS_DETAILS,
+            "organization_name": "Legal Entity",
+            "email": "entity@example.com",
+            "password": PASSWORD,
+        },
+    )
+    assert resp.status_code == 201, resp.text
+    org = client.get(f"/api/v1/organizations/{resp.json()['organization_id']}").json()
+    assert org["legal_form"] == "legal_entity"
+    assert org["legal_address"]["street"] == "пр. Независимости"
+
+
+def test_business_registration_stores_legal_details(client):
+    resp = client.post(
+        "/api/v1/auth/register/business",
+        json={
+            **BUSINESS_DETAILS,
+            "legal_form": "individual",
+            "unp": " 191234567 ",
+            "organization_name": "Legal Salon",
+            "email": "legal-owner@example.com",
+            "password": PASSWORD,
+        },
+    )
+    assert resp.status_code == 201, resp.text
+    org = client.get(f"/api/v1/organizations/{resp.json()['organization_id']}").json()
+    assert org["legal_form"] == "individual"
+    assert org["unp"] == "191234567"
+    assert org["registration_date"] == BUSINESS_DETAILS["registration_date"]
+    assert org["legal_address"] is None  # an individual entrepreneur has no legal address
+    assert org["address"]["street"] == "ул. Немига"

@@ -228,7 +228,12 @@ def test_ai_generation_is_queued_and_processed(client, make_customer_user, adapt
     done = client.get(f"/api/v1/ai/generations/{body['id']}", headers=user["headers"]).json()
     assert done["status"] == "succeeded"
     assert done["result_url"].endswith(f"ai/{cid}/{body['id']}.png")
-    assert adapters.image_provider.calls == [("short bob, warm light", True)]
+    [(prompt, with_photo)] = adapters.image_provider.calls
+    assert with_photo
+    # the model edits only what the client asked for and keeps the rest of the photo
+    assert "Change ONLY this: short bob, warm light" in prompt
+    assert "Keep everything else exactly as in the original photo" in prompt
+    assert "references" not in prompt
     # the client's photo does not outlive the job
     assert upload_url["storage_key"] in adapters.storage.deleted
 
@@ -362,15 +367,15 @@ def test_fallback_provider_skips_unavailable_but_not_rejections():
     from services.exceptions import ExternalServiceError
 
     class Down:
-        def generate(self, prompt, source_image):
+        def generate(self, prompt, source_image, references=()):
             raise ExternalServiceError("down")
 
     class Ok:
-        def generate(self, prompt, source_image):
+        def generate(self, prompt, source_image, references=()):
             return GeneratedImage(b"img", Decimal("0"))
 
     class Reject:
-        def generate(self, prompt, source_image):
+        def generate(self, prompt, source_image, references=()):
             raise PromptRejected("safety")
 
     assert FallbackProvider([("a", Down()), ("b", Ok())]).generate("p", None).data == b"img"
@@ -419,7 +424,7 @@ def test_ai_global_daily_limit_falls_back_to_non_free_provider(
     class Free:
         free_tier = True
 
-        def generate(self, prompt, source_image):
+        def generate(self, prompt, source_image, references=()):
             raise AssertionError("free tier must be skipped once the cap is reached")
 
     monkeypatch.setattr(settings, "stripe_ai_price_id", "price_ai")
@@ -434,3 +439,82 @@ def test_ai_global_daily_limit_falls_back_to_non_free_provider(
     for _ in range(2):  # the second one is past the cap, yet still accepted
         assert client.post("/api/v1/ai/generations", headers=headers,
                            json=photo_job(client, adapters, user, "pixie cut")).status_code == 202
+
+
+def _uploaded(client, adapters, user) -> str:
+    target = client.post("/api/v1/ai/upload-url", headers=user["headers"],
+                         json={"content_type": "image/jpeg"}).json()
+    upload(adapters.storage, target["storage_key"], JPEG)
+    return target["storage_key"]
+
+
+def test_ai_generation_uses_reference_photos(client, make_customer_user, adapters, run_worker,
+                                             monkeypatch):
+    from core.config import settings
+
+    monkeypatch.setattr(settings, "stripe_ai_price_id", "price_ai")
+    user = make_customer_user()
+    subscribe(client, run_worker, user, adapters)
+    job = photo_job(client, adapters, user, "this haircut")
+    references = [_uploaded(client, adapters, user), _uploaded(client, adapters, user)]
+
+    created = client.post("/api/v1/ai/generations", headers=user["headers"],
+                          json={**job, "reference_storage_keys": references})
+    assert created.status_code == 202, created.text
+    assert created.json()["prompt"] == "this haircut"  # the client's own words are kept
+
+    assert client.app.state.services["ai"].process_queue() == 1
+    assert adapters.image_provider.references == [2]
+    prompt, with_photo = adapters.image_provider.calls[0]
+    assert with_photo and "Change ONLY this: this haircut" in prompt and "references" in prompt
+    # every uploaded photo is gone once the job is done
+    for key in [job["source_storage_key"], *references]:
+        assert key in adapters.storage.deleted
+
+
+def test_ai_reference_photos_are_checked(client, make_customer_user, adapters, run_worker,
+                                         monkeypatch):
+    from core.config import settings
+
+    monkeypatch.setattr(settings, "stripe_ai_price_id", "price_ai")
+    user = make_customer_user()
+    subscribe(client, run_worker, user, adapters)
+    other = make_customer_user()
+    foreign = _uploaded(client, adapters, other)
+
+    too_many = [_uploaded(client, adapters, user) for _ in range(4)]
+    for references in (too_many, [foreign], ["ai-src/missing.jpg"]):
+        job = photo_job(client, adapters, user, "this haircut")
+        resp = client.post("/api/v1/ai/generations", headers=user["headers"],
+                           json={**job, "reference_storage_keys": references})
+        assert resp.status_code in (409, 422), resp.text
+
+    job = photo_job(client, adapters, user, "this haircut")
+    same = client.post("/api/v1/ai/generations", headers=user["headers"],
+                       json={**job, "reference_storage_keys": [job["source_storage_key"]]})
+    assert same.status_code == 422
+
+
+def test_cloudflare_provider_sends_reference_photos():
+    import httpx
+
+    from services.ai.provider import CloudflareImageProvider
+
+    seen = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["body"] = request.read()
+        return httpx.Response(200, json={"result": {"image": _png_b64()}, "success": True})
+
+    provider = CloudflareImageProvider("acc", "tok", "@cf/black-forest-labs/flux-2-klein-4b", 512)
+    provider._http = httpx.Client(transport=httpx.MockTransport(handler))
+    provider.generate("short bob", b"JPEGDATA", [b"REF-ONE", b"REF-TWO"])
+    body = seen["body"]
+    for index, data in enumerate([b"JPEGDATA", b"REF-ONE", b"REF-TWO"]):
+        assert f'name="input_image_{index}"'.encode() in body and data in body
+
+
+def test_prompt_is_kept_as_is_without_a_photo():
+    from services.ai.service import compose_prompt
+
+    assert compose_prompt("a bob haircut", False, 0) == "a bob haircut"

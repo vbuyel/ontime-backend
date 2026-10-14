@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import base64
+from collections.abc import Sequence
 from dataclasses import dataclass
 from decimal import Decimal
 from typing import Protocol
@@ -33,7 +34,11 @@ class GeneratedImage:
 
 
 class ImageProvider(Protocol):
-    def generate(self, prompt: str, source_image: bytes | None) -> GeneratedImage: ...
+    def generate(
+        self, prompt: str, source_image: bytes | None, references: Sequence[bytes] = ()
+    ) -> GeneratedImage:
+        """``references`` are extra photos (a look to copy); used only with a source photo."""
+        ...
 
 
 class OpenAIImageProvider:
@@ -44,7 +49,9 @@ class OpenAIImageProvider:
         self._model = model
         self._http = httpx.Client(timeout=timeout)
 
-    def generate(self, prompt: str, source_image: bytes | None) -> GeneratedImage:
+    def generate(
+        self, prompt: str, source_image: bytes | None, references: Sequence[bytes] = ()
+    ) -> GeneratedImage:
         headers = {"Authorization": f"Bearer {self._key}"}
         try:
             if source_image is None:
@@ -57,8 +64,13 @@ class OpenAIImageProvider:
                 resp = self._http.post(
                     f"{IMAGES_URL}/edits",
                     headers=headers,
-                    data={"model": self._model, "prompt": prompt, "n": "1"},
-                    files={"image": ("source.png", source_image)},
+                    # High input fidelity keeps the face and untouched details of the photo.
+                    data={"model": self._model, "prompt": prompt, "n": "1", "input_fidelity": "high"},
+                    # Several inputs go as repeated ``image[]`` parts, the client's photo first.
+                    files=[
+                        ("image[]" if references else "image", (f"image{i}.png", data))
+                        for i, data in enumerate([source_image, *references])
+                    ],
                 )
         except (httpx.HTTPError, httpx.InvalidURL) as exc:
             raise ExternalServiceError("Image provider unreachable") from exc
@@ -105,7 +117,9 @@ class CloudflareImageProvider:
         self._size = size
         self._http = httpx.Client(timeout=timeout)
 
-    def generate(self, prompt: str, source_image: bytes | None) -> GeneratedImage:
+    def generate(
+        self, prompt: str, source_image: bytes | None, references: Sequence[bytes] = ()
+    ) -> GeneratedImage:
         # Cloudflare takes multipart/form-data for these models; a file part is the photo.
         # Ask for the photo's own aspect ratio, so the result is not a squashed square.
         width = height = self._size
@@ -115,7 +129,8 @@ class CloudflareImageProvider:
         fields = {"prompt": prompt, "width": str(width), "height": str(height)}
         files = {k: (None, v) for k, v in fields.items()}
         if source_image is not None:
-            files["input_image_0"] = ("source.png", source_image, "application/octet-stream")
+            for index, data in enumerate([source_image, *references]):
+                files[f"input_image_{index}"] = (f"image{index}.png", data, "application/octet-stream")
         try:
             resp = self._http.post(self._url, headers=self._headers, files=files)
         except (httpx.HTTPError, httpx.InvalidURL) as exc:
@@ -139,10 +154,16 @@ class LocalImageProvider:
         self._headers = {"Authorization": f"Bearer {token}"} if token else {}
         self._http = httpx.Client(timeout=timeout)
 
-    def generate(self, prompt: str, source_image: bytes | None) -> GeneratedImage:
-        files: dict = {"prompt": (None, prompt)}
+    def generate(
+        self, prompt: str, source_image: bytes | None, references: Sequence[bytes] = ()
+    ) -> GeneratedImage:
+        files: list = [("prompt", (None, prompt))]
         if source_image is not None:
-            files["image"] = ("source.png", source_image, "application/octet-stream")
+            files.append(("image", ("source.png", source_image, "application/octet-stream")))
+            for index, data in enumerate(references):
+                files.append(
+                    ("references", (f"reference{index}.png", data, "application/octet-stream"))
+                )
         try:
             resp = self._http.post(self._url, headers=self._headers, files=files)
         except (httpx.HTTPError, httpx.InvalidURL) as exc:
@@ -168,14 +189,18 @@ class FallbackProvider:
         return any(not getattr(p, "free_tier", False) for _, p in self._providers)
 
     def generate(
-        self, prompt: str, source_image: bytes | None, skip_free: bool = False
+        self,
+        prompt: str,
+        source_image: bytes | None,
+        references: Sequence[bytes] = (),
+        skip_free: bool = False,
     ) -> GeneratedImage:
         last: ExternalServiceError | None = None
         for name, provider in self._providers:
             if skip_free and getattr(provider, "free_tier", False):
                 continue
             try:
-                return provider.generate(prompt, source_image)
+                return provider.generate(prompt, source_image, references)
             except ExternalServiceError as exc:
                 log.warning("ai.provider_failed", provider=name, error=str(exc))
                 last = exc
@@ -183,7 +208,9 @@ class FallbackProvider:
 
 
 class UnconfiguredProvider:
-    def generate(self, prompt: str, source_image: bytes | None) -> GeneratedImage:
+    def generate(
+        self, prompt: str, source_image: bytes | None, references: Sequence[bytes] = ()
+    ) -> GeneratedImage:
         raise ExternalServiceError("AI provider is not configured")
 
 

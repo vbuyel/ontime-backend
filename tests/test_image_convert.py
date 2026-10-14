@@ -89,7 +89,7 @@ def test_service_stores_the_result_in_the_photos_format_and_size(
     monkeypatch.setattr(settings, "ai_subscription_required", False)
     monkeypatch.setattr(settings, "app_env", "development")
     # The provider answers a 1024x1024 PNG; the client's photo is a 120x90 JPEG.
-    adapters.image_provider.generate = lambda prompt, source: GeneratedImage(
+    adapters.image_provider.generate = lambda prompt, source, references=(): GeneratedImage(
         _encode((1024, 1024), "PNG"), Decimal("0")
     )
     user = make_customer_user()

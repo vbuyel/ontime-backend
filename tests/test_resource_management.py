@@ -8,6 +8,7 @@ from typing import Any
 
 import pytest
 from card_confirm import confirm_saved_card
+from fakes import BUSINESS_DETAILS
 
 API = "/api/v1"
 DAY = "2030-01-07"  # a Monday: the default master works Mon-Fri 09:00-17:00 UTC
@@ -81,8 +82,10 @@ def test_patch_my_organization_saves_and_clears_address(client, make_tenant):
     tenant = make_tenant()
     headers = tenant["headers"]
     org_id = tenant["organization"]["id"]
-    assert client.get(f"{API}/organizations/{org_id}").json()["address"] is None
-    assert client.get(f"{API}/organizations", headers=headers).json()["items"][0]["address"] is None
+    registered = BUSINESS_DETAILS["address"]["street"]
+    assert client.get(f"{API}/organizations/{org_id}").json()["address"]["street"] == registered
+    listed = client.get(f"{API}/organizations", headers=headers).json()["items"][0]
+    assert listed["address"]["street"] == registered
 
     saved = client.patch(
         f"{API}/organizations/me",
@@ -613,6 +616,7 @@ def test_delete_organization_archives_it_with_bookings_and_payments(
         client.post(
             f"{API}/auth/register/business",
             json={
+                **BUSINESS_DETAILS,
                 "organization_name": "Again",
                 "timezone": "UTC",
                 "email": setup["tenant"]["email"],
@@ -628,7 +632,7 @@ def _other_tenant_admin(client: Any) -> dict:
     password = "CorrectHorse123!"
     client.post(
         f"{API}/auth/register/business",
-        json={"organization_name": "Other", "timezone": "UTC", "email": email, "password": password},
+        json={**BUSINESS_DETAILS, "organization_name": "Other", "timezone": "UTC", "email": email, "password": password},
     )
     token = client.post(f"{API}/auth/login", json={"email": email, "password": password}).json()["access_token"]
     return {"Authorization": f"Bearer {token}"}

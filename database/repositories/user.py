@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import uuid
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 
 from psycopg.errors import UniqueViolation
 from sqlalchemy import delete, or_, select, update
@@ -102,6 +102,10 @@ class SqlUserRepository(BaseSqlRepository):
         email: str,
         hashed_password: str,
         address: dict | None = None,
+        legal_form: str | None = None,
+        unp: str | None = None,
+        legal_address: dict | None = None,
+        registration_date: date | None = None,
     ) -> dict:
         try:
             with self._transaction() as s:
@@ -111,6 +115,10 @@ class SqlUserRepository(BaseSqlRepository):
                         name=organization_name,
                         timezone=timezone,
                         address=address,
+                        legal_form=legal_form,
+                        unp=unp,
+                        legal_address=legal_address,
+                        registration_date=registration_date,
                     )
                 )
                 s.flush()

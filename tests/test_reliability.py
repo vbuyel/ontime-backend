@@ -8,6 +8,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 from card_confirm import confirm_saved_card
+from fakes import BUSINESS_DETAILS
 
 from services.shared.events import DomainEvent, EventBus, EventDeliveryError
 from services.shared.retry import exponential_backoff
@@ -346,6 +347,7 @@ def test_unreachable_smtp_does_not_touch_the_request_and_mail_goes_out_later(
     resp = client.post(
         "/api/v1/auth/register/business",
         json={
+            **BUSINESS_DETAILS,
             "organization_name": "Slow SMTP Inc",
             "timezone": "UTC",
             "email": "owner@example.com",
@@ -382,6 +384,7 @@ def test_email_fails_permanently_after_max_attempts(
     email_sender.fail = True
     monkeypatch.setattr(services(client)["notifications"], "_max_attempts", 2)
     resp = client.post("/api/v1/auth/register/business", json={
+        **BUSINESS_DETAILS,
         "organization_name": "Dead Mail", "timezone": "UTC",
         "email": "dead@example.com", "password": "CorrectHorse123!",
     })

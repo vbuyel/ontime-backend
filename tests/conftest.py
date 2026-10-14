@@ -286,10 +286,13 @@ def make_tenant(client: Any, run_worker: Callable[[], None]) -> Callable[..., di
     "tokens", "headers"}``.
     """
 
+    from fakes import BUSINESS_DETAILS
+
     def factory(**overrides: Any) -> dict:
         email = overrides.pop("email", f"{_unique('admin')}@example.com")
         password = overrides.pop("password", PASSWORD)
         payload = {
+            **BUSINESS_DETAILS,
             "organization_name": _unique("org"),
             "timezone": "UTC",
             "email": email,

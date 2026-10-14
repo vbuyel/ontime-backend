@@ -19,6 +19,7 @@ _COLUMNS = (
     "service_id",
     "prompt",
     "source_storage_key",
+    "reference_storage_keys",
     "status",
     "storage_key",
     "error",
@@ -105,6 +106,7 @@ class SqlAiRepository(BaseSqlRepository):
         service_id: uuid.UUID | None,
         prompt: str,
         source_storage_key: str | None,
+        reference_storage_keys: list[str],
         daily_quota: int,
         monthly_quota: int,
         now: datetime,
@@ -143,6 +145,7 @@ class SqlAiRepository(BaseSqlRepository):
                 service_id=service_id,
                 prompt=prompt,
                 source_storage_key=source_storage_key,
+                reference_storage_keys=reference_storage_keys,
                 status="queued",
             )
             s.add(row)

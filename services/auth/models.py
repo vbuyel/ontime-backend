@@ -1,15 +1,24 @@
 """Authentication domain models."""
 from __future__ import annotations
 
-from datetime import datetime
+import re
+from datetime import date, datetime
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from services.customers.phone import normalize_phone
-from services.organizations.models import Address
+from services.organizations.models import Address, LegalForm
 
 from .passwords import NormalizedEmail, Password
+
+_UNP = re.compile(r"^\d{9}$")
+
+
+def _full_address(value: Address) -> Address:
+    if not (value.city and value.street and value.building):
+        raise ValueError("Address must include city, street and building")
+    return value
 
 
 class BusinessRegister(BaseModel):
@@ -19,7 +28,12 @@ class BusinessRegister(BaseModel):
     timezone: str = "UTC"
     email: NormalizedEmail
     password: Password
-    address: Address | None = None
+    legal_form: LegalForm
+    unp: str
+    # Required for a legal entity; an individual entrepreneur (ИП) has none.
+    legal_address: Address | None = None
+    registration_date: date
+    address: Address
 
     @field_validator("timezone")
     @classmethod
@@ -29,6 +43,35 @@ class BusinessRegister(BaseModel):
         except (ZoneInfoNotFoundError, ValueError, OSError):
             raise ValueError("Unknown timezone") from None
         return value
+
+    @field_validator("unp", mode="before")
+    @classmethod
+    def _valid_unp(cls, value: object) -> object:
+        if isinstance(value, str):
+            value = value.strip()
+            if not _UNP.fullmatch(value):
+                raise ValueError("UNP must be 9 digits")
+        return value
+
+    @field_validator("registration_date")
+    @classmethod
+    def _past_registration(cls, value: date) -> date:
+        if value > date.today():
+            raise ValueError("Registration date cannot be in the future")
+        return value
+
+    @field_validator("legal_address", "address")
+    @classmethod
+    def _complete_address(cls, value: Address | None) -> Address | None:
+        return _full_address(value) if value is not None else None
+
+    @model_validator(mode="after")
+    def _legal_address_by_form(self) -> BusinessRegister:
+        if self.legal_form == "individual":
+            self.legal_address = None
+        elif self.legal_address is None:
+            raise ValueError("Legal address is required for a legal entity")
+        return self
 
 
 class CustomerRegister(BaseModel):

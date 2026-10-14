@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import uuid
+from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any
@@ -13,6 +14,15 @@ from services.messaging.telegram import TelegramSendError
 from services.payments.protocols import Intent, InvalidSignature, InvoiceInfo, SubscriptionInfo
 
 VALID_SIGNATURE = "valid-signature"
+
+# Legal details every business registration must carry.
+BUSINESS_DETAILS: dict[str, Any] = {
+    "legal_form": "legal_entity",
+    "unp": "190000001",
+    "legal_address": {"country": "BY", "city": "Минск", "street": "пр. Независимости", "building": "1"},
+    "registration_date": "2020-01-15",
+    "address": {"country": "BY", "city": "Минск", "street": "ул. Немига", "building": "5"},
+}
 
 
 class FakeGateway:
@@ -231,10 +241,14 @@ class FakeTelegram:
 class FakeImageProvider:
     def __init__(self) -> None:
         self.calls: list[tuple[str, bool]] = []
+        self.references: list[int] = []
         self.reject = False
 
-    def generate(self, prompt: str, source_image: bytes | None) -> GeneratedImage:
+    def generate(
+        self, prompt: str, source_image: bytes | None, references: Sequence[bytes] = ()
+    ) -> GeneratedImage:
         self.calls.append((prompt, source_image is not None))
+        self.references.append(len(references))
         if self.reject:
             raise PromptRejected("safety")
         return GeneratedImage(b"\x89PNG\r\n\x1a\nresult", Decimal("0.04"))

@@ -2,7 +2,7 @@
 
 Money rules:
 
-* The user fee is ``platform_fee_floor`` (1.00 BYN) in the service currency, or
+* The user fee is ``platform_fee_floor`` (0.99 BYN) in the service currency, or
   ``platform_fee_rate`` (3.5%) when that percent is greater than the floor.
 * The client chooses ``on_site`` or ``prepaid`` when booking. A SetupIntent saves
   the card. That save is not a payment.

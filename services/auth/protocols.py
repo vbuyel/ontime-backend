@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import uuid
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from typing import Protocol, runtime_checkable
 
 
@@ -28,6 +28,10 @@ class UserStore(Protocol):
         email: str,
         hashed_password: str,
         address: dict | None = None,
+        legal_form: str | None = None,
+        unp: str | None = None,
+        legal_address: dict | None = None,
+        registration_date: date | None = None,
     ) -> dict:
         """Create organization + admin user in ONE transaction."""
         ...

@@ -22,7 +22,7 @@ from sqlalchemy import (
     func,
     text,
 )
-from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
 from database.base import Base
@@ -244,6 +244,10 @@ class AiGenerationRow(Base):
     )
     prompt: Mapped[str] = mapped_column(Text, nullable=False)
     source_storage_key: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    # Extra photos (e.g. a haircut example) the result is guided by; deleted with the source.
+    reference_storage_keys: Mapped[list[str]] = mapped_column(
+        ARRAY(String(500)), nullable=False, default=list, server_default=text("'{}'")
+    )
     status: Mapped[str] = mapped_column(String(20), nullable=False, default="queued")
     storage_key: Mapped[str | None] = mapped_column(String(500), nullable=True)
     error: Mapped[str | None] = mapped_column(Text, nullable=True)

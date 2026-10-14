@@ -12,9 +12,9 @@ from __future__ import annotations
 import re
 import uuid
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Annotated, Any
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StringConstraints
 
 from core.config import settings
 from database.repositories.ai import QuotaExceeded
@@ -36,6 +36,8 @@ from .provider import FallbackProvider, ImageProvider, PromptRejected
 log = get_logger(__name__)
 
 MAX_ATTEMPTS = 3
+# FLUX.2 takes four input images in all: the client's photo plus three references.
+MAX_REFERENCES = 3
 STALE_RUNNING = timedelta(minutes=10)
 # A deliberately small first line of defence; the provider has its own safety system.
 _BLOCKED = re.compile(r"\b(nude|naked|nsfw|porn|gore|child\s*abuse)\b", re.IGNORECASE)
@@ -45,6 +47,10 @@ class GenerationCreate(BaseModel):
     prompt: str = Field(min_length=3, max_length=1000)
     service_id: str | None = None
     source_storage_key: str | None = Field(default=None, max_length=500)
+    # Extra photos to take the look from (a haircut, a colour); the client's photo stays the base.
+    reference_storage_keys: list[Annotated[str, StringConstraints(max_length=500)]] = Field(
+        default_factory=list, max_length=MAX_REFERENCES
+    )
     # Required when a photo is used (biometric data).
     consent_photo_processing: bool = False
 
@@ -56,6 +62,30 @@ class Generation(BaseModel):
     result_url: str | None = None
     error: str | None = None
     created_at: datetime
+
+
+def compose_prompt(prompt: str, has_photo: bool, references: int) -> str:
+    """Wrap the client's words so the model edits ONLY what they asked for.
+
+    Without a photo it is plain text-to-image, so the words go as they are. With a photo the
+    model is told to keep every other detail of it unchanged; with reference photos, which
+    input is the client and which ones only show the wanted look.
+    """
+    if not has_photo:
+        return prompt
+    lines = [
+        f"Edit the photo. Change ONLY this: {prompt}",
+        "Keep everything else exactly as in the original photo: the person's face, identity, "
+        "facial features, skin, expression, age, pose, body, hands, clothing, accessories, "
+        "background, lighting, colours, camera angle and framing. Do not add, remove or "
+        "restyle anything that was not asked for.",
+    ]
+    if references:
+        lines.append(
+            "The first image is the client's photo to edit. The other images are references "
+            "only: take from them just the requested change, never the person, face or background."
+        )
+    return "\n\n".join(lines)
 
 
 class AiService:
@@ -149,7 +179,13 @@ class AiService:
             raise ValidationError("Upload a photo first")
         if not data.consent_photo_processing:
             raise ValidationError("Consent to process the photo is required")
-        validate_uploaded_image(self._storage, data.source_storage_key, f"ai-src/{customer_id}/")
+        prefix = f"ai-src/{customer_id}/"
+        references = list(dict.fromkeys(data.reference_storage_keys))
+        if data.source_storage_key in references:
+            raise ValidationError("A reference photo must differ from the main photo")
+        validate_uploaded_image(self._storage, data.source_storage_key, prefix)
+        for key in references:
+            validate_uploaded_image(self._storage, key, prefix)
         # The cap protects the free allowance only: with a local GPU / paid provider behind it
         # the job is accepted and the worker skips the exhausted free tier.
         if self._free_tier_exhausted() and not self._has_non_free_provider():
@@ -160,6 +196,7 @@ class AiService:
                 uuid.UUID(data.service_id) if data.service_id else None,
                 data.prompt.strip(),
                 data.source_storage_key,
+                references,
                 settings.ai_daily_quota,
                 settings.ai_monthly_quota,
                 datetime.now(UTC),
@@ -181,10 +218,11 @@ class AiService:
             return self._provider.has_non_free
         return not getattr(self._provider, "free_tier", False)
 
-    def _generate(self, prompt: str, source: bytes | None):
+    def _generate(self, prompt: str, source: bytes | None, references: list[bytes]):
+        prompt = compose_prompt(prompt, source is not None, len(references))
         if isinstance(self._provider, FallbackProvider) and self._free_tier_exhausted():
-            return self._provider.generate(prompt, source, skip_free=True)
-        return self._provider.generate(prompt, source)
+            return self._provider.generate(prompt, source, references, skip_free=True)
+        return self._provider.generate(prompt, source, references)
 
     def get(self, customer_id: str, generation_id: str) -> Generation:
         try:
@@ -205,10 +243,12 @@ class AiService:
 
     def _run(self, job: dict) -> None:
         source: bytes | None = None
+        reference_keys: list[str] = job.get("reference_storage_keys") or []
         try:
             if job["source_storage_key"]:
                 source = self._storage.get(job["source_storage_key"])
-            image = self._generate(job["prompt"], source)
+            references = [self._storage.get(key) for key in reference_keys]
+            image = self._generate(job["prompt"], source, references)
             # The result replaces the client's photo one to one: same format, same pixel size.
             # (Providers differ: Cloudflare answers JPEG, OpenAI PNG, at their own resolution.)
             data = conform_image(
@@ -231,9 +271,11 @@ class AiService:
             )
             if not final:
                 return
-        # Retention: the client's original photo does not outlive the job.
+        # Retention: the client's original photos do not outlive the job.
         if job["source_storage_key"]:
             self._storage.delete(job["source_storage_key"])
+        for key in reference_keys:
+            self._storage.delete(key)
 
     def _to_model(self, row: dict) -> Generation:
         return Generation(

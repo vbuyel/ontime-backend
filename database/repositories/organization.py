@@ -42,6 +42,10 @@ class SqlOrganizationRepository(BaseSqlRepository):
             "slot_step_minutes": row.slot_step_minutes,
             "min_lead_minutes": row.min_lead_minutes,
             "address": row.address,
+            "legal_form": row.legal_form,
+            "unp": row.unp,
+            "legal_address": row.legal_address,
+            "registration_date": row.registration_date,
             "created_at": row.created_at,
         }
 

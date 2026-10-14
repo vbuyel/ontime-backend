@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import re
+from datetime import date
 from typing import ClassVar, Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -10,6 +11,7 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 from services.shared.patch import PatchModel
 
 SLOT_STEPS = (5, 10, 15, 20, 30, 60)
+LegalForm = Literal["individual", "legal_entity"]
 _COUNTRY = re.compile(r"^[A-Z]{2}$")
 
 
@@ -93,6 +95,10 @@ class Organization(OrganizationCreate):
     slot_step_minutes: int = 15
     min_lead_minutes: int = 0
     address: Address | None = None
+    legal_form: LegalForm | None = None
+    unp: str | None = None
+    legal_address: Address | None = None
+    registration_date: date | None = None
 
 
 class OrganizationUpdate(PatchModel):

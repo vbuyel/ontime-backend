@@ -74,7 +74,7 @@ def pricing_manifest() -> dict[str, Any]:
             "platform_fee": {
                 "currency": "BYN",
                 "rate": str(settings.platform_fee_rate),  # 3.5%
-                "floor": str(settings.platform_fee_floor),  # 1.00 BYN
+                "floor": str(settings.platform_fee_floor),  # 0.99 BYN
             },
             "ai_result": {
                 "currency": settings.ai_result_currency,

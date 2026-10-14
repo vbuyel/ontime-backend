@@ -103,7 +103,13 @@ class AuthService:
             timezone=data.timezone,
             email=data.email,
             hashed_password=hash_password(data.password),
-            address=data.address.model_dump() if data.address is not None else None,
+            address=data.address.model_dump(),
+            legal_form=data.legal_form,
+            unp=data.unp,
+            legal_address=(
+                data.legal_address.model_dump() if data.legal_address is not None else None
+            ),
+            registration_date=data.registration_date,
         )
         log.info("business.registered", user_id=str(raw["id"]))
         return self._to_response(raw)

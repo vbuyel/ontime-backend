@@ -217,7 +217,7 @@ The server builds that list from working hours, schedule exceptions, existing bo
 }
 ```
 
-The user fee is 1.00 in the service currency, or 3.5% of the service price when that percent is greater than 1.00. Catalogue prices are in BYN, so the floor is 1.00 BYN.
+The user fee is 0.99 in the service currency, or 3.5% of the service price when that percent is greater than 0.99. Catalogue prices are in BYN, so the floor is 0.99 BYN.
 
 `payment_type` is required: `on_site` (на месте) or `prepaid` (заранее). The client pays exactly once, and only when an admin confirms:
 
@@ -333,7 +333,7 @@ The client pays separately: the platform fee (ПС) once per booked service, in 
 | `POST` | `/ai/subscription/checkout` | `{url}` for Stripe Checkout. 409 if the price is not configured. |
 | `GET` | `/ai/subscription` | Current subscription status. |
 | `POST` | `/ai/upload-url` | Presigned upload of the client's photo. |
-| `POST` | `/ai/generations` | 202 `{id, status:"queued", ...}`. Body: `prompt` (3–1000 chars), optional `service_id`, optional `source_storage_key`. A photo requires `consent_photo_processing: true`. |
+| `POST` | `/ai/generations` | 202 `{id, status:"queued", ...}`. Body: `prompt` (3–1000 chars), optional `service_id`, optional `source_storage_key`, optional `reference_storage_keys` (up to 3 extra photos of the wanted look, uploaded like the source; the source photo stays the base and all of them are deleted after the job). A photo requires `consent_photo_processing: true`. |
 | `GET` | `/ai/generations/{id}` | Poll until `succeeded` (`result_url`) or `failed`. |
 
 402 without a subscription. 429 when the quota is spent. The original photo is deleted after the job finishes.

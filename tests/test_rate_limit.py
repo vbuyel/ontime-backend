@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import pytest
+from fakes import BUSINESS_DETAILS
 from limits import parse
 
 from core import rate_limit
@@ -62,7 +63,7 @@ def test_registration_is_limited(client, rate_limited):
     codes = [
         client.post(
             "/api/v1/auth/register/business",
-            json={"organization_name": "O", "email": f"r{i}@example.com", "password": PASSWORD},
+            json={**BUSINESS_DETAILS, "organization_name": "O", "email": f"r{i}@example.com", "password": PASSWORD},
         ).status_code
         for i in range(11)
     ]

@@ -70,10 +70,11 @@ def test_fee_is_decimal_half_up():
     assert platform_fee(Decimal("0.60"), Decimal("0.025")) == Decimal("0.02")  # 0.015 half-up
     assert money(0.1 + 0.2) == Decimal("0.30")
     assert to_minor(Decimal("51.75")) == 5175
-    # 1.00 unless 3.5% is greater.
-    assert user_fee(Decimal("20.00"), Decimal("0.035"), Decimal("1.00")) == Decimal("1.00")
-    assert user_fee(Decimal("50.00"), Decimal("0.035"), Decimal("1.00")) == Decimal("1.75")
-    assert user_fee(Decimal("100.00"), Decimal("0.035"), Decimal("1.00")) == Decimal("3.50")
+    # 0.99 unless 3.5% is greater.
+    assert user_fee(Decimal("20.00"), Decimal("0.035"), Decimal("0.99")) == Decimal("0.99")
+    assert user_fee(Decimal("28.00"), Decimal("0.035"), Decimal("0.99")) == Decimal("0.99")  # 0.98
+    assert user_fee(Decimal("50.00"), Decimal("0.035"), Decimal("0.99")) == Decimal("1.75")
+    assert user_fee(Decimal("100.00"), Decimal("0.035"), Decimal("0.99")) == Decimal("3.50")
 
 
 # ------------------------------------------------------------------ webhooks

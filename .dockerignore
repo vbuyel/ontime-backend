@@ -1,7 +1,7 @@
 .git
 .gitignore
-.venv
-__pycache__
+**/.venv
+**/__pycache__
 *.pyc
 *.pyo
 *.pyd
@@ -13,3 +13,10 @@ htmlcov
 .DS_Store
 *.log
 scratch/
+.ruff_cache
+.mypy_cache
+# Runs on its own GPU host with torch; the backend image never needs it.
+gpu_image_service/
+tests/
+docs/
+*.png

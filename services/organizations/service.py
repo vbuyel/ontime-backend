@@ -84,4 +84,10 @@ class OrganizationService:
             slot_step_minutes=raw.get("slot_step_minutes", 15),
             min_lead_minutes=raw.get("min_lead_minutes", 0),
             address=Address.model_validate(raw["address"]) if raw.get("address") else None,
+            legal_form=raw.get("legal_form"),
+            unp=raw.get("unp"),
+            legal_address=(
+                Address.model_validate(raw["legal_address"]) if raw.get("legal_address") else None
+            ),
+            registration_date=raw.get("registration_date"),
         )
