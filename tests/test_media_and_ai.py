@@ -400,6 +400,7 @@ def test_ai_global_daily_limit(client, make_customer_user, adapters, run_worker,
 
     monkeypatch.setattr(settings, "stripe_ai_price_id", "price_ai")
     monkeypatch.setattr(settings, "ai_global_daily_limit", 1)
+    monkeypatch.setattr(adapters.image_provider, "free_tier", True, raising=False)
     user = make_customer_user()
     subscribe(client, run_worker, user, adapters)
     headers = user["headers"]
@@ -407,3 +408,29 @@ def test_ai_global_daily_limit(client, make_customer_user, adapters, run_worker,
                        json=photo_job(client, adapters, user, "pixie cut")).status_code == 202
     assert client.post("/api/v1/ai/generations", headers=headers,
                        json=photo_job(client, adapters, user, "pixie cut")).status_code == 429
+
+
+def test_ai_global_daily_limit_falls_back_to_non_free_provider(
+    client, make_customer_user, adapters, run_worker, monkeypatch
+):
+    from core.config import settings
+    from services.ai.provider import FallbackProvider
+
+    class Free:
+        free_tier = True
+
+        def generate(self, prompt, source_image):
+            raise AssertionError("free tier must be skipped once the cap is reached")
+
+    monkeypatch.setattr(settings, "stripe_ai_price_id", "price_ai")
+    monkeypatch.setattr(settings, "ai_global_daily_limit", 1)
+    fake = adapters.image_provider
+    monkeypatch.setattr(
+        adapters, "image_provider", FallbackProvider([("cloudflare", Free()), ("local", fake)])
+    )
+    user = make_customer_user()
+    subscribe(client, run_worker, user, adapters)
+    headers = user["headers"]
+    for _ in range(2):  # the second one is past the cap, yet still accepted
+        assert client.post("/api/v1/ai/generations", headers=headers,
+                           json=photo_job(client, adapters, user, "pixie cut")).status_code == 202

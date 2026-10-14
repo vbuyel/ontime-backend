@@ -31,7 +31,7 @@ from services.storage.convert import conform_image, image_size
 from services.storage.images import sniff_image_type
 from services.storage.service import StorageService, new_upload, validate_uploaded_image
 
-from .provider import ImageProvider, PromptRejected
+from .provider import FallbackProvider, ImageProvider, PromptRejected
 
 log = get_logger(__name__)
 
@@ -120,6 +120,12 @@ class AiService:
             "currency": settings.ai_result_currency,
             "monthly_quota": settings.ai_monthly_quota,
             "used_this_month": usage["used_this_month"],
+            "daily_quota": settings.ai_daily_quota,
+            "used_today": usage["used_today"],
+            # False when the shared free allowance is gone and no other provider can take over.
+            "capacity_available": not (
+                self._free_tier_exhausted() and not self._has_non_free_provider()
+            ),
         }
 
     def _has_access(self, customer_id: uuid.UUID) -> bool:
@@ -144,12 +150,10 @@ class AiService:
         if not data.consent_photo_processing:
             raise ValidationError("Consent to process the photo is required")
         validate_uploaded_image(self._storage, data.source_storage_key, f"ai-src/{customer_id}/")
-        limit = settings.ai_global_daily_limit
-        if limit:
-            day_start = datetime.now(UTC).replace(hour=0, minute=0, second=0, microsecond=0)
-            # Approximate on purpose: a few parallel requests may overshoot by a handful.
-            if self._store.global_usage(day_start) >= limit:
-                raise QuotaExceededError("AI capacity for today is used up, try again tomorrow")
+        # The cap protects the free allowance only: with a local GPU / paid provider behind it
+        # the job is accepted and the worker skips the exhausted free tier.
+        if self._free_tier_exhausted() and not self._has_non_free_provider():
+            raise QuotaExceededError("AI capacity for today is used up, try again tomorrow")
         try:
             row = self._store.create_generation(
                 pk,
@@ -163,6 +167,24 @@ class AiService:
         except QuotaExceeded as exc:
             raise QuotaExceededError(f"The {exc.scope} AI quota is used up") from None
         return self._to_model(row)
+
+    def _free_tier_exhausted(self) -> bool:
+        limit = settings.ai_global_daily_limit
+        if not limit:
+            return False
+        day_start = datetime.now(UTC).replace(hour=0, minute=0, second=0, microsecond=0)
+        # Approximate on purpose: a few parallel requests may overshoot by a handful.
+        return self._store.global_usage(day_start) >= limit
+
+    def _has_non_free_provider(self) -> bool:
+        if isinstance(self._provider, FallbackProvider):
+            return self._provider.has_non_free
+        return not getattr(self._provider, "free_tier", False)
+
+    def _generate(self, prompt: str, source: bytes | None):
+        if isinstance(self._provider, FallbackProvider) and self._free_tier_exhausted():
+            return self._provider.generate(prompt, source, skip_free=True)
+        return self._provider.generate(prompt, source)
 
     def get(self, customer_id: str, generation_id: str) -> Generation:
         try:
@@ -186,7 +208,7 @@ class AiService:
         try:
             if job["source_storage_key"]:
                 source = self._storage.get(job["source_storage_key"])
-            image = self._provider.generate(job["prompt"], source)
+            image = self._generate(job["prompt"], source)
             # The result replaces the client's photo one to one: same format, same pixel size.
             # (Providers differ: Cloudflare answers JPEG, OpenAI PNG, at their own resolution.)
             data = conform_image(

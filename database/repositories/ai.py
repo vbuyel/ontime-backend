@@ -152,14 +152,18 @@ class SqlAiRepository(BaseSqlRepository):
     def usage(self, customer_id: uuid.UUID, now: datetime) -> dict[str, int]:
         with self._session() as s:
             month_start = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
-            used = s.execute(
-                select(func.count()).where(
-                    AiGenerationRow.customer_id == customer_id,
-                    AiGenerationRow.created_at >= month_start,
-                    AiGenerationRow.status != "failed",
-                )
-            ).scalar_one()
-            return {"used_this_month": used}
+            day_start = now.replace(hour=0, minute=0, second=0, microsecond=0)
+
+            def count(since: datetime) -> int:
+                return s.execute(
+                    select(func.count()).where(
+                        AiGenerationRow.customer_id == customer_id,
+                        AiGenerationRow.created_at >= since,
+                        AiGenerationRow.status != "failed",
+                    )
+                ).scalar_one()
+
+            return {"used_this_month": count(month_start), "used_today": count(day_start)}
 
     def global_usage(self, since: datetime) -> int:
         """Generations created since ``since`` across all customers (free-allowance budget)."""

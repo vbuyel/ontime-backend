@@ -34,6 +34,9 @@ class AiSubscriptionResponse(BaseModel):
     currency: str
     monthly_quota: int
     used_this_month: int
+    daily_quota: int
+    used_today: int
+    capacity_available: bool
 
 
 @router.post("/subscription/checkout", response_model=UrlResponse)

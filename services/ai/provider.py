@@ -87,6 +87,9 @@ class CloudflareImageProvider:
     Cloudflare's FLUX.2 models; verify them against the model's input schema when upgrading.
     """
 
+    # Rides the free allowance, so ``AI_GLOBAL_DAILY_LIMIT`` caps it (and only it).
+    free_tier = True
+
     def __init__(
         self,
         account_id: str,
@@ -160,9 +163,17 @@ class FallbackProvider:
     def __init__(self, providers: list[tuple[str, ImageProvider]]) -> None:
         self._providers = providers
 
-    def generate(self, prompt: str, source_image: bytes | None) -> GeneratedImage:
+    @property
+    def has_non_free(self) -> bool:
+        return any(not getattr(p, "free_tier", False) for _, p in self._providers)
+
+    def generate(
+        self, prompt: str, source_image: bytes | None, skip_free: bool = False
+    ) -> GeneratedImage:
         last: ExternalServiceError | None = None
         for name, provider in self._providers:
+            if skip_free and getattr(provider, "free_tier", False):
+                continue
             try:
                 return provider.generate(prompt, source_image)
             except ExternalServiceError as exc:
