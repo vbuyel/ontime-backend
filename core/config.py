@@ -120,6 +120,8 @@ class Settings(BaseSettings):
     # Self-hosted GPU service (gpu_image_service/). Empty URL disables it.
     local_image_url: str = ""
     local_image_token: str = ""
+    # Seconds per request. A GPU answers in seconds; the CPU-only Docker build takes minutes.
+    local_image_timeout: float = Field(default=180.0, gt=0)
     # Account-wide cap per UTC day for the free allowance (0 = unlimited).
     ai_global_daily_limit: int = Field(default=0, ge=0)
     # Development only: set to false to let customers generate without a Stripe subscription.

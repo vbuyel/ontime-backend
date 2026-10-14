@@ -231,7 +231,7 @@ def build_provider() -> ImageProvider:
     # A placeholder such as "..." in .env must not count as a configured service.
     if settings.local_image_url.startswith(("http://", "https://")):
         available["local"] = LocalImageProvider(
-            settings.local_image_url, settings.local_image_token
+            settings.local_image_url, settings.local_image_token, settings.local_image_timeout
         )
     if settings.openai_api_key:
         available["openai"] = OpenAIImageProvider(settings.openai_api_key, settings.ai_image_model)

@@ -4,12 +4,16 @@ Runs on its own GPU host (about 13 GB VRAM); the main backend image deliberately
 The backend talks to it through ``LocalImageProvider`` (``LOCAL_IMAGE_URL``).
 
     uvicorn app:app --host 0.0.0.0 --port 8100
+
+Or in Docker (``image-gen`` in ../docker-compose.yml): ``docker compose --profile ai up -d``.
 """
 from __future__ import annotations
 
 import io
 import os
 import threading
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 
 import torch
 from diffusers import Flux2KleinPipeline
@@ -21,12 +25,23 @@ MODEL_ID = os.getenv("MODEL_ID", "black-forest-labs/FLUX.2-klein-4B")
 TOKEN = os.getenv("SERVICE_TOKEN", "")
 SIZE = int(os.getenv("IMAGE_SIZE", "1024"))
 STEPS = int(os.getenv("STEPS", "4"))
+PRELOAD = os.getenv("PRELOAD", "1") == "1"
 MAX_UPLOAD = 10 * 1024 * 1024
 MAX_REFERENCES = 3
 
-app = FastAPI(title="gpu-image-service")
 _pipe: Flux2KleinPipeline | None = None
 _lock = threading.Lock()  # one generation at a time per GPU
+
+
+@asynccontextmanager
+async def _lifespan(_: FastAPI) -> AsyncIterator[None]:
+    # Load before taking traffic: a lazy first load outlasts the backend's request timeout.
+    if PRELOAD:
+        _load()
+    yield
+
+
+app = FastAPI(title="gpu-image-service", lifespan=_lifespan)
 
 
 def _load() -> Flux2KleinPipeline:
