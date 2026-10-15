@@ -248,6 +248,14 @@ class AiGenerationRow(Base):
     reference_storage_keys: Mapped[list[str]] = mapped_column(
         ARRAY(String(500)), nullable=False, default=list, server_default=text("'{}'")
     )
+    # Per reference photo: the elements to take from it (parallel to the keys above).
+    reference_takes: Mapped[list[list[str]]] = mapped_column(
+        JSONB, nullable=False, default=list, server_default=text("'[]'::jsonb")
+    )
+    # What the client's words are about; locks the rest of the photo when known.
+    elements: Mapped[list[str]] = mapped_column(
+        ARRAY(String(32)), nullable=False, default=list, server_default=text("'{}'")
+    )
     status: Mapped[str] = mapped_column(String(20), nullable=False, default="queued")
     storage_key: Mapped[str | None] = mapped_column(String(500), nullable=True)
     error: Mapped[str | None] = mapped_column(Text, nullable=True)

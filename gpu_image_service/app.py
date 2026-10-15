@@ -6,6 +6,9 @@ The backend talks to it through ``LocalImageProvider`` (``LOCAL_IMAGE_URL``).
     uvicorn app:app --host 0.0.0.0 --port 8100
 
 Or in Docker (``image-gen`` in ../docker-compose.yml): ``docker compose --profile ai up -d``.
+
+Besides ``/generate`` it serves ``/parse``: a face-parsing label map the backend uses to keep
+every part of the client's photo the client did not ask to change (services/ai/guard.py).
 """
 from __future__ import annotations
 
@@ -28,9 +31,17 @@ STEPS = int(os.getenv("STEPS", "4"))
 PRELOAD = os.getenv("PRELOAD", "1") == "1"
 MAX_UPLOAD = 10 * 1024 * 1024
 MAX_REFERENCES = 3
+PARSER_MODEL_ID = os.getenv("PARSER_MODEL_ID", "jonathandinu/face-parsing")
+# Class order the backend expects (services/ai/guard.py LABELS): keep the two in step.
+LABELS = (
+    "background", "skin", "nose", "eye_g", "r_eye", "l_eye", "r_brow", "l_brow", "r_ear",
+    "l_ear", "mouth", "u_lip", "l_lip", "hair", "hat", "ear_r", "neck_l", "neck", "cloth",
+)
 
 _pipe: Flux2KleinPipeline | None = None
 _lock = threading.Lock()  # one generation at a time per GPU
+_parser: tuple | None = None
+_parse_lock = threading.Lock()
 
 
 @asynccontextmanager
@@ -38,6 +49,7 @@ async def _lifespan(_: FastAPI) -> AsyncIterator[None]:
     # Load before taking traffic: a lazy first load outlasts the backend's request timeout.
     if PRELOAD:
         _load()
+        _load_parser()
     yield
 
 
@@ -54,6 +66,29 @@ def _load() -> Flux2KleinPipeline:
             pipe.to("mps")  # Apple Silicon: unified memory, needs ~16 GB free
         _pipe = pipe
     return _pipe
+
+
+def _device() -> str:
+    if torch.cuda.is_available():
+        return "cuda"
+    return "mps" if torch.backends.mps.is_available() else "cpu"
+
+
+def _load_parser() -> tuple:
+    """SegFormer face parsing; its own class names are mapped onto ``LABELS``."""
+    global _parser
+    if _parser is None:
+        from transformers import SegformerForSemanticSegmentation, SegformerImageProcessor
+
+        processor = SegformerImageProcessor.from_pretrained(PARSER_MODEL_ID)
+        model = SegformerForSemanticSegmentation.from_pretrained(PARSER_MODEL_ID).eval()
+        model.to(_device())
+        remap = bytes(
+            LABELS.index(name) if name in LABELS else 0
+            for name in (model.config.id2label[i] for i in range(len(model.config.id2label)))
+        )
+        _parser = (processor, model, remap)
+    return _parser
 
 
 def _auth(authorization: str = Header(default="")) -> None:
@@ -97,4 +132,22 @@ def generate(
         result = _load()(**kwargs).images[0]
     out = io.BytesIO()
     result.save(out, format="PNG")
+    return Response(content=out.getvalue(), media_type="image/png")
+
+
+@app.post("/parse", dependencies=[Depends(_auth)])
+def parse(image: UploadFile = File(...)) -> Response:
+    """Label map (one byte per pixel, index into ``LABELS``) of the same size as ``image``."""
+    source = _read_image(image)
+    processor, model, remap = _load_parser()
+    inputs = processor(images=source, return_tensors="pt").to(_device())
+    with _parse_lock, torch.no_grad():
+        logits = model(**inputs).logits
+    resized = torch.nn.functional.interpolate(
+        logits, size=(source.height, source.width), mode="bilinear", align_corners=False
+    )
+    ids = resized.argmax(dim=1)[0].to(torch.uint8).cpu().numpy().tobytes()
+    labels = Image.frombytes("L", source.size, ids.translate(remap))
+    out = io.BytesIO()
+    labels.save(out, format="PNG")
     return Response(content=out.getvalue(), media_type="image/png")

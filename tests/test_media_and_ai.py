@@ -161,15 +161,36 @@ def test_ai_subscription_waiver_is_dev_only(client, make_customer_user, adapters
     assert client.get("/api/v1/ai/subscription", headers=user["headers"]).json()["active"] is False
 
 
-def test_ai_requires_a_photo(client, make_customer_user, adapters, run_worker, monkeypatch):
+def test_ai_text_only_goes_to_the_model_as_written(client, make_customer_user, adapters,
+                                                   run_worker, monkeypatch):
     from core.config import settings
 
     monkeypatch.setattr(settings, "stripe_ai_price_id", "price_ai")
     user = make_customer_user()
     subscribe(client, run_worker, user, adapters)
-    resp = client.post("/api/v1/ai/generations", headers=user["headers"],
-                       json={"prompt": "a bob haircut", "consent_photo_processing": True})
-    assert resp.status_code == 422
+    created = client.post("/api/v1/ai/generations", headers=user["headers"],
+                          json={"prompt": "a bob haircut"})
+    assert created.status_code == 202, created.text
+    assert client.app.state.services["ai"].process_queue() == 1
+    # no photo: nothing is wrapped or added to the client's words
+    assert adapters.image_provider.calls == [("a bob haircut", False)]
+
+
+def test_ai_references_and_elements_need_the_clients_photo(client, make_customer_user, adapters,
+                                                           run_worker, monkeypatch):
+    from core.config import settings
+
+    monkeypatch.setattr(settings, "stripe_ai_price_id", "price_ai")
+    user = make_customer_user()
+    subscribe(client, run_worker, user, adapters)
+    reference = _uploaded(client, adapters, user)
+    for extra in (
+        {"references": [{"storage_key": reference, "take": ["hair_color"]}]},
+        {"elements": ["hair_color"]},
+    ):
+        resp = client.post("/api/v1/ai/generations", headers=user["headers"],
+                           json={"prompt": "black hair", **extra})
+        assert resp.status_code == 422, resp.text
     assert adapters.image_provider.calls == []
 
 
@@ -448,53 +469,58 @@ def _uploaded(client, adapters, user) -> str:
     return target["storage_key"]
 
 
-def test_ai_generation_uses_reference_photos(client, make_customer_user, adapters, run_worker,
-                                             monkeypatch):
+def _reference(key: str, *take: str) -> dict:
+    return {"storage_key": key, "take": list(take)}
+
+
+def test_ai_generation_takes_only_the_chosen_elements(client, make_customer_user, adapters,
+                                                      run_worker, monkeypatch):
     from core.config import settings
 
     monkeypatch.setattr(settings, "stripe_ai_price_id", "price_ai")
     user = make_customer_user()
     subscribe(client, run_worker, user, adapters)
-    job = photo_job(client, adapters, user, "this haircut")
-    references = [_uploaded(client, adapters, user), _uploaded(client, adapters, user)]
-
-    created = client.post("/api/v1/ai/generations", headers=user["headers"],
-                          json={**job, "reference_storage_keys": references})
-    assert created.status_code == 202, created.text
-    assert created.json()["prompt"] == "this haircut"  # the client's own words are kept
-
-    assert client.app.state.services["ai"].process_queue() == 1
-    assert adapters.image_provider.references == [2]
-    prompt, with_photo = adapters.image_provider.calls[0]
-    assert with_photo and "Change ONLY this: this haircut" in prompt and "references" in prompt
-    # every uploaded photo is gone once the job is done
-    for key in [job["source_storage_key"], *references]:
-        assert key in adapters.storage.deleted
-
-
-def test_ai_prompt_is_optional_with_reference_photos(client, make_customer_user, adapters,
-                                                     run_worker, monkeypatch):
-    from core.config import settings
-    from services.ai.service import REFERENCE_ONLY_PROMPT
-
-    monkeypatch.setattr(settings, "stripe_ai_price_id", "price_ai")
-    user = make_customer_user()
-    subscribe(client, run_worker, user, adapters)
-
-    # without extra photos the words are still required
-    short = client.post("/api/v1/ai/generations", headers=user["headers"],
-                        json=photo_job(client, adapters, user, "ab"))
-    assert short.status_code == 422
-
     job = photo_job(client, adapters, user, "")
-    created = client.post("/api/v1/ai/generations", headers=user["headers"],
-                          json={**job, "reference_storage_keys": [_uploaded(client, adapters, user)]})
+    first, second = _uploaded(client, adapters, user), _uploaded(client, adapters, user)
+
+    created = client.post(
+        "/api/v1/ai/generations", headers=user["headers"],
+        json={**job, "references": [_reference(first, "hair_color"),
+                                    _reference(second, "nails", "brows")]},
+    )
     assert created.status_code == 202, created.text
     assert created.json()["prompt"] == ""
 
     assert client.app.state.services["ai"].process_queue() == 1
+    assert adapters.image_provider.references == [2]
     [(prompt, with_photo)] = adapters.image_provider.calls
-    assert with_photo and f"Change ONLY this: {REFERENCE_ONLY_PROMPT}" in prompt
+    assert with_photo
+    assert "from image 2 take only the hair colour" in prompt
+    assert "from image 3 take only the nails (shape, length and colour) and eyebrows" in prompt
+    # no invented "whole look": only what was listed
+    assert "look" not in prompt.lower().replace("looks", "")
+    for key in [job["source_storage_key"], first, second]:
+        assert key in adapters.storage.deleted
+
+
+def test_ai_reference_without_elements_is_refused(client, make_customer_user, adapters,
+                                                  run_worker, monkeypatch):
+    from core.config import settings
+
+    monkeypatch.setattr(settings, "stripe_ai_price_id", "price_ai")
+    user = make_customer_user()
+    subscribe(client, run_worker, user, adapters)
+    job = photo_job(client, adapters, user, "")
+    key = _uploaded(client, adapters, user)
+    for take in ([], ["wings"]):
+        resp = client.post("/api/v1/ai/generations", headers=user["headers"],
+                           json={**job, "references": [{"storage_key": key, "take": take}]})
+        assert resp.status_code == 422, resp.text
+    # without references the words are still required
+    short = client.post("/api/v1/ai/generations", headers=user["headers"],
+                        json=photo_job(client, adapters, user, "ab"))
+    assert short.status_code == 422
+    assert adapters.image_provider.calls == []
 
 
 def test_ai_reference_photos_are_checked(client, make_customer_user, adapters, run_worker,
@@ -507,32 +533,38 @@ def test_ai_reference_photos_are_checked(client, make_customer_user, adapters, r
     other = make_customer_user()
     foreign = _uploaded(client, adapters, other)
 
-    too_many = [_uploaded(client, adapters, user) for _ in range(4)]
-    for references in (too_many, [foreign], ["ai-src/missing.jpg"]):
+    too_many = [_reference(_uploaded(client, adapters, user), "brows") for _ in range(4)]
+    for references in (too_many, [_reference(foreign, "brows")],
+                       [_reference("ai-src/missing.jpg", "brows")]):
         job = photo_job(client, adapters, user, "this haircut")
         resp = client.post("/api/v1/ai/generations", headers=user["headers"],
-                           json={**job, "reference_storage_keys": references})
+                           json={**job, "references": references})
         assert resp.status_code in (409, 422), resp.text
 
     job = photo_job(client, adapters, user, "this haircut")
     same = client.post("/api/v1/ai/generations", headers=user["headers"],
-                       json={**job, "reference_storage_keys": [job["source_storage_key"]]})
+                       json={**job, "references": [_reference(job["source_storage_key"], "brows")]})
     assert same.status_code == 422
+    key = _uploaded(client, adapters, user)
+    twice = client.post("/api/v1/ai/generations", headers=user["headers"],
+                        json={**job, "references": [_reference(key, "brows"),
+                                                    _reference(key, "nails")]})
+    assert twice.status_code == 422
 
 
 class _Rewriter:
     def __init__(self, answer: str | None) -> None:
         self.answer = answer
-        self.calls: list[tuple[str, int]] = []
+        self.calls: list[str] = []
 
-    def rewrite(self, prompt: str, references: int) -> str | None:
-        self.calls.append((prompt, references))
+    def rewrite(self, prompt: str) -> str | None:
+        self.calls.append(prompt)
         return self.answer
 
 
 @pytest.mark.parametrize(
     ("answer", "sent"),
-    [("Change the hairstyle to a short textured crop", "a short textured crop"), (None, "Кроп")],
+    [("crop haircut", "crop haircut"), (None, "Кроп")],
 )
 def test_ai_prompt_is_rewritten_for_the_model(client, make_customer_user, adapters, run_worker,
                                               monkeypatch, answer, sent):
@@ -549,7 +581,7 @@ def test_ai_prompt_is_rewritten_for_the_model(client, make_customer_user, adapte
     assert created.status_code == 202, created.text
     assert client.app.state.services["ai"].process_queue() == 1
 
-    assert rewriter.calls == [("Кроп", 0)]
+    assert rewriter.calls == ["Кроп"]
     [(prompt, _)] = adapters.image_provider.calls
     # the model gets the rewrite, or the client's own words when rewriting failed
     assert sent in prompt and "Keep everything else" in prompt
@@ -577,11 +609,30 @@ def test_cloudflare_rewriter_reads_the_answer_and_survives_errors():
 
     rewriter = CloudflarePromptRewriter("acc", "tok", "@cf/meta/llama-3.3-70b-instruct-fp8-fast")
     rewriter._http = httpx.Client(transport=httpx.MockTransport(handler))
-    assert rewriter.rewrite("Черные волосы", 0) == "Recolour the hair jet black."
-    assert rewriter.rewrite("Очки", 2) == "Add sunglasses"
-    assert "reference images provided: 2" in seen[1]["messages"][1]["content"]
-    assert rewriter.rewrite("Кроп", 0) is None
-    assert rewriter.rewrite("Кроп", 0) is None
+    assert rewriter.rewrite("Черные волосы") == "Recolour the hair jet black."
+    assert rewriter.rewrite("Очки") == "Add sunglasses"
+    # the model only translates: the client's words are all it is given
+    assert seen[1]["messages"][1]["content"] == "Очки"
+    assert rewriter.rewrite("Кроп") is None
+    assert rewriter.rewrite("Кроп") is None
+
+
+def test_rewriter_drops_an_embellished_translation():
+    import httpx
+
+    from services.ai.rewriter import CloudflarePromptRewriter, is_faithful
+
+    invented = ("Change the hairstyle to a short textured crop haircut with faded sides, "
+                "choppy hair on top about 4 cm long and a short straight fringe")
+    assert not is_faithful("Кроп", invented)
+    assert is_faithful("Кроп", "crop haircut")
+    assert is_faithful("Тёмный цвет волос", "Change the hair colour to dark.")
+    assert is_faithful("Кроп", "Change the hairstyle to a crop haircut.")
+
+    rewriter = CloudflarePromptRewriter("acc", "tok", "model")
+    rewriter._http = httpx.Client(transport=httpx.MockTransport(
+        lambda request: httpx.Response(200, json={"result": {"response": invented}})))
+    assert rewriter.rewrite("Кроп") is None  # the client's own word goes to the model
 
 
 def test_cloudflare_provider_sends_reference_photos():
@@ -606,4 +657,193 @@ def test_cloudflare_provider_sends_reference_photos():
 def test_prompt_is_kept_as_is_without_a_photo():
     from services.ai.service import compose_prompt
 
-    assert compose_prompt("a bob haircut", False, 0) == "a bob haircut"
+    assert compose_prompt("a bob haircut", False) == "a bob haircut"
+    # references and elements cannot apply without a photo
+    assert compose_prompt("a bob haircut", False, [["nails"]], ["nails"]) == "a bob haircut"
+
+
+def test_compose_prompt_lists_exactly_what_may_change():
+    from services.ai.service import compose_prompt
+
+    plain = compose_prompt("black hair", True)
+    assert "Change ONLY this: black hair" in plain and "Keep everything else" in plain
+    assert "may change" not in plain and "reference" not in plain
+
+    locked = compose_prompt("black hair", True, elements=["hair_color"])
+    assert "Only the hair colour may change." in locked
+
+    mixed = compose_prompt("black hair", True, takes=[["brows"], ["nails", "makeup"]])
+    assert "Change ONLY this: black hair; from image 2 take only the eyebrows; " \
+           "from image 3 take only the nails (shape, length and colour) and make-up" in mixed
+    assert "references only" in mixed
+
+
+def test_guard_elements_only_when_the_request_is_fully_described():
+    from services.ai.service import guard_elements
+
+    # free words alone: we do not know which part of the photo they touch
+    assert guard_elements("make it nicer", [], []) == []
+    assert guard_elements("make it nicer", [], [["brows"]]) == []
+    assert guard_elements("", [], [["brows"], ["nails", "brows"]]) == ["brows", "nails"]
+    assert guard_elements("black", ["hair_color"], [["brows"]]) == ["hair_color", "brows"]
+
+
+# --- guard: the rest of the photo is restored pixel for pixel ---------------------
+HAIR = 13
+
+
+class _ColourParser:
+    """Stands in for the face parser: a pixel is "hair" when its red channel is high."""
+
+    def __init__(self) -> None:
+        self.calls = 0
+
+    def parse(self, image: bytes) -> bytes:
+        import io
+
+        from PIL import Image
+
+        self.calls += 1
+        with Image.open(io.BytesIO(image)) as img:
+            red = img.convert("RGB").split()[0]
+        out = io.BytesIO()
+        red.point(lambda v: HAIR if v > 200 else 0).save(out, format="PNG")
+        return out.getvalue()
+
+
+def _png(size, paint) -> bytes:
+    import io
+
+    from PIL import Image, ImageDraw
+
+    image = Image.new("RGB", size, (100, 100, 100))
+    paint(ImageDraw.Draw(image))
+    out = io.BytesIO()
+    image.save(out, format="PNG")
+    return out.getvalue()
+
+
+def _pixel(data: bytes, xy):
+    import io
+
+    from PIL import Image
+
+    with Image.open(io.BytesIO(data)) as img:
+        return img.convert("RGB").getpixel(xy)
+
+
+def _original() -> bytes:
+    return _png((64, 64), lambda d: d.rectangle((16, 16, 31, 31), fill=(230, 80, 80)))
+
+
+def _drawn() -> bytes:
+    def paint(d):
+        d.rectangle((16, 16, 31, 31), fill=(250, 0, 0))  # the requested change
+        d.rectangle((52, 52, 63, 63), fill=(0, 255, 0))  # an unrequested one
+    return _png((64, 64), paint)
+
+
+def test_guard_restores_everything_outside_the_requested_element():
+    from services.ai.guard import enforce
+
+    parser = _ColourParser()
+    guarded = enforce(_original(), _drawn(), ["hair_color"], parser)
+    assert guarded is not None and parser.calls == 2
+    assert _pixel(guarded, (24, 24)) == (250, 0, 0)       # the change is kept
+    assert _pixel(guarded, (58, 58)) == (100, 100, 100)   # the stray edit is undone
+
+
+def test_guard_gives_no_guarantee_it_cannot_back():
+    from services.ai.guard import enforce
+
+    parser = _ColourParser()
+    # nails are not located by the parser
+    assert enforce(_original(), _drawn(), ["nails"], parser) is None
+    assert enforce(_original(), _drawn(), ["hair_color", "nails"], parser) is None
+    assert enforce(_original(), _drawn(), [], parser) is None
+    # nothing found to anchor on: better the model's picture than the unchanged photo
+    flat = _png((64, 64), lambda d: None)
+    assert enforce(flat, flat, ["hair_color"], parser) is None
+    # an undecodable result
+    assert enforce(_original(), b"\x89PNG\r\n\x1a\nresult", ["hair_color"], parser) is None
+
+
+def test_ai_job_restores_the_rest_of_the_photo(client, make_customer_user, adapters, run_worker,
+                                               monkeypatch):
+    from core.config import settings
+    from services.ai.provider import GeneratedImage
+
+    class Drawn:
+        free_tier = False
+
+        def generate(self, prompt, source_image, references=()):
+            return GeneratedImage(_drawn(), Decimal("0"))
+
+    monkeypatch.setattr(settings, "stripe_ai_price_id", "price_ai")
+    ai = client.app.state.services["ai"]
+    monkeypatch.setattr(ai, "_provider", Drawn())
+    monkeypatch.setattr(ai, "_region_parser", _ColourParser())
+    user = make_customer_user()
+    subscribe(client, run_worker, user, adapters)
+
+    target = client.post("/api/v1/ai/upload-url", headers=user["headers"],
+                         json={"content_type": "image/png"}).json()
+    upload(adapters.storage, target["storage_key"], _original())
+    created = client.post("/api/v1/ai/generations", headers=user["headers"], json={
+        "prompt": "red hair", "elements": ["hair_color"],
+        "source_storage_key": target["storage_key"], "consent_photo_processing": True,
+    })
+    assert created.status_code == 202, created.text
+    assert ai.process_queue() == 1
+
+    done = client.get(f"/api/v1/ai/generations/{created.json()['id']}", headers=user["headers"])
+    assert done.json()["status"] == "succeeded"
+    result = adapters.storage.objects[
+        f"ai/{user['user']['customer_id']}/{created.json()['id']}.png"]
+    assert _pixel(result, (24, 24)) == (250, 0, 0)
+    assert _pixel(result, (58, 58)) == (100, 100, 100)
+
+
+def test_ai_job_survives_a_parser_outage_unless_it_is_required(client, make_customer_user,
+                                                               adapters, run_worker, monkeypatch):
+    from core.config import settings
+    from services.ai.provider import GeneratedImage
+    from services.exceptions import ExternalServiceError
+
+    class Drawn:
+        free_tier = False
+
+        def generate(self, prompt, source_image, references=()):
+            return GeneratedImage(_drawn(), Decimal("0"))
+
+    class Down:
+        def parse(self, image):
+            raise ExternalServiceError("down")
+
+    monkeypatch.setattr(settings, "stripe_ai_price_id", "price_ai")
+    ai = client.app.state.services["ai"]
+    monkeypatch.setattr(ai, "_provider", Drawn())
+    monkeypatch.setattr(ai, "_region_parser", Down())
+    user = make_customer_user()
+    subscribe(client, run_worker, user, adapters)
+
+    def submit() -> str:
+        target = client.post("/api/v1/ai/upload-url", headers=user["headers"],
+                             json={"content_type": "image/png"}).json()
+        upload(adapters.storage, target["storage_key"], _original())
+        resp = client.post("/api/v1/ai/generations", headers=user["headers"], json={
+            "prompt": "red hair", "elements": ["hair_color"],
+            "source_storage_key": target["storage_key"], "consent_photo_processing": True})
+        assert resp.status_code == 202, resp.text
+        return resp.json()["id"]
+
+    first = submit()
+    ai.process_queue()
+    assert client.get(f"/api/v1/ai/generations/{first}",
+                      headers=user["headers"]).json()["status"] == "succeeded"
+
+    monkeypatch.setattr(settings, "ai_guard_required", True)
+    second = submit()
+    ai.process_queue()
+    assert client.get(f"/api/v1/ai/generations/{second}",
+                      headers=user["headers"]).json()["status"] == "queued"  # retried

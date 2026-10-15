@@ -32,6 +32,7 @@ from database import (
     SqlServiceRepository,
     SqlUserRepository,
 )
+from services.ai.guard import RegionParser, build_region_parser
 from services.ai.provider import ImageProvider, build_provider
 from services.ai.rewriter import PromptRewriter, build_rewriter
 from services.ai.service import AiService
@@ -96,6 +97,7 @@ class Adapters:
     google_api: GoogleCalendarApi
     telegram: TelegramApi | None = None
     prompt_rewriter: PromptRewriter | None = None
+    region_parser: RegionParser | None = None
     extras: dict[str, Any] = field(default_factory=dict)
 
 
@@ -110,6 +112,7 @@ def default_adapters() -> Adapters:
         if settings.telegram_bot_token
         else None,
         prompt_rewriter=build_rewriter(),
+        region_parser=build_region_parser(),
     )
 
 
@@ -204,6 +207,7 @@ def build_services(email_sender: EmailSender, adapters: Adapters | None = None) 
         adapters.storage,
         adapters.image_provider,
         adapters.prompt_rewriter,
+        adapters.region_parser,
     )
     stripe_webhooks = StripeWebhookService(
         payment_repo, adapters.gateway, payments, billing, ai

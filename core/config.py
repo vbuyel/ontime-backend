@@ -127,6 +127,9 @@ class Settings(BaseSettings):
     # Development only: set to false to let customers generate without a Stripe subscription.
     # Ignored (the subscription stays required) when APP_ENV=production.
     ai_subscription_required: bool = True
+    # Restoring the untouched parts of a photo needs the GPU service's /parse. When it is down
+    # the result is returned as drawn; set true to fail (and retry) the job instead.
+    ai_guard_required: bool = False
     ai_image_model: str = "gpt-image-1"
     ai_monthly_quota: int = Field(default=70, ge=0)  # A.15
     ai_daily_quota: int = Field(default=10, ge=0)

@@ -1,10 +1,12 @@
-"""Turn the client's short request into a precise English edit instruction.
+"""Translate the client's short request into English for the image model, adding nothing.
 
 Clients type one or two Russian words ("Кроп", "Черные волосы"). FLUX.2 klein reads English
-far better and needs the look spelled out: a bare "crop" gives it nothing to draw. A small
-chat model on the same Cloudflare account does the translation and the spelling out.
+far better, so a small chat model on the same Cloudflare account translates them. It must
+only translate: every attribute it invented (length, shade, fringe) would be something the
+client never asked for. ``is_faithful`` rejects an answer that grew beyond a translation.
 
-Rewriting is best effort: any failure returns ``None`` and the client's words go as they are.
+Rewriting is best effort: any failure, or an unfaithful answer, returns ``None`` and the
+client's words go as they are.
 """
 from __future__ import annotations
 
@@ -18,35 +20,45 @@ from services.logging import get_logger
 log = get_logger(__name__)
 
 MAX_OUTPUT = 600
+# An imperative is a few words longer than the original; this much slack covers "Change the
+# ... to ...". An embellished answer (shape, length, shade) is far longer than this.
+_WORDS_FACTOR = 2
+_WORDS_SLACK = 6
 
-SYSTEM_PROMPT = """You write instructions for an AI photo editor used by beauty salons \
-(haircuts, hair colour, styling, beards, brows, lashes, make-up, nails).
+SYSTEM_PROMPT = """You turn short requests for an AI photo editor used by beauty salons \
+(haircuts, hair colour, styling, beards, brows, lashes, make-up, nails) into one English \
+imperative edit instruction.
 
-The client describes in a few words, usually in Russian, how they want to look. Rewrite it as \
-ONE English edit instruction that names the change and describes the target look concretely: \
-length, shape, texture, parting, fringe, exact colour shade, finish. Use standard salon terms.
+The client writes, usually in Russian, what they want changed. Say exactly that as a command \
+("Change the ... to ...", "Make the ... ...") so the editor knows what to do and in which \
+direction.
 
 Rules:
-- Only describe the requested change. Never describe the person, face or background.
-- If the request is vague (e.g. "волосы", "причёска"), pick the most likely tasteful \
-interpretation and describe it concretely.
-- If reference images are provided, say "the hairstyle/colour/look from the reference images" \
-instead of inventing one, unless the client named it.
-- Fix typos. At most 60 words. Answer with the instruction only: no quotes, no preface.
+- Keep exactly what the client wrote: do not add length, shape, shade, texture or any other \
+detail they did not mention, and do not drop or soften any (dark stays dark, light stays \
+light, short stays short).
+- Name a style or a colour with its standard English salon term and nothing more.
+- Do not describe the person, face or background.
+- Fix obvious typos. Answer with the instruction only: no quotes, no preface, no explanation.
 
 Examples:
-Кроп -> Change the hairstyle to a short textured crop haircut: short faded sides, choppy \
-textured hair on top about 3-5 cm long, and a short straight fringe falling forward onto the \
-forehead.
-Черные волосы -> Recolour the hair to natural jet black with a soft glossy shine, keeping the \
-current haircut, length and texture.
-Каре блонд -> Change the hairstyle to a chin-length classic bob with a straight blunt cut, \
-coloured cool platinum blonde."""
+Кроп -> Change the hairstyle to a crop haircut.
+Черные волосы -> Change the hair colour to black.
+Тёмный цвет волос -> Change the hair colour to dark.
+Светлее -> Make the hair colour lighter.
+Каре блонд -> Change the hairstyle to a blonde bob haircut.
+Челка и розовый цвет -> Add a fringe and change the hair colour to pink."""
+
+
+def is_faithful(original: str, rewritten: str) -> bool:
+    """False when ``rewritten`` is much longer than ``original``: it was embellished."""
+    allowed = len(original.split()) * _WORDS_FACTOR + _WORDS_SLACK
+    return len(rewritten.split()) <= allowed
 
 
 class PromptRewriter(Protocol):
-    def rewrite(self, prompt: str, references: int) -> str | None:
-        """An English edit instruction, or ``None`` when rewriting is not possible."""
+    def rewrite(self, prompt: str) -> str | None:
+        """An English translation of ``prompt``, or ``None`` when it cannot be trusted."""
         ...
 
 
@@ -60,15 +72,14 @@ class CloudflarePromptRewriter:
         self._headers = {"Authorization": f"Bearer {api_token}"}
         self._http = httpx.Client(timeout=timeout)
 
-    def rewrite(self, prompt: str, references: int) -> str | None:
-        user = prompt if not references else f"{prompt}\n(reference images provided: {references})"
+    def rewrite(self, prompt: str) -> str | None:
         payload = {
             "messages": [
                 {"role": "system", "content": SYSTEM_PROMPT},
-                {"role": "user", "content": user},
+                {"role": "user", "content": prompt},
             ],
-            "max_tokens": 200,
-            "temperature": 0.2,
+            "max_tokens": 120,
+            "temperature": 0,
         }
         try:
             resp = self._http.post(self._url, headers=self._headers, json=payload)
@@ -77,8 +88,13 @@ class CloudflarePromptRewriter:
         except (httpx.HTTPError, httpx.InvalidURL, ValueError, KeyError, TypeError) as exc:
             log.warning("ai.prompt_rewrite_failed", error=str(exc))
             return None
-        text = " ".join(text.split()).strip("\"'` ")
-        return text[:MAX_OUTPUT] or None
+        text = " ".join(text.split()).strip("\"'` ")[:MAX_OUTPUT]
+        if not text:
+            return None
+        if not is_faithful(prompt, text):
+            log.warning("ai.prompt_rewrite_unfaithful", original=prompt, rewritten=text)
+            return None
+        return text
 
 
 def build_rewriter() -> PromptRewriter | None:

@@ -1,5 +1,12 @@
 """AI Result: visualise the outcome of a service from a text prompt and/or the client's photo.
 
+The model does ONLY what the client asked for:
+
+* text alone -> an image of exactly those words (translated, never embellished);
+* a photo -> that photo with only the requested change; every reference photo carries an
+  explicit list of the elements to take from it, and ``guard`` restores the rest of the
+  client's photo pixel for pixel wherever the element can be located.
+
 * flow: upload a photo (presigned) -> queue a generation -> poll the result; no live stream;
 * needs an active customer subscription (Stripe; status mirrored from webhooks);
 * quotas (A.15: 70 / month, plus a daily cap) are checked under a row lock;
@@ -11,6 +18,7 @@ from __future__ import annotations
 
 import re
 import uuid
+from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Annotated, Any
 
@@ -20,6 +28,7 @@ from core.config import settings
 from database.repositories.ai import QuotaExceeded
 from services.exceptions import (
     ConflictError,
+    ExternalServiceError,
     NotFoundError,
     PaymentRequiredError,
     QuotaExceededError,
@@ -31,6 +40,8 @@ from services.storage.convert import conform_image, image_size
 from services.storage.images import sniff_image_type
 from services.storage.service import StorageService, new_upload, validate_uploaded_image
 
+from .elements import ELEMENTS, Element, phrase_list
+from .guard import RegionParser, enforce
 from .provider import FallbackProvider, ImageProvider, PromptRejected
 from .rewriter import PromptRewriter
 
@@ -40,29 +51,43 @@ MAX_ATTEMPTS = 3
 # FLUX.2 takes four input images in all: the client's photo plus three references.
 MAX_REFERENCES = 3
 MIN_PROMPT = 3
-# What the model is asked for when the client gave reference photos but no words.
-REFERENCE_ONLY_PROMPT = "the hairstyle, hair colour and look from the reference images"
 STALE_RUNNING = timedelta(minutes=10)
 # A deliberately small first line of defence; the provider has its own safety system.
 _BLOCKED = re.compile(r"\b(nude|naked|nsfw|porn|gore|child\s*abuse)\b", re.IGNORECASE)
 
 
+class ReferenceInput(BaseModel):
+    """An extra photo and exactly which elements of it to take: nothing else is copied."""
+
+    storage_key: Annotated[str, StringConstraints(max_length=500)]
+    take: list[Element] = Field(min_length=1, max_length=len(ELEMENTS))
+
+    @model_validator(mode="after")
+    def _unique(self) -> ReferenceInput:
+        self.take = list(dict.fromkeys(self.take))
+        return self
+
+
 class GenerationCreate(BaseModel):
-    # Optional with reference photos: the look then comes from them (see ``_check_prompt``).
+    # Optional when a reference says what to take from it (see ``_check_request``).
     prompt: str = Field(default="", max_length=1000)
     service_id: str | None = None
+    # Without a photo the request is plain text-to-image.
     source_storage_key: str | None = Field(default=None, max_length=500)
-    # Extra photos to take the look from (a haircut, a colour); the client's photo stays the base.
-    reference_storage_keys: list[Annotated[str, StringConstraints(max_length=500)]] = Field(
-        default_factory=list, max_length=MAX_REFERENCES
-    )
+    # Extra photos to take one element each from; the client's photo stays the base.
+    references: list[ReferenceInput] = Field(default_factory=list, max_length=MAX_REFERENCES)
+    # What the words are about, when the client knows: lets the rest of the photo be locked.
+    elements: list[Element] = Field(default_factory=list, max_length=len(ELEMENTS))
     # Required when a photo is used (biometric data).
     consent_photo_processing: bool = False
 
     @model_validator(mode="after")
-    def _check_prompt(self) -> GenerationCreate:
-        if not self.reference_storage_keys and len(self.prompt.strip()) < MIN_PROMPT:
+    def _check_request(self) -> GenerationCreate:
+        if not self.references and len(self.prompt.strip()) < MIN_PROMPT:
             raise ValueError(f"Describe the look in at least {MIN_PROMPT} characters")
+        if not self.source_storage_key and (self.references or self.elements):
+            raise ValueError("Reference photos and elements need your own photo")
+        self.elements = list(dict.fromkeys(self.elements))
         return self
 
 
@@ -75,28 +100,51 @@ class Generation(BaseModel):
     created_at: datetime
 
 
-def compose_prompt(prompt: str, has_photo: bool, references: int) -> str:
-    """Wrap the client's words so the model edits ONLY what they asked for.
+def compose_prompt(
+    prompt: str,
+    has_photo: bool,
+    takes: Sequence[Sequence[str]] = (),
+    elements: Sequence[str] = (),
+) -> str:
+    """Wrap the client's words so the model changes ONLY what they asked for.
 
     Without a photo it is plain text-to-image, so the words go as they are. With a photo the
-    model is told to keep every other detail of it unchanged; with reference photos, which
-    input is the client and which ones only show the wanted look.
+    model is told to keep every other detail of it unchanged; ``takes`` holds, per reference
+    photo (image 2, 3, ...), the elements to copy from it and nothing more.
     """
     if not has_photo:
         return prompt
+    changes = [prompt.strip()] if prompt.strip() else []
+    for number, wanted in enumerate(takes, start=2):
+        changes.append(f"from image {number} take only the {phrase_list(wanted)}")
     # Kept short on purpose: a long preservation list drowns the one change a small model
     # has to make, and it then hands back the photo nearly untouched.
     lines = [
-        f"Edit the photo. Change ONLY this: {prompt}",
+        f"Edit the photo. Change ONLY this: {'; '.join(changes)}",
         "Keep everything else exactly as in the original photo: the same person, face, "
         "expression, pose, clothing, background, lighting and framing.",
     ]
-    if references:
+    if elements:
+        lines.insert(1, f"Only the {phrase_list(elements)} may change.")
+    if takes:
         lines.append(
             "The first image is the client's photo to edit. The other images are references "
-            "only: take from them just the requested change, never the person, face or background."
+            "only: copy from them just what is listed above, never the person, face or "
+            "background."
         )
     return "\n\n".join(lines)
+
+
+def guard_elements(prompt: str, elements: Sequence[str], takes: Sequence[Sequence[str]]) -> list[str]:
+    """The elements the whole request is about, or ``[]`` when that is not fully known.
+
+    Free words alone say nothing about which part of the photo they touch; locking the photo
+    to the reference elements would then undo whatever else the words asked for.
+    """
+    if prompt.strip() and not elements:
+        return []
+    merged = [*elements, *(item for wanted in takes for item in wanted)]
+    return list(dict.fromkeys(merged))
 
 
 class AiService:
@@ -107,12 +155,14 @@ class AiService:
         storage: StorageService,
         provider: ImageProvider,
         rewriter: PromptRewriter | None = None,
+        region_parser: RegionParser | None = None,
     ) -> None:
         self._store = store
         self._gateway = gateway
         self._storage = storage
         self._provider = provider
         self._rewriter = rewriter
+        self._region_parser = region_parser
 
     # --- subscription (Stripe Checkout, status from webhooks) ---
     def subscription_checkout(self, customer_id: str) -> str:
@@ -188,17 +238,19 @@ class AiService:
             raise PaymentRequiredError("An active AI subscription is required")
         if _BLOCKED.search(data.prompt):
             raise ValidationError("This prompt is not allowed")
-        if not data.source_storage_key:
-            raise ValidationError("Upload a photo first")
-        if not data.consent_photo_processing:
-            raise ValidationError("Consent to process the photo is required")
         prefix = f"ai-src/{customer_id}/"
-        references = list(dict.fromkeys(data.reference_storage_keys))
-        if data.source_storage_key in references:
-            raise ValidationError("A reference photo must differ from the main photo")
-        validate_uploaded_image(self._storage, data.source_storage_key, prefix)
-        for key in references:
-            validate_uploaded_image(self._storage, key, prefix)
+        references = list(data.references)
+        keys = [item.storage_key for item in references]
+        if data.source_storage_key:
+            if not data.consent_photo_processing:
+                raise ValidationError("Consent to process the photo is required")
+            if len(set(keys)) != len(keys):
+                raise ValidationError("Each reference photo can be added only once")
+            if data.source_storage_key in keys:
+                raise ValidationError("A reference photo must differ from the main photo")
+            validate_uploaded_image(self._storage, data.source_storage_key, prefix)
+            for key in keys:
+                validate_uploaded_image(self._storage, key, prefix)
         # The cap protects the free allowance only: with a local GPU / paid provider behind it
         # the job is accepted and the worker skips the exhausted free tier.
         if self._free_tier_exhausted() and not self._has_non_free_provider():
@@ -209,7 +261,9 @@ class AiService:
                 uuid.UUID(data.service_id) if data.service_id else None,
                 data.prompt.strip(),
                 data.source_storage_key,
-                references,
+                keys,
+                [item.take for item in references],
+                data.elements,
                 settings.ai_daily_quota,
                 settings.ai_monthly_quota,
                 datetime.now(UTC),
@@ -231,18 +285,39 @@ class AiService:
             return self._provider.has_non_free
         return not getattr(self._provider, "free_tier", False)
 
-    def _generate(self, prompt: str, source: bytes | None, references: list[bytes]):
-        # The client's words are stored as typed; only the model sees the rewritten form.
-        if not prompt.strip():
-            prompt = REFERENCE_ONLY_PROMPT
-        elif self._rewriter is not None:
-            rewritten = self._rewriter.rewrite(prompt, len(references))
+    def _generate(
+        self,
+        prompt: str,
+        source: bytes | None,
+        references: list[bytes],
+        takes: Sequence[Sequence[str]] = (),
+        elements: Sequence[str] = (),
+    ):
+        # The client's words are stored as typed; only the model sees the translated form.
+        if prompt.strip() and self._rewriter is not None:
+            rewritten = self._rewriter.rewrite(prompt)
             log.info("ai.prompt_rewritten", original=prompt, rewritten=rewritten)
             prompt = rewritten or prompt
-        prompt = compose_prompt(prompt, source is not None, len(references))
+        prompt = compose_prompt(prompt, source is not None, takes, elements)
         if isinstance(self._provider, FallbackProvider) and self._free_tier_exhausted():
             return self._provider.generate(prompt, source, references, skip_free=True)
         return self._provider.generate(prompt, source, references)
+
+    def _guard(self, source: bytes, result: bytes, elements: Sequence[str]) -> bytes:
+        """Restore everything outside the requested elements from the client's photo."""
+        if self._region_parser is None or not elements:
+            return result
+        try:
+            guarded = enforce(source, result, elements, self._region_parser)
+        except ExternalServiceError as exc:
+            if settings.ai_guard_required:
+                raise
+            log.warning("ai.guard_unavailable", error=str(exc))
+            return result
+        if guarded is None:
+            log.info("ai.guard_skipped", elements=list(elements))
+            return result
+        return guarded
 
     def get(self, customer_id: str, generation_id: str) -> Generation:
         try:
@@ -268,11 +343,18 @@ class AiService:
             if job["source_storage_key"]:
                 source = self._storage.get(job["source_storage_key"])
             references = [self._storage.get(key) for key in reference_keys]
-            image = self._generate(job["prompt"], source, references)
+            takes = job.get("reference_takes") or []
+            elements = job.get("elements") or []
+            image = self._generate(job["prompt"], source, references, takes, elements)
+            result = image.data
+            if source is not None:
+                result = self._guard(
+                    source, result, guard_elements(job["prompt"], elements, takes)
+                )
             # The result replaces the client's photo one to one: same format, same pixel size.
             # (Providers differ: Cloudflare answers JPEG, OpenAI PNG, at their own resolution.)
             data = conform_image(
-                image.data,
+                result,
                 content_type=sniff_image_type(source) if source else None,
                 size=image_size(source) if source else None,
             )
