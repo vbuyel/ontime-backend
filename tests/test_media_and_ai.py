@@ -346,7 +346,7 @@ def test_cloudflare_provider_sends_photo_and_decodes(monkeypatch):
 
     from services.ai.provider import CloudflareImageProvider
 
-    seen = {}
+    seen: dict[str, str | bytes] = {}
 
     def handler(request: httpx.Request) -> httpx.Response:
         seen["url"] = str(request.url)
@@ -358,9 +358,13 @@ def test_cloudflare_provider_sends_photo_and_decodes(monkeypatch):
     provider._http = httpx.Client(transport=httpx.MockTransport(handler))
     image = provider.generate("short bob", b"JPEGDATA")
     assert image.data.startswith(b"\x89PNG")
-    assert seen["url"].endswith("/accounts/acc/ai/run/@cf/black-forest-labs/flux-2-klein-4b")
+    assert isinstance(seen["url"], str) and seen["url"].endswith(
+        "/accounts/acc/ai/run/@cf/black-forest-labs/flux-2-klein-4b"
+    )
     assert seen["auth"] == "Bearer tok"
-    assert b'name="input_image_0"' in seen["body"] and b"JPEGDATA" in seen["body"]
+    body = seen["body"]
+    assert isinstance(body, bytes)
+    assert b'name="input_image_0"' in body and b"JPEGDATA" in body
 
 
 def test_cloudflare_provider_error_mapping():

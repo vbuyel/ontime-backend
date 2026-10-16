@@ -17,6 +17,7 @@ def _encode(size: tuple[int, int], fmt: str) -> bytes:
 
 def _format(data: bytes) -> str:
     with Image.open(io.BytesIO(data)) as img:
+        assert img.format is not None
         return img.format
 
 
@@ -34,7 +35,9 @@ def test_jpeg_result_becomes_png_when_the_photo_was_png():
 
 def test_same_height_as_the_photo():
     out = conform_image(_encode((1024, 768), "JPEG"), content_type="image/jpeg", size=(1280, 960))
-    assert image_size(out)[1] == 960
+    size = image_size(out)
+    assert size is not None
+    assert size[1] == 960
 
 
 def test_huge_photo_is_capped_but_keeps_its_aspect_ratio():
