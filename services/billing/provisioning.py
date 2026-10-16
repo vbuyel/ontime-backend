@@ -82,7 +82,7 @@ def _trial_fields(organization_id: uuid.UUID) -> dict[str, Any]:
     return {
         "organization_id": organization_id,
         "status": "trialing",
-        # Kept for the existing column. Billing is per master and per service, not a seat cap.
+        # Legacy column. The plan (plan_personnel / plan_services) is chosen by the admin.
         "included_personnel": 0,
         "trial_end": trial_end,
     }

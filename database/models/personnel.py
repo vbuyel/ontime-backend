@@ -41,6 +41,9 @@ class PersonnelRow(Base):
     )
     name: Mapped[str] = mapped_column(String(200), nullable=False)
     bio: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    # Optional. Seen by the organization's admin only; the master is invited to their bookings
+    # in the business Google Calendar at this address.
+    email: Mapped[str | None] = mapped_column(String(320), nullable=True)
     # Denormalised review aggregates, recomputed in the transaction of every review change.
     rating_avg: Mapped[Decimal] = mapped_column(
         Numeric(3, 2), nullable=False, default=0, server_default=text("0")

@@ -30,6 +30,12 @@ class AbstractBillingService(BaseService):
     def add_payment_method_session(self, organization_id: str) -> str:
         """A Stripe Checkout (setup mode) URL: card data never touches this backend."""
 
+    @abstractmethod
+    def change_plan(
+        self, organization_id: str, personnel: int, services: int, now: datetime | None = None
+    ) -> dict[str, Any]:
+        """Fix how many masters and services the organization pays for; once a month."""
+
 
 class AbstractConnectService(BaseService):
     """Stripe Connect onboarding of a business (it receives prepaid visits)."""
@@ -56,7 +62,7 @@ class AbstractOverdueProcessor(BaseService):
 
 
 class AbstractStripePlan(ABC):
-    """The organization's price: a base fee plus one per master and per service."""
+    """The organization's price: a base fee plus one per master and per service of its plan."""
 
     @abstractmethod
     def ready(self) -> bool:

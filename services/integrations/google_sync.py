@@ -3,6 +3,9 @@
 Event ids are derived from ``(booking, calendar)``, so a redelivery is harmless: an
 insert answering 409 becomes a patch, a delete answering 404/410 is success.
 A.12: the admin's calendar shows the bookings of every master; a master's only their own.
+A master with an e-mail is a guest of their bookings in the admin's calendar, so the bookings
+also land in the master's own Google Calendar — unless the master connected that calendar
+themselves (then it is synced directly, and a guest copy would be a duplicate).
 """
 from __future__ import annotations
 
@@ -61,29 +64,38 @@ class GoogleCalendarSync(EventHandlingService):
         tokens = self._store.list_for_booking(
             uuid.UUID(booking.organization_id), uuid.UUID(booking.personnel_id)
         )
+        own_calendar = any(t.personnel_id is not None for t in tokens)
+        guest = None if own_calendar else self._labels.master_email(booking)
         for token in tokens:
-            self._sync(token, booking, event.name)
+            self._sync(token, booking, event.name, guest if token.personnel_id is None else None)
 
-    def _sync(self, token: GoogleTokenRecord, booking: Booking, event_name: str) -> None:
+    def _sync(
+        self, token: GoogleTokenRecord, booking: Booking, event_name: str, guest: str | None
+    ) -> None:
         event_id = event_id_for(booking.id, token.id)
         # A revoked grant was already disconnected (and the user told) by the keeper.
         with contextlib.suppress(InvalidGrant):
             self._tokens.call(
-                token, lambda access: self._apply(access, event_id, booking, event_name)
+                token, lambda access: self._apply(access, event_id, booking, event_name, guest)
             )
 
-    def _apply(self, access: str, event_id: str, booking: Booking, event_name: str) -> None:
+    def _apply(
+        self, access: str, event_id: str, booking: Booking, event_name: str, guest: str | None
+    ) -> None:
+        notify = guest is not None
         if event_name in REMOVING_EVENTS:
-            self._api.delete_event(access, event_id)
+            self._api.delete_event(access, event_id, notify)
             return
         if booking.status.value != "confirmed":
             return  # e.g. a stale "confirmed" event for a booking that was cancelled since
         body = self._labels.event_body(booking)
+        if guest:
+            body["attendees"] = [{"email": guest}]
         if event_name == "booking.rescheduled":
-            if not self._api.patch_event(access, event_id, body):
-                self._api.insert_event(access, {"id": event_id, **body})
-        elif not self._api.insert_event(access, {"id": event_id, **body}):
-            self._api.patch_event(access, event_id, body)
+            if not self._api.patch_event(access, event_id, body, notify):
+                self._api.insert_event(access, {"id": event_id, **body}, notify)
+        elif not self._api.insert_event(access, {"id": event_id, **body}, notify):
+            self._api.patch_event(access, event_id, body, notify)
 
 
 class GoogleEventLabels:
@@ -107,6 +119,12 @@ class GoogleEventLabels:
             "start": {"dateTime": booking.start.astimezone(UTC).isoformat(), "timeZone": "UTC"},
             "end": {"dateTime": booking.end.astimezone(UTC).isoformat(), "timeZone": "UTC"},
         }
+
+    def master_email(self, booking: Booking) -> str | None:
+        try:
+            return self._personnel.get(booking.personnel_id, include_deleted=True).email
+        except DomainError:
+            return None
 
     def _names(self, booking: Booking) -> tuple[str, str, str]:
         try:

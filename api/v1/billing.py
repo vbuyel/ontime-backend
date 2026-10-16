@@ -10,7 +10,7 @@ from datetime import datetime
 from decimal import Decimal
 
 from fastapi import APIRouter, Depends
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from api.dependencies import get_billing_service, get_connect_service
 from api.guards import ADMIN, require_role, tenant_id
@@ -21,7 +21,11 @@ router = APIRouter(prefix="/billing", tags=["billing"])
 
 
 class SubscriptionStatusResponse(BaseModel):
-    """Monthly bill is ``$20 + $5 × masters + $1 × services``.
+    """Monthly bill is ``$15 + $3 × plan masters + $0.50 × plan services``.
+
+    The plan is fixed: ``personnel_count`` / ``service_count`` are its limits, ``used_*`` what is
+    in use. It can be changed once per subscription month (``plan_change_available``,
+    ``next_plan_change_at``); the first choice is free.
 
     Overdue scale: 0-6 days +20 %, 7-13 +40 %, 14-27 +60 %, 28+ the organization is deleted.
     """
@@ -38,6 +42,11 @@ class SubscriptionStatusResponse(BaseModel):
     service_unit_amount: Decimal
     service_amount: Decimal
     monthly_amount: Decimal
+    plan_chosen: bool
+    used_personnel: int
+    used_services: int
+    plan_change_available: bool
+    next_plan_change_at: datetime | None
     trial_end: datetime | None
     current_period_end: datetime | None
     is_overdue: bool
@@ -62,6 +71,11 @@ class InvoiceResponse(BaseModel):
     hosted_invoice_url: str | None
 
 
+class PlanRequest(BaseModel):
+    personnel: int = Field(ge=0, le=1000)
+    services: int = Field(ge=0, le=10000)
+
+
 class UrlResponse(BaseModel):
     url: str
 
@@ -78,6 +92,19 @@ def get_subscription_status(
     service: AbstractBillingService = Depends(get_billing_service),
 ) -> dict:
     return service.subscription_status(tenant_id(user))
+
+
+@router.put("/plan", response_model=SubscriptionStatusResponse)
+def change_plan(
+    body: PlanRequest,
+    user: CurrentUser = Depends(require_role(ADMIN)),
+    service: AbstractBillingService = Depends(get_billing_service),
+) -> dict:
+    """Fix how many masters and services the organization pays for.
+
+    409 when the plan is below what is in use or was already changed this subscription month.
+    """
+    return service.change_plan(tenant_id(user), body.personnel, body.services)
 
 
 @router.get("/invoices", response_model=list[InvoiceResponse])

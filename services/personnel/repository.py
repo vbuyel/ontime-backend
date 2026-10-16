@@ -26,6 +26,7 @@ class AbstractPersonnelRepository(BaseRepository):
         service_ids: set[uuid.UUID],
         work_start: time,
         work_end: time,
+        email: str | None = None,
     ) -> PersonnelRecord:
         ...
 
@@ -48,7 +49,7 @@ class AbstractPersonnelRepository(BaseRepository):
 
     @abstractmethod
     def update(self, personnel_id: uuid.UUID, changes: dict[str, Any]) -> PersonnelRecord | None:
-        """Partial update of name / bio; ``None`` for an unknown or deleted master."""
+        """Partial update of name / bio / email; ``None`` for an unknown or deleted master."""
 
     @abstractmethod
     def soft_delete(self, personnel_id: uuid.UUID) -> bool:

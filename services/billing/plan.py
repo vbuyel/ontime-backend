@@ -27,10 +27,11 @@ class StripePlan(AbstractStripePlan):
         )
 
     def quote(self, organization_id: uuid.UUID) -> dict[str, Decimal | int | str]:
-        return organization_quote(
-            self._store.count_personnel(organization_id),
-            self._store.count_services(organization_id),
-        )
+        """The fixed plan's bill; administrator only until a plan is chosen."""
+        sub = self._store.get_subscription(organization_id)
+        personnel = sub.plan_personnel if sub else None
+        services = sub.plan_services if sub else None
+        return organization_quote(personnel or 0, services or 0)
 
     def items(self, organization_id: uuid.UUID) -> list[dict[str, Any]]:
         quote = self.quote(organization_id)

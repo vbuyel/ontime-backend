@@ -153,10 +153,10 @@ There is no public `POST /organizations`. A business is created only by `POST /a
 
 | Method | Path | Who |
 | --- | --- | --- |
-| `POST` | `/personnel` | `admin` |
+| `POST` | `/personnel` | `admin`. Optional `email`: the master is invited to each of their bookings in the business Google Calendar (skipped when the master connected their own calendar). |
 | `GET` | `/personnel` | Public, same `organization_id` rule as services |
-| `GET` | `/personnel/{id}` | Public. Includes `rating_avg` and `rating_count`. |
-| `PATCH` | `/personnel/{id}` | `admin`. `name`, `bio`. |
+| `GET` | `/personnel/{id}` | Public. Includes `rating_avg` and `rating_count`. `email` is `null` unless the caller is the organization's admin (same for the listing). |
+| `PATCH` | `/personnel/{id}` | `admin`. `name`, `bio`, `email` (`null` removes it). |
 | `DELETE` | `/personnel/{id}` | `admin`. 409 while live future bookings exist. Disables the staff account. |
 | `PUT` | `/personnel/{id}/services` | `admin`. `{"service_ids":[...]}` replaces the set. 409 if a removed service still has live future bookings. |
 | `DELETE` | `/personnel/{id}/services/{service_id}` | `admin` |
@@ -315,7 +315,8 @@ The client pays separately: the platform fee (ПС) once per booked service, in 
 
 | Method | Path | Result |
 | --- | --- | --- |
-| `GET` | `/billing/subscription` | `status` (`trialing`, `active`, `past_due`, `unpaid`, `canceled`), `base_amount`, `personnel_count` / `personnel_unit_amount` / `personnel_amount`, `service_count` / `service_unit_amount` / `service_amount`, `monthly_amount`, `currency` (`USD`), trial end, overdue days, penalty. Overdue scale: 0–6 days +20%, 7–13 +40%, 14–27 +60%, 28+ the organization is deleted. |
+| `GET` | `/billing/subscription` | `status` (`trialing`, `active`, `past_due`, `unpaid`, `canceled`), `base_amount`, `personnel_count` / `personnel_unit_amount` / `personnel_amount`, `service_count` / `service_unit_amount` / `service_amount` (the plan, not usage), `monthly_amount`, `currency` (`USD`), `plan_chosen`, `used_personnel` / `used_services`, `plan_change_available`, `next_plan_change_at`, trial end, overdue days, penalty. Overdue scale: 0–6 days +20%, 7–13 +40%, 14–27 +60%, 28+ the organization is deleted. |
+| `PUT` | `/billing/plan` | `{personnel, services}` — the fixed plan; returns the subscription. Once per subscription month (months run from the end of the trial); the first choice is free. 409 below what is in use or when this month's change is spent. |
 | `GET` | `/billing/invoices` | List, not a cursor page. |
 | `POST` | `/billing/invoices/{id}/pay` | Charges the default payment method. |
 | `POST` | `/billing/payment-method` | 201 `{url}` — Stripe Checkout in setup mode. |

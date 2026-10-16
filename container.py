@@ -58,11 +58,11 @@ from services.availability import AvailabilityService
 from services.billing.admin_notices import AdminNotifier
 from services.billing.connect import ConnectService
 from services.billing.guard import SubscriptionBookingGuard
+from services.billing.limits import SubscriptionPlanLimits
 from services.billing.overdue import OverdueProcessor
 from services.billing.plan import StripePlan
 from services.billing.provisioning import SubscriptionProvisioner
 from services.billing.service import BillingService
-from services.billing.usage import UsageSynchronizer
 from services.billing.webhooks import BillingWebhookConsumer
 from services.bookings import (
     BookingCatalog,
@@ -239,10 +239,10 @@ class ServiceWiring:
     def _scheduling(self) -> None:
         r = self._r
         self.plan = StripePlan(r.billing, self._a.gateway)
-        usage = UsageSynchronizer(r.billing, self._a.gateway, self.plan)
+        limits = SubscriptionPlanLimits(r.billing)
         self.organizations = OrganizationService(r.organizations)
-        self.catalog = CatalogService(self.organizations, r.services, usage)
-        self.personnel = PersonnelService(self.organizations, r.personnel, usage)
+        self.catalog = CatalogService(self.organizations, r.services, limits)
+        self.personnel = PersonnelService(self.organizations, r.personnel, limits)
         self.customers = CustomerService(r.customers)
         self.queue = MessageQueue(r.notifications)
         self.google_tokens = GoogleTokenKeeper(r.google, self._a.google_api, self.queue)

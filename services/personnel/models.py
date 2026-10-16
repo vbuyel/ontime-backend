@@ -2,16 +2,22 @@
 from __future__ import annotations
 
 from datetime import date, time
+from typing import Annotated
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import AfterValidator, BaseModel, EmailStr, Field, model_validator
 
 from services.shared.patch import PatchModel
 from services.shared.types import UUIDStr
+
+# Same rule as account e-mails (services.auth.passwords); not imported from there: import cycle.
+MasterEmail = Annotated[EmailStr, AfterValidator(lambda value: value.strip().lower())]
 
 
 class PersonnelCreate(BaseModel):
     organization_id: UUIDStr
     name: str = Field(min_length=1)
+    # Optional; the master's own Google Calendar gets their bookings through it.
+    email: MasterEmail | None = None
     service_ids: set[UUIDStr]
     work_start: time = time(9, 0)
     work_end: time = time(17, 0)
@@ -33,8 +39,11 @@ class Personnel(PersonnelCreate):
 class PersonnelUpdate(PatchModel):
     """``PATCH /personnel/{id}``."""
 
+    nullable_fields = frozenset({"email"})
+
     name: str | None = Field(default=None, min_length=1, max_length=200)
     bio: str | None = Field(default=None, max_length=2000)
+    email: MasterEmail | None = None
 
 
 class PersonnelServicesReplace(BaseModel):

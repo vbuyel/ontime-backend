@@ -50,6 +50,13 @@ def _own_personnel(
     return member.id
 
 
+def _as_seen_by(person: Personnel, user: CurrentUser | None) -> Personnel:
+    """The master's e-mail is for the organization's admin only (the listing is public)."""
+    if user is not None and user.role == ADMIN and user.organization_id == person.organization_id:
+        return person
+    return person.model_copy(update={"email": None})
+
+
 @router.post("", response_model=Personnel, status_code=201)
 def create_personnel(
     data: PersonnelCreate,
@@ -72,15 +79,17 @@ def list_personnel(
     org = str(organization_id) if organization_id else None
     if user is not None and user.organization_id is not None:
         org = user.organization_id
-    return service.list_all(organization_id=org, cursor=cursor, limit=limit)
+    page = service.list_all(organization_id=org, cursor=cursor, limit=limit)
+    return page.model_copy(update={"items": [_as_seen_by(p, user) for p in page.items]})
 
 
 @router.get("/{personnel_id}", response_model=Personnel)
 def get_personnel(
     personnel_id: uuid.UUID,
+    user: CurrentUser | None = Depends(get_optional_user),
     service: AbstractPersonnelService = Depends(get_personnel_service),
 ) -> Personnel:
-    return service.get(str(personnel_id))
+    return _as_seen_by(service.get(str(personnel_id)), user)
 
 
 @router.patch("/{personnel_id}", response_model=Personnel)
@@ -90,7 +99,7 @@ def update_personnel(
     user: CurrentUser = Depends(require_role(ADMIN)),
     service: AbstractPersonnelService = Depends(get_personnel_service),
 ) -> Personnel:
-    """Partial update of the master's name / bio."""
+    """Partial update of the master's name / bio / e-mail (``null`` removes the e-mail)."""
     pid = _own_personnel(service, user, personnel_id)
     return service.update(pid, data.changes())
 

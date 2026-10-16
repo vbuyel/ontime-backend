@@ -58,6 +58,9 @@ class SubscriptionRow(Base):
             name="ck_subscriptions_status",
         ),
         CheckConstraint("included_personnel >= 0", name="ck_subscriptions_limit"),
+        CheckConstraint(
+            "plan_personnel >= 0 AND plan_services >= 0", name="ck_subscriptions_plan"
+        ),
         Index("ix_subscriptions_customer", "stripe_customer_id"),
     )
 
@@ -71,8 +74,14 @@ class SubscriptionRow(Base):
     )
     status: Mapped[str] = mapped_column(String(20), nullable=False)
     tier: Mapped[str] = mapped_column(String(40), nullable=False, default="standard")
-    # Legacy column. The bill is $20 + $5 per master + $1 per service, not a seat cap.
+    # Legacy column. The limits are ``plan_personnel`` and ``plan_services``.
     included_personnel: Mapped[int] = mapped_column(Integer, nullable=False)
+    # The fixed plan: how many masters and services the organization pays for.
+    # NULL until the admin chooses it; nothing can be added before that.
+    plan_personnel: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    plan_services: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # Last paid-for change; the first choice leaves it NULL. One change per subscription month.
+    plan_changed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     trial_end: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     current_period_end: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True

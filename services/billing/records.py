@@ -21,6 +21,10 @@ class SubscriptionRecord(BaseRecord):
     trial_end: datetime | None
     current_period_end: datetime | None
     past_due_since: datetime | None
+    plan_personnel: int | None
+    plan_services: int | None
+    plan_changed_at: datetime | None
+    created_at: datetime
 
 
 @dataclass(frozen=True, kw_only=True)

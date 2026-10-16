@@ -8,7 +8,7 @@ from services.catalog.base import AbstractCatalogService
 from services.exceptions import NotFoundError
 from services.organizations.base import AbstractOrganizationService
 from services.pagination import DEFAULT_LIMIT, Page
-from services.shared.usage_listener import IgnoreUsage, UsageListener
+from services.shared.plan_limits import NoLimits, PlanLimits
 
 from .models import OfferedService, ServiceCreate
 from .records import NewService, ServiceRecord
@@ -25,16 +25,17 @@ class CatalogService(AbstractCatalogService):
         self,
         organizations: AbstractOrganizationService,
         store: AbstractServiceRepository,
-        usage: UsageListener | None = None,
+        limits: PlanLimits | None = None,
     ) -> None:
         self._orgs = organizations
         self._store = store
-        # Told after a service is added or retired so the monthly bill can follow.
-        self._usage = usage or IgnoreUsage()
+        # The organization's plan caps how many services it may have.
+        self._limits = limits or NoLimits()
 
     def create(self, data: ServiceCreate) -> OfferedService:
         # Validate that the organization exists.
         self._orgs.get(data.organization_id)
+        self._limits.ensure_room(data.organization_id, "service")
         raw = self._store.add(
             NewService(
                 id=uuid.uuid4(),
@@ -45,7 +46,6 @@ class CatalogService(AbstractCatalogService):
                 currency=data.currency,
             )
         )
-        self._notify(data.organization_id)
         return self._to_domain(raw)
 
     def get(self, item_id: str, *, include_deleted: bool = False) -> OfferedService:
@@ -71,17 +71,12 @@ class CatalogService(AbstractCatalogService):
 
     def delete(self, item_id: str) -> None:
         """Retire a service: no new bookings, existing ones (and their history) stay."""
-        existing = self.get(item_id)
         try:
             pk = uuid.UUID(item_id)
         except ValueError:
             raise NotFoundError("Service not found") from None
         if self._store.soft_delete(pk) is None:
             raise NotFoundError("Service not found")
-        self._notify(existing.organization_id)
-
-    def _notify(self, organization_id: str) -> None:
-        self._usage.usage_changed(organization_id)
 
     def list_all(
         self,

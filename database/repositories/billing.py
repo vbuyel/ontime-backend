@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import uuid
+from datetime import datetime
 from typing import Any
 
 from sqlalchemy import select, update
@@ -94,6 +95,33 @@ class SqlBillingRepository(BaseSqlRepository, AbstractBillingRepository):
             s.flush()
             return _sub(row)
 
+    def replace_plan(
+        self,
+        organization_id: uuid.UUID,
+        *,
+        seen_changed_at: datetime | None,
+        seen_personnel: int | None,
+        personnel: int | None,
+        services: int | None,
+        changed_at: datetime | None,
+    ) -> SubscriptionRecord | None:
+        """Write the plan only if it is still the one that was read; ``None`` otherwise."""
+        with self._transaction() as s:
+            row = s.execute(
+                select(SubscriptionRow)
+                .where(SubscriptionRow.organization_id == organization_id)
+                .with_for_update()
+            ).scalar_one_or_none()
+            if row is None:
+                return None
+            if row.plan_changed_at != seen_changed_at or row.plan_personnel != seen_personnel:
+                return None
+            row.plan_personnel = personnel
+            row.plan_services = services
+            row.plan_changed_at = changed_at
+            s.flush()
+            return _sub(row)
+
     def list_past_due(self) -> list[SubscriptionRecord]:
         with self._session() as s:
             rows = s.execute(
@@ -116,7 +144,7 @@ class SqlBillingRepository(BaseSqlRepository, AbstractBillingRepository):
             )
 
     def count_services(self, organization_id: uuid.UUID) -> int:
-        """Live catalogue services. A retired service stops costing $1."""
+        """Live catalogue services; a retired one frees its place in the plan."""
         with self._session() as s:
             return len(
                 s.execute(

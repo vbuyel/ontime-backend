@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import uuid
 from abc import abstractmethod
+from datetime import datetime
 from typing import Any
 
 from services.billing.records import BillingOrganizationRecord, InvoiceRecord, SubscriptionRecord
@@ -32,6 +33,19 @@ class AbstractBillingRepository(BaseRepository):
     ) -> SubscriptionRecord | None: ...
 
     @abstractmethod
+    def replace_plan(
+        self,
+        organization_id: uuid.UUID,
+        *,
+        seen_changed_at: datetime | None,
+        seen_personnel: int | None,
+        personnel: int | None,
+        services: int | None,
+        changed_at: datetime | None,
+    ) -> SubscriptionRecord | None:
+        """Write the plan only if it is still the one that was read; ``None`` otherwise."""
+
+    @abstractmethod
     def list_past_due(self) -> list[SubscriptionRecord]: ...
 
     @abstractmethod
@@ -39,7 +53,7 @@ class AbstractBillingRepository(BaseRepository):
 
     @abstractmethod
     def count_services(self, organization_id: uuid.UUID) -> int:
-        """Live catalogue services. A retired service stops costing $1."""
+        """Live catalogue services; a retired one frees its place in the plan."""
 
     @abstractmethod
     def upsert_invoice(self, **fields: Any) -> InvoiceRecord: ...

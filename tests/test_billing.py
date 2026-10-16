@@ -1,8 +1,7 @@
-"""Organization subscription: $20 + $5 per master + $1 per service, and the overdue scale."""
+"""Organization subscription: a fixed plan of masters and services, and the overdue scale."""
 from __future__ import annotations
 
 import uuid
-from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 from decimal import Decimal
 
@@ -67,11 +66,13 @@ def test_registration_starts_a_trial(client, run_worker, booking_setup):
     assert sub["trial_end"] is not None
     assert sub["currency"] == "USD"
     assert Decimal(sub["base_amount"]) == Decimal("15.00")
-    assert sub["personnel_count"] == 1
+    # The bill follows the plan (20 masters, 50 services), not what is in use.
+    assert sub["plan_chosen"] is True
+    assert sub["personnel_count"] == 20 and sub["used_personnel"] == 1
     assert Decimal(sub["personnel_unit_amount"]) == Decimal("3.00")
-    assert sub["service_count"] == 1
+    assert sub["service_count"] == 50 and sub["used_services"] == 1
     assert Decimal(sub["service_unit_amount"]) == Decimal("0.50")
-    assert Decimal(sub["monthly_amount"]) == Decimal("18.50")
+    assert Decimal(sub["monthly_amount"]) == Decimal("100.00")
     assert sub["is_overdue"] is False
     assert sub["penalty_percentage"] == 0
 
@@ -84,19 +85,73 @@ def test_provisioning_with_stripe_creates_customer_and_subscription(
     monkeypatch.setattr(settings, "stripe_org_base_price_id", "price_base")
     monkeypatch.setattr(settings, "stripe_org_personnel_price_id", "price_master")
     monkeypatch.setattr(settings, "stripe_org_service_price_id", "price_service")
-    tenant = make_tenant()
+    tenant = make_tenant(plan=None)
     run_worker()
     sub_call = adapters.gateway.of("create_subscription")[0]
     assert sub_call["trial_days"] == 14
-    # A brand-new business has the administrator only: $20, no masters or services yet.
+    # A brand-new business has not chosen a plan: the administrator only.
     assert sub_call["items"] == [{"price_id": "price_base", "quantity": 1}]
     sub = subscription(client, {"tenant": tenant, "organization": tenant["organization"]})
     assert sub["status"] == "trialing"
+    assert sub["plan_chosen"] is False
     assert Decimal(sub["monthly_amount"]) == Decimal("15.00")
 
 
-def test_adding_a_master_raises_the_bill_and_syncs_stripe(
-    client, run_worker, booking_setup, adapters, monkeypatch, db_execute, db_query
+def add_master(client, tenant, name="Master"):
+    return client.post(
+        "/api/v1/personnel",
+        json={"organization_id": tenant["organization"]["id"], "name": name, "service_ids": []},
+        headers=tenant["headers"],
+    )
+
+
+def add_service(client, tenant, name="Cut"):
+    return client.post(
+        "/api/v1/services",
+        json={"organization_id": tenant["organization"]["id"], "name": name,
+              "duration_minutes": 30, "cost": "10.00", "currency": "BYN"},
+        headers=tenant["headers"],
+    )
+
+
+def put_plan(client, tenant, personnel, services):
+    return client.put("/api/v1/billing/plan", json={"personnel": personnel, "services": services},
+                      headers=tenant["headers"])
+
+
+def test_plan_caps_masters_and_services(client, run_worker, make_tenant):
+    tenant = make_tenant(plan=None)
+    run_worker()
+    blocked = add_master(client, tenant)
+    assert blocked.status_code == 409
+    assert blocked.json()["detail"] == "Choose a plan on the billing page first"
+
+    chosen = put_plan(client, tenant, 2, 1)
+    assert chosen.status_code == 200, chosen.text
+    # The first choice is free: the month's change is still there.
+    assert chosen.json()["plan_change_available"] is True
+    assert Decimal(chosen.json()["monthly_amount"]) == Decimal("21.50")
+
+    first = add_master(client, tenant, "One")
+    assert first.status_code == 201
+    assert add_master(client, tenant, "Two").status_code == 201
+    third = add_master(client, tenant, "Three")
+    assert third.status_code == 409
+    assert third.json()["detail"] == "The plan allows 2 masters; change the plan on the billing page"
+    assert add_service(client, tenant, "A").status_code == 201
+    assert add_service(client, tenant, "B").json()["detail"] == (
+        "The plan allows 1 services; change the plan on the billing page"
+    )
+
+    # Removing a master frees its place; the bill stays the same.
+    assert client.delete(f"/api/v1/personnel/{first.json()['id']}",
+                         headers=tenant["headers"]).status_code == 204
+    assert add_master(client, tenant, "Three").status_code == 201
+    assert Decimal(subscription(client, {"tenant": tenant})["monthly_amount"]) == Decimal("21.50")
+
+
+def test_plan_changes_once_a_month_and_syncs_stripe(
+    client, run_worker, booking_setup, adapters, monkeypatch, db_execute
 ):
     from core.config import settings
 
@@ -105,48 +160,59 @@ def test_adding_a_master_raises_the_bill_and_syncs_stripe(
     monkeypatch.setattr(settings, "stripe_org_personnel_price_id", "price_master")
     monkeypatch.setattr(settings, "stripe_org_service_price_id", "price_service")
     make_billable(client, db_execute, booking_setup)
-    before = subscription(client, booking_setup)
-    assert Decimal(before["monthly_amount"]) == Decimal("18.50")
+    tenant = booking_setup["tenant"]
 
-    shared = client.post(
-        "/api/v1/personnel",
-        json={"organization_id": booking_setup["organization"]["id"], "name": "Taken",
-              "service_ids": [booking_setup["service"]["id"]]},
-        headers=booking_setup["tenant"]["headers"],
+    assert put_plan(client, tenant, 0, 1).json()["detail"] == (
+        "The plan cannot be smaller than the masters and services in use"
     )
-    assert shared.status_code == 409
-
-    resp = client.post(
-        "/api/v1/personnel",
-        json={"organization_id": booking_setup["organization"]["id"], "name": "Extra",
-              "service_ids": []},
-        headers=booking_setup["tenant"]["headers"],
-    )
-    assert resp.status_code == 201, resp.text
-    after = subscription(client, booking_setup)
-    assert after["personnel_count"] == 2
-    assert Decimal(after["personnel_amount"]) == Decimal("6.00")
-    assert Decimal(after["monthly_amount"]) == Decimal("21.50")
-    synced = adapters.gateway.of("sync_subscription_items")
-    assert synced[-1]["items"] == [
+    changed = put_plan(client, tenant, 3, 4)
+    assert changed.status_code == 200, changed.text
+    body = changed.json()
+    assert body["personnel_count"] == 3 and body["service_count"] == 4
+    assert Decimal(body["monthly_amount"]) == Decimal("26.00")
+    assert body["plan_change_available"] is False
+    assert body["next_plan_change_at"] is not None
+    assert adapters.gateway.of("sync_subscription_items")[-1]["items"] == [
         {"price_id": "price_base", "quantity": 1},
-        {"price_id": "price_master", "quantity": 2},
-        {"price_id": "price_service", "quantity": 1},
+        {"price_id": "price_master", "quantity": 3},
+        {"price_id": "price_service", "quantity": 4},
     ]
+    # Asking for the same plan again changes nothing.
+    assert put_plan(client, tenant, 3, 4).status_code == 200
+    again = put_plan(client, tenant, 5, 5)
+    assert again.status_code == 409
+    assert again.json()["detail"] == "The plan can be changed once a month"
 
-    # Two more masters are both allowed: there is no seat cap.
-    payload = {"organization_id": booking_setup["organization"]["id"], "name": "Racer",
-               "service_ids": []}
+    # The next subscription month opens the next change.
+    from datetime import datetime
 
-    def create(_):
-        return client.post("/api/v1/personnel", json=payload,
-                           headers=booking_setup["tenant"]["headers"]).status_code
+    billing = client.app.state.services.billing
+    opens = datetime.fromisoformat(body["next_plan_change_at"])
+    later = billing.change_plan(booking_setup["organization"]["id"], 5, 5, now=opens)
+    assert later["personnel_count"] == 5
+    assert later["plan_change_available"] is False
 
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        codes = sorted(pool.map(create, range(2)))
-    assert codes == [201, 201]
-    assert db_query("SELECT count(*) FROM personnel WHERE organization_id = :o AND deleted_at IS NULL",
-                    o=str(org_id(booking_setup)))[0][0] == 4
+
+def test_plan_stays_when_stripe_rejects_the_change(
+    client, run_worker, booking_setup, adapters, monkeypatch, db_execute
+):
+    from core.config import settings
+    from services.exceptions import ExternalServiceError
+
+    run_worker()
+    monkeypatch.setattr(settings, "stripe_org_base_price_id", "price_base")
+    monkeypatch.setattr(settings, "stripe_org_personnel_price_id", "price_master")
+    monkeypatch.setattr(settings, "stripe_org_service_price_id", "price_service")
+    make_billable(client, db_execute, booking_setup)
+
+    def fail(**_):
+        raise ExternalServiceError("Stripe is down")
+
+    monkeypatch.setattr(adapters.gateway, "sync_subscription_items", fail)
+    assert put_plan(client, booking_setup["tenant"], 3, 4).status_code != 200
+    sub = subscription(client, booking_setup)
+    assert (sub["personnel_count"], sub["service_count"]) == (20, 50)
+    assert sub["plan_change_available"] is True
 
 
 def test_invoice_lifecycle_from_webhooks(client, run_worker, booking_setup, db_execute):

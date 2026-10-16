@@ -67,17 +67,25 @@ class HttpGoogleCalendarApi(GoogleCalendarApi):
         )
 
     # --- events ---------------------------------------------------------
-    def insert_event(self, access_token: str, body: dict[str, Any]) -> bool:
-        resp = self._http.post(EVENTS_URL, json=body, headers=_auth(access_token))
+    def insert_event(
+        self, access_token: str, body: dict[str, Any], notify: bool = False
+    ) -> bool:
+        resp = self._http.post(
+            EVENTS_URL, json=body, params=_updates(notify), headers=_auth(access_token)
+        )
         return _check(resp, "insert", missing_ok=(409,))
 
-    def patch_event(self, access_token: str, event_id: str, body: dict[str, Any]) -> bool:
+    def patch_event(
+        self, access_token: str, event_id: str, body: dict[str, Any], notify: bool = False
+    ) -> bool:
         url = f"{EVENTS_URL}/{event_id}"
-        resp = self._http.patch(url, json=body, headers=_auth(access_token))
+        resp = self._http.patch(url, json=body, params=_updates(notify), headers=_auth(access_token))
         return _check(resp, "patch", missing_ok=(404, 410))
 
-    def delete_event(self, access_token: str, event_id: str) -> None:
-        resp = self._http.delete(f"{EVENTS_URL}/{event_id}", headers=_auth(access_token))
+    def delete_event(self, access_token: str, event_id: str, notify: bool = False) -> None:
+        resp = self._http.delete(
+            f"{EVENTS_URL}/{event_id}", params=_updates(notify), headers=_auth(access_token)
+        )
         _check(resp, "delete", missing_ok=(404, 410))
 
     def list_events(
@@ -101,6 +109,11 @@ class HttpGoogleCalendarApi(GoogleCalendarApi):
         _check(resp, "list")
         body: dict[str, Any] = resp.json()
         return body
+
+
+def _updates(notify: bool) -> dict[str, str]:
+    """Google tells the guests (invitation, new time, cancellation) only when asked to."""
+    return {"sendUpdates": "all" if notify else "none"}
 
 
 def _auth(token: str) -> dict[str, str]:

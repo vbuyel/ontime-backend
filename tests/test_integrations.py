@@ -237,3 +237,72 @@ def test_notification_preferences_opt_out(client, make_customer_user):
     assert resp.status_code == 200
     assert resp.json()["email_enabled"] is False
     assert client.get("/api/v1/notifications/preferences").status_code == 401
+
+
+def set_master_email(client, setup, email) -> None:
+    resp = client.patch(f"/api/v1/personnel/{setup['personnel']['id']}", json={"email": email},
+                        headers=setup["tenant"]["headers"])
+    assert resp.status_code == 200, resp.text
+
+
+def test_master_email_puts_bookings_into_the_masters_calendar(
+    client, run_worker, booking_setup, adapters, monkeypatch
+):
+    enable_google(monkeypatch)
+    connect_google(client, booking_setup["tenant"], adapters)
+    set_master_email(client, booking_setup, "Master@Example.com")
+    booking = book_confirmed(client, booking_setup, run_worker)
+    event = next(iter(adapters.google_api.events.values()))
+    # The business calendar invites the master: Google adds it to the master's own calendar.
+    assert event["attendees"] == [{"email": "master@example.com"}]
+    assert ("insert", True) in adapters.google_api.notified
+
+    client.post(f"/api/v1/bookings/{booking['id']}/cancel", headers=booking_setup["tenant"]["headers"])
+    run_worker()
+    assert adapters.google_api.events == {}
+    assert adapters.google_api.notified[-1] == ("delete", True)
+
+
+def test_master_with_own_calendar_is_not_invited_twice(
+    client, run_worker, booking_setup, adapters, monkeypatch, make_staff
+):
+    enable_google(monkeypatch)
+    connect_google(client, booking_setup["tenant"], adapters)
+    staff = make_staff(booking_setup["tenant"], booking_setup["personnel"])
+    connect_google(client, staff, adapters)
+    set_master_email(client, booking_setup, "master@example.com")
+    book_confirmed(client, booking_setup, run_worker)
+    events = list(adapters.google_api.events.values())
+    assert len(events) == 2  # the business calendar and the master's own one
+    assert all("attendees" not in event for event in events)
+
+
+def test_master_email_is_for_the_admin_only(client, booking_setup, anonymous_client, make_staff):
+    set_master_email(client, booking_setup, "master@example.com")
+    pid = booking_setup["personnel"]["id"]
+    admin = booking_setup["tenant"]["headers"]
+    assert client.get(f"/api/v1/personnel/{pid}", headers=admin).json()["email"] == "master@example.com"
+    public = anonymous_client.get(f"/api/v1/personnel/{pid}").json()
+    assert public["email"] is None
+    listing = anonymous_client.get(
+        "/api/v1/personnel", params={"organization_id": booking_setup["organization"]["id"]}
+    ).json()
+    assert all(item["email"] is None for item in listing["items"])
+    staff = make_staff(booking_setup["tenant"], booking_setup["personnel"])
+    assert client.get(f"/api/v1/personnel/{pid}", headers=staff["headers"]).json()["email"] is None
+
+    bad = client.patch(f"/api/v1/personnel/{pid}", json={"email": "nope"}, headers=admin)
+    assert bad.status_code == 422
+    cleared = client.patch(f"/api/v1/personnel/{pid}", json={"email": None}, headers=admin)
+    assert cleared.json()["email"] is None
+
+
+def test_master_is_created_with_an_email(client, booking_setup):
+    resp = client.post(
+        "/api/v1/personnel",
+        json={"organization_id": booking_setup["organization"]["id"], "name": "Eve",
+              "service_ids": [], "email": "eve@example.com"},
+        headers=booking_setup["tenant"]["headers"],
+    )
+    assert resp.status_code == 201, resp.text
+    assert resp.json()["email"] == "eve@example.com"

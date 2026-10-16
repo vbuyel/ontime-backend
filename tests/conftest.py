@@ -255,6 +255,10 @@ def anonymous_client(client: Any) -> Any:
     return TestClient(client.app)
 
 
+# Masters and services a test business pays for (see ``make_tenant``).
+TEST_PLAN = (20, 50)
+
+
 @pytest.fixture
 def make_tenant(client: Any, run_worker: Callable[[], None]) -> Callable[..., dict]:
     """Register a business (organization + admin) and log the admin in.
@@ -268,6 +272,8 @@ def make_tenant(client: Any, run_worker: Callable[[], None]) -> Callable[..., di
     def factory(**overrides: Any) -> dict:
         email = overrides.pop("email", f"{_unique('admin')}@example.com")
         password = overrides.pop("password", PASSWORD)
+        # A roomy plan so tests can add masters and services; ``plan=None`` leaves it unchosen.
+        plan = overrides.pop("plan", TEST_PLAN)
         payload = {
             **BUSINESS_DETAILS,
             "organization_name": _unique("org"),
@@ -291,6 +297,14 @@ def make_tenant(client: Any, run_worker: Callable[[], None]) -> Callable[..., di
             acct=f"acct_{user['organization_id'].replace('-', '')[:16]}",
             id=user["organization_id"],
         )
+        if plan is not None:
+            _db_execute(
+                "UPDATE subscriptions SET plan_personnel = :p, plan_services = :s "
+                "WHERE organization_id = :id",
+                p=plan[0],
+                s=plan[1],
+                id=user["organization_id"],
+            )
         return {
             "organization": org.json(),
             "user": user,

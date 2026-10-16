@@ -177,6 +177,7 @@ class FakeGoogleApi(GoogleCalendarApi):
     def __init__(self) -> None:
         self.events: dict[str, dict[str, Any]] = {}
         self.log: list[tuple[str, str, str]] = []  # (op, access_token, event_id)
+        self.notified: list[tuple[str, bool]] = []  # (op, guests told)
         self.valid_access = "access-1"
         self.refresh_result: Any = TokenSet("access-2", None, 3600)
         self.invalid_grant = False
@@ -198,25 +199,30 @@ class FakeGoogleApi(GoogleCalendarApi):
         if token != self.valid_access:
             raise PermissionError("expired")
 
-    def insert_event(self, access_token: str, body: dict[str, Any]) -> bool:
+    def insert_event(self, access_token: str, body: dict[str, Any], notify: bool = False) -> bool:
         self._check(access_token)
         self.log.append(("insert", access_token, body["id"]))
+        self.notified.append(("insert", notify))
         if body["id"] in self.events:
             return False
         self.events[body["id"]] = body
         return True
 
-    def patch_event(self, access_token: str, event_id: str, body: dict[str, Any]) -> bool:
+    def patch_event(
+        self, access_token: str, event_id: str, body: dict[str, Any], notify: bool = False
+    ) -> bool:
         self._check(access_token)
         self.log.append(("patch", access_token, event_id))
+        self.notified.append(("patch", notify))
         if event_id not in self.events:
             return False
         self.events[event_id].update(body)
         return True
 
-    def delete_event(self, access_token: str, event_id: str) -> None:
+    def delete_event(self, access_token: str, event_id: str, notify: bool = False) -> None:
         self._check(access_token)
         self.log.append(("delete", access_token, event_id))
+        self.notified.append(("delete", notify))
         self.events.pop(event_id, None)
 
     def list_events(self, access_token: str, time_min: datetime, time_max: datetime) -> list[dict[str, Any]]:

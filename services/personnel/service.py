@@ -10,7 +10,7 @@ from services.exceptions import ConflictError, NotFoundError
 from services.organizations.base import AbstractOrganizationService
 from services.pagination import DEFAULT_LIMIT, Page
 from services.personnel.base import AbstractPersonnelService
-from services.shared.usage_listener import IgnoreUsage, UsageListener
+from services.shared.plan_limits import NoLimits, PlanLimits
 
 from .models import (
     Personnel,
@@ -29,15 +29,16 @@ class PersonnelService(AbstractPersonnelService):
         self,
         organizations: AbstractOrganizationService,
         store: AbstractPersonnelRepository,
-        usage: UsageListener | None = None,
+        limits: PlanLimits | None = None,
     ) -> None:
         self._orgs = organizations
         self._store = store
-        # Told after a master is added or retired so the monthly bill can follow.
-        self._usage = usage or IgnoreUsage()
+        # The organization's plan caps how many masters it may have.
+        self._limits = limits or NoLimits()
 
     def create(self, data: PersonnelCreate) -> Personnel:
         self._orgs.get(data.organization_id)
+        self._limits.ensure_room(data.organization_id, "personnel")
         raw = self._store.add(
             personnel_id=uuid.uuid4(),
             organization_id=uuid.UUID(data.organization_id),
@@ -45,8 +46,8 @@ class PersonnelService(AbstractPersonnelService):
             service_ids={uuid.UUID(sid) for sid in data.service_ids},
             work_start=data.work_start,
             work_end=data.work_end,
+            email=data.email,
         )
-        self._notify(data.organization_id)
         return self._to_domain(raw)
 
     def get(self, item_id: str, *, include_deleted: bool = False) -> Personnel:
@@ -82,13 +83,8 @@ class PersonnelService(AbstractPersonnelService):
 
     def delete(self, item_id: str) -> None:
         """Retire a master; 409 while live future bookings exist (open question A.3)."""
-        existing = self.get(item_id)
         if not self._store.soft_delete(self._require_uuid(item_id)):
             raise NotFoundError("Personnel not found")
-        self._notify(existing.organization_id)
-
-    def _notify(self, organization_id: str) -> None:
-        self._usage.usage_changed(organization_id)
 
     def list_all(
         self,
@@ -228,6 +224,7 @@ class PersonnelService(AbstractPersonnelService):
             organization_id=str(raw.organization_id),
             name=raw.name,
             bio=raw.bio,
+            email=raw.email,
             rating_avg=raw.rating_avg,
             rating_count=raw.rating_count,
             service_ids={str(sid) for sid in raw.service_ids},

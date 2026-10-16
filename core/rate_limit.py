@@ -16,6 +16,9 @@ so ``X-Forwarded-For`` is honoured **only** when it comes from the trusted proxy
 
 Storage: ``memory://`` counts per worker process — keep a single worker or set
 ``RATE_LIMIT_STORAGE_URI`` to Redis in production.
+
+Local development: when ``DEVELOPMENT_MODE`` is on (and ``APP_ENV`` is not
+production), all rate limits are disabled so login lockouts do not block iteration.
 """
 from __future__ import annotations
 
@@ -30,10 +33,14 @@ from slowapi.util import get_remote_address
 
 from core.config import settings
 
+# Skip throttling in development_mode so failed local logins cannot lock an account
+# for an hour (LOGIN_PER_EMAIL). Production always keeps RATE_LIMIT_ENABLED as-is.
+_rate_limits_on = settings.rate_limit_enabled and not settings.is_development_mode
+
 limiter = Limiter(
     key_func=get_remote_address,
     storage_uri=settings.rate_limit_storage_uri,
-    enabled=settings.rate_limit_enabled,
+    enabled=_rate_limits_on,
 )
 
 # Buckets that are not decorator-based share one storage/strategy of our own.

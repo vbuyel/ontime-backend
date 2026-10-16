@@ -52,8 +52,11 @@ class SqlPersonnelRepository(BaseSqlRepository, AbstractPersonnelRepository):
         service_ids: set[uuid.UUID],
         work_start: time,
         work_end: time,
+        email: str | None = None,
     ) -> PersonnelRecord:
-        row = PersonnelRow(id=personnel_id, organization_id=organization_id, name=name, bio="")
+        row = PersonnelRow(
+            id=personnel_id, organization_id=organization_id, name=name, bio="", email=email
+        )
         with self._transaction() as s:
             _enforce_plan_limit(s, organization_id)
             s.add(row)
@@ -100,12 +103,12 @@ class SqlPersonnelRepository(BaseSqlRepository, AbstractPersonnelRepository):
             return profiles.records(_live_rows(s, working), hours)
 
     def update(self, personnel_id: uuid.UUID, changes: dict[str, Any]) -> PersonnelRecord | None:
-        """Partial update of name / bio; ``None`` for an unknown or deleted master."""
+        """Partial update of name / bio / email; ``None`` for an unknown or deleted master."""
         with self._transaction() as s:
             row = _live_locked(s, personnel_id)
             if row is None:
                 return None
-            for field in ("name", "bio"):
+            for field in ("name", "bio", "email"):
                 if field in changes:
                     setattr(row, field, changes[field])
         return self.get(personnel_id)
@@ -269,9 +272,8 @@ def _live_rows(s: Session, ids: list[uuid.UUID]) -> list[PersonnelRow]:
 def _enforce_plan_limit(s: Session, organization_id: uuid.UUID) -> None:
     """Block new masters while the subscription is overdue.
 
-    There is no seat cap: each live master adds ``org_personnel_amount`` to the
-    monthly bill. The subscription row is locked so the overdue check and the
-    insert cannot race a status change.
+    The plan's cap on masters is checked by ``SubscriptionPlanLimits``. The subscription
+    row is locked so the overdue check and the insert cannot race a status change.
     """
     from core.config import settings
 

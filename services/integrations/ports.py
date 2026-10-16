@@ -30,16 +30,21 @@ class GoogleCalendarApi(ABC):
     @abstractmethod
     def refresh(self, refresh_token: str) -> TokenSet: ...
 
+    # ``notify``: Google e-mails the event's guests (the master) about the change.
     @abstractmethod
-    def insert_event(self, access_token: str, body: dict[str, Any]) -> bool:
+    def insert_event(
+        self, access_token: str, body: dict[str, Any], notify: bool = False
+    ) -> bool:
         """``True`` created, ``False`` already exists."""
 
     @abstractmethod
-    def patch_event(self, access_token: str, event_id: str, body: dict[str, Any]) -> bool:
+    def patch_event(
+        self, access_token: str, event_id: str, body: dict[str, Any], notify: bool = False
+    ) -> bool:
         """``False`` when the event does not exist."""
 
     @abstractmethod
-    def delete_event(self, access_token: str, event_id: str) -> None: ...
+    def delete_event(self, access_token: str, event_id: str, notify: bool = False) -> None: ...
 
     @abstractmethod
     def list_events(

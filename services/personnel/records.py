@@ -14,6 +14,7 @@ class PersonnelRecord(BaseRecord):
     organization_id: uuid.UUID
     name: str
     bio: str
+    email: str | None
     rating_avg: float
     rating_count: int
     service_ids: set[str]
