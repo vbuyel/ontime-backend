@@ -1,3 +1,10 @@
-from .core import CatalogService, OfferedService, ServiceCreate, build_router
+from .models import OfferedService, ServiceCreate
+from .repository import AbstractServiceRepository
+from .service import CatalogService
 
-__all__ = ["CatalogService", "OfferedService", "ServiceCreate", "build_router"]
+__all__ = [
+    "CatalogService",
+    "OfferedService",
+    "ServiceCreate",
+    "AbstractServiceRepository",
+]

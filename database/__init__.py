@@ -1,0 +1,57 @@
+"""Database package — public surface."""
+from .base import Base
+from .engine import SessionFactory, engine
+from .repositories import (
+    BaseSqlRepository,
+    SqlAiRepository,
+    SqlAnalyticsRepository,
+    SqlAuditRepository,
+    SqlBillingRepository,
+    SqlBookingRepository,
+    SqlCalendarSyncRepository,
+    SqlCustomerRepository,
+    SqlGoogleTokenRepository,
+    SqlInvitationRepository,
+    SqlMessagingRepository,
+    SqlNotificationRepository,
+    SqlOrganizationRepository,
+    SqlOutboxRepository,
+    SqlPaymentRepository,
+    SqlPersonnelRepository,
+    SqlPortfolioRepository,
+    SqlResetTokenRepository,
+    SqlReviewRepository,
+    SqlServiceRepository,
+    SqlSessionRepository,
+    SqlUserRepository,
+)
+
+__all__ = [
+    "SqlAiRepository",
+    "SqlBillingRepository",
+    "SqlGoogleTokenRepository",
+    "SqlMessagingRepository",
+    "SqlPaymentRepository",
+    "SqlPortfolioRepository",
+
+    "engine",
+    "SessionFactory",
+    "Base",
+    "BaseSqlRepository",
+    "SqlOrganizationRepository",
+    "SqlServiceRepository",
+    "SqlCustomerRepository",
+    "SqlPersonnelRepository",
+    "SqlBookingRepository",
+    "SqlNotificationRepository",
+    "SqlOutboxRepository",
+    "SqlCalendarSyncRepository",
+    "SqlAuditRepository",
+    "SqlUserRepository",
+    "SqlInvitationRepository",
+    "SqlResetTokenRepository",
+    "SqlSessionRepository",
+    "SqlReviewRepository",
+    "SqlAnalyticsRepository",
+]
+

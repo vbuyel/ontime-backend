@@ -1,3 +1,9 @@
-from .core import AuditEntry, AuditService, build_router
+from .models import AuditEntry
+from .repository import AbstractAuditRepository
+from .service import AuditService
 
-__all__ = ["AuditEntry", "AuditService", "build_router"]
+__all__ = [
+    "AuditEntry",
+    "AuditService",
+    "AbstractAuditRepository",
+]

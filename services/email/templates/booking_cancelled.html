@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <meta charset="utf-8">
+    <style>
+        body { font-family: Arial, sans-serif; line-height: 1.6; color: #333; }
+        .container { max-width: 600px; margin: 0 auto; padding: 20px; border: 1px solid #ddd; border-radius: 5px; }
+        .header { background-color: #dc3545; color: white; padding: 10px; text-align: center; border-radius: 5px 5px 0 0; }
+        .content { padding: 20px; }
+        .footer { font-size: 0.8em; text-align: center; color: #777; margin-top: 20px; }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <div class="header">
+            <h2>Бронирование отменено</h2>
+        </div>
+        <div class="content booking-cancelled">
+            <p>Здравствуйте, {customer_name}!</p>
+            <p>Ваша запись была отменена. Детали отменённой записи:</p>
+            <ul>
+                <li><strong>Услуга:</strong> {service_name}</li>
+                <li><strong>Специалист:</strong> {personnel_name}</li>
+                <li><strong>Дата:</strong> {date}</li>
+                <li><strong>Время:</strong> {time}</li>
+                <li><strong>Номер записи:</strong> {booking_id}</li>
+            </ul>
+            <p>Если это произошло по ошибке или вы хотите записаться снова, пожалуйста, посетите наш сайт.</p>
+        </div>
+        <div class="footer">
+            <p>&copy; OnTime. Все права защищены.</p>
+        </div>
+    </div>
+</body>
+</html>

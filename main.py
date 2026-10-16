@@ -1,93 +1,74 @@
-from datetime import datetime
+"""On Time API entrypoint.
+
+AI Result is served by the REST API (``/api/v1/ai/...``): the client uploads a photo,
+queues a generation and polls for the result. There is no live stream.
+"""
+from __future__ import annotations
 
 from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
+from slowapi.errors import RateLimitExceeded
 
-from services.audit import AuditService, build_router as audit_router
-from services.availability import (
-    AvailabilityService,
-    Slot,
-    build_router as availability_router,
+from api.errors import register_error_handlers
+from api.middleware import request_context
+from api.router import api_v1_router
+from container import build_services, default_adapters
+from core.config import settings
+from core.rate_limit import (
+    TooManyRequestsError,
+    handle_rate_limit_exceeded,
+    handle_too_many_requests,
+    limiter,
 )
-from services.bookings import BookingService, build_router as booking_router
-from services.catalog import CatalogService, build_router as catalog_router
-from services.customers import CustomerService, build_router as customer_router
-from services.integrations import (
-    IntegrationService,
-    build_router as integration_router,
-)
-from services.notifications import (
-    NotificationService,
-    build_router as notification_router,
-)
-from services.organizations import (
-    OrganizationService,
-    build_router as organization_router,
-)
-from services.personnel import PersonnelService, build_router as personnel_router
-from services.shared import EventBus
+from services.email.smtp import SmtpEmailSender
+from services.logging import configure_logging, get_logger
+
+# Configure structured logging before application setup
+configure_logging()
+log = get_logger(__name__)
 
 
 def create_app() -> FastAPI:
-    app = FastAPI(title="Scheduling Backend", version="0.1.0")
-    events = EventBus()
-    organizations = OrganizationService()
-    catalog = CatalogService(organizations)
-    personnel = PersonnelService(organizations)
-    customers = CustomerService()
-
-    availability: AvailabilityService
-
-    def validate_slot(service_id: str, resource_id: str, start: datetime) -> Slot:
-        return availability.require_slot(service_id, resource_id, start)
-
-    bookings = BookingService(catalog, customers, personnel, events, validate_slot)
-    availability = AvailabilityService(catalog, personnel, bookings.is_occupied)
-    notifications = NotificationService()
-    integrations = IntegrationService()
-    audit = AuditService()
-
-    booking_events = (
-        "booking.held",
-        "booking.confirmed",
-        "booking.rescheduled",
-        "booking.cancelled",
-        "booking.completed",
-    )
-    for event_name in booking_events:
-        events.subscribe(event_name, notifications.handle)
-        events.subscribe(event_name, integrations.handle)
-        events.subscribe(event_name, audit.handle)
-
-    for router in (
-        organization_router(organizations),
-        catalog_router(catalog),
-        customer_router(customers),
-        personnel_router(personnel),
-        availability_router(availability),
-        booking_router(bookings),
-        notification_router(notifications),
-        integration_router(integrations),
-        audit_router(audit),
+    app = _new_app()
+    # Rate limiting: per endpoint via @limiter.limit, globally in the HTTP middleware.
+    app.state.limiter = limiter
+    for error, handler in (
+        (RateLimitExceeded, handle_rate_limit_exceeded),
+        (TooManyRequestsError, handle_too_many_requests),
     ):
-        app.include_router(router)
-
-    app.state.services = {
-        "organizations": organizations,
-        "catalog": catalog,
-        "customers": customers,
-        "personnel": personnel,
-        "availability": availability,
-        "bookings": bookings,
-        "notifications": notifications,
-        "integrations": integrations,
-        "audit": audit,
-    }
-
-    @app.get("/health")
-    def health() -> dict[str, str]:
-        return {"status": "ok"}
-
+        app.add_exception_handler(error, handler)  # type: ignore[arg-type]
+    _allow_frontend(app)
+    app.middleware("http")(request_context)
+    register_error_handlers(app)
+    # Services come from the shared composition root. Domain events are NOT dispatched
+    # here: they sit in the transactional outbox and the worker delivers them.
+    app.state.services = build_services(SmtpEmailSender(), default_adapters())
+    app.include_router(api_v1_router, prefix="/api/v1")
+    log.info("application.initialized", version="0.1.0")
     return app
+
+
+def _allow_frontend(app: FastAPI) -> None:
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=settings.cors_origins,
+        allow_credentials=True,
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
+
+
+def _new_app() -> FastAPI:
+    # The full API map is not published in production.
+    hidden = settings.is_production
+    return FastAPI(
+        title="On Time Scheduling Backend",
+        version="0.1.0",
+        description="Scalable appointment scheduling engine (OOP, SOLID, ACID).",
+        docs_url=None if hidden else "/docs",
+        redoc_url=None if hidden else "/redoc",
+        openapi_url=None if hidden else "/openapi.json",
+    )
 
 
 app = create_app()

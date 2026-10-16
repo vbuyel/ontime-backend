@@ -1,0 +1,11 @@
+# Install on the GPU host only (CUDA build of torch). FLUX.2 klein needs a recent diffusers.
+# torch + torchvision are installed in the Dockerfile from TORCH_INDEX_URL.
+git+https://github.com/huggingface/diffusers.git
+# 5.20 broke Qwen3ForCausalLM import used by Flux2KleinPipeline; 5.19 works.
+transformers==5.19.0
+accelerate
+fastapi
+uvicorn
+python-multipart
+pillow
+numpy

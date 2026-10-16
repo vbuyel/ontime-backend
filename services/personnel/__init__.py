@@ -1,3 +1,10 @@
-from .core import Personnel, PersonnelCreate, PersonnelService, build_router
+from .models import Personnel, PersonnelCreate
+from .repository import AbstractPersonnelRepository
+from .service import PersonnelService
 
-__all__ = ["Personnel", "PersonnelCreate", "PersonnelService", "build_router"]
+__all__ = [
+    "Personnel",
+    "PersonnelCreate",
+    "PersonnelService",
+    "AbstractPersonnelRepository",
+]

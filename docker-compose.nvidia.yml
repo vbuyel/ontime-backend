@@ -1,0 +1,14 @@
+# NVIDIA GPU host for the self-hosted image service (needs the NVIDIA Container Toolkit):
+#   docker compose -f docker-compose.yml -f docker-compose.nvidia.yml --profile ai up -d
+services:
+  image-gen:
+    build:
+      args:
+        TORCH_INDEX_URL: https://download.pytorch.org/whl/cu128
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]

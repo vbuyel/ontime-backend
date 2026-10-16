@@ -1,3 +1,9 @@
-from .core import CalendarEvent, IntegrationService, build_router
+from .models import CalendarEvent
+from .repository import AbstractCalendarSyncRepository
+from .service import IntegrationService
 
-__all__ = ["CalendarEvent", "IntegrationService", "build_router"]
+__all__ = [
+    "CalendarEvent",
+    "AbstractCalendarSyncRepository",
+    "IntegrationService",
+]

@@ -1,0 +1,213 @@
+# Settings shared by every container that runs the application code.
+x-app-env: &app-env
+  DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-on_time_user}:${POSTGRES_PASSWORD:-on_time_password}@db:5432/${POSTGRES_DB:-on_time}
+  APP_ENV: ${APP_ENV:-production}
+  CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:3000}
+  SECRET_KEY: ${SECRET_KEY:?SECRET_KEY is required}
+  JWT_ALGORITHM: ${JWT_ALGORITHM:-HS256}
+  FRONTEND_URL: ${FRONTEND_URL:-http://localhost:3000}
+  SMTP_HOST: ${SMTP_HOST:-mailpit}
+  SMTP_PORT: ${SMTP_PORT:-1025}
+  SMTP_USERNAME: ${SMTP_USERNAME:-}
+  SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+  SMTP_FROM_EMAIL: ${SMTP_FROM_EMAIL:-noreply@ontime.app}
+  SMTP_USE_TLS: ${SMTP_USE_TLS:-false}
+  SMTP_USE_SSL: ${SMTP_USE_SSL:-false}
+  S3_ENDPOINT_URL: http://rustfs:9000
+  S3_BUCKET: ${S3_BUCKET:-ontime-media}
+  S3_ACCESS_KEY: ${S3_ACCESS_KEY:-minioadmin}
+  S3_SECRET_KEY: ${S3_SECRET_KEY:-minioadmin}
+  S3_PUBLIC_BASE_URL: ${S3_PUBLIC_BASE_URL:-http://localhost:9000/ontime-media}
+  # Telegram bot: notifications + tech support. Empty token disables it; an empty
+  # webhook secret closes the webhook (every call is answered with 403).
+  TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
+  TELEGRAM_BOT_USERNAME: ${TELEGRAM_BOT_USERNAME:-}
+  TELEGRAM_WEBHOOK_SECRET: ${TELEGRAM_WEBHOOK_SECRET:-}
+  TELEGRAM_ADMIN_CHAT_ID: ${TELEGRAM_ADMIN_CHAT_ID:-}
+  # Google Calendar OAuth (connect in Settings → Calendar)
+  TOKEN_ENCRYPTION_KEY: ${TOKEN_ENCRYPTION_KEY:-}
+  GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
+  GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
+  GOOGLE_REDIRECT_URI: ${GOOGLE_REDIRECT_URI:-http://localhost:8000/api/v1/integrations/google/callback}
+  # AI Result (photo -> generation). auto = Cloudflare -> local GPU -> OpenAI, if configured.
+  AI_PROVIDER: ${AI_PROVIDER:-auto}
+  CLOUDFLARE_ACCOUNT_ID: ${CLOUDFLARE_ACCOUNT_ID:-}
+  CLOUDFLARE_API_TOKEN: ${CLOUDFLARE_API_TOKEN:-}
+  CLOUDFLARE_IMAGE_MODEL: ${CLOUDFLARE_IMAGE_MODEL:-@cf/black-forest-labs/flux-2-klein-4b}
+  CLOUDFLARE_IMAGE_SIZE: ${CLOUDFLARE_IMAGE_SIZE:-1024}
+  CLOUDFLARE_TEXT_MODEL: ${CLOUDFLARE_TEXT_MODEL-@cf/meta/llama-3.3-70b-instruct-fp8-fast}
+  LOCAL_IMAGE_URL: ${LOCAL_IMAGE_URL:-}
+  LOCAL_IMAGE_TOKEN: ${LOCAL_IMAGE_TOKEN:-}
+  LOCAL_IMAGE_TIMEOUT: ${LOCAL_IMAGE_TIMEOUT:-180}
+  AI_GLOBAL_DAILY_LIMIT: ${AI_GLOBAL_DAILY_LIMIT:-0}
+  # Per-customer caps (checked before any provider runs, local GPU included).
+  AI_DAILY_QUOTA: ${AI_DAILY_QUOTA:-10}
+  AI_MONTHLY_QUOTA: ${AI_MONTHLY_QUOTA:-70}
+  OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+  DEVELOPMENT_MODE: ${DEVELOPMENT_MODE:-false}
+
+services:
+  db:
+    image: postgres:16-alpine
+    container_name: on_time_db
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-on_time}
+      POSTGRES_USER: ${POSTGRES_USER:-on_time_user}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-on_time_password}
+    ports:
+      # Loopback only: the default credentials below must never face the network.
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./docker/init-db:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-on_time_user} -d ${POSTGRES_DB:-on_time}"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    # Storage limit: 200 MB container writable layer
+    storage_opt:
+      size: "200M"
+    # RAM limit: 2 GB (2 gm)
+    mem_limit: 2G
+    deploy:
+      resources:
+        limits:
+          memory: 2G
+        reservations:
+          memory: 256M
+
+  mailpit:
+    image: axllent/mailpit:latest
+    container_name: on_time_mailpit
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${SMTP_UI_PORT:-8025}:8025"
+      - "127.0.0.1:${SMTP_PORT:-1025}:1025"
+    environment:
+      MP_MAX_MESSAGES: 500
+      MP_DATABASE: ""
+
+  # One-shot: apply migrations once, before anything that uses the schema starts.
+  migrate:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: on_time_migrate
+    restart: "no"
+    command: ["alembic", "upgrade", "head"]
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      <<: *app-env
+
+  backend:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: on_time_backend
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+      mailpit:
+        condition: service_started
+    environment:
+      <<: *app-env
+    ports:
+      - "${BACKEND_PORT:-8000}:8000"
+    healthcheck:
+      # Readiness: fails (503) while the database is unreachable.
+      test: ["CMD", "curl", "-f", "http://localhost:8000/api/v1/health/ready"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+    # Storage limit: 200 MB container writable layer
+    storage_opt:
+      size: "200M"
+    # RAM limit: 2 GB (2 gm)
+    mem_limit: 2G
+    deploy:
+      resources:
+        limits:
+          memory: 2G
+        reservations:
+          memory: 256M
+
+  # Background processes (outbox relay, e-mail queue, scheduled jobs). Same image and
+  # code as the API. Safe to run more than one: queues use SKIP LOCKED and scheduled
+  # jobs take a PostgreSQL advisory lock.
+  worker:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: on_time_worker
+    restart: unless-stopped
+    command: ["python", "-m", "workers"]
+    depends_on:
+      db:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+      mailpit:
+        condition: service_started
+    environment:
+      <<: *app-env
+    stop_grace_period: 30s
+    mem_limit: 512M
+
+  # Self-hosted FLUX.2 klein 4B (gpu_image_service/). Opt-in, it needs ~16 GB of memory:
+  #   docker compose --profile ai up -d
+  # and LOCAL_IMAGE_URL=http://image-gen:8100. CPU-only by default (Docker cannot use the
+  # Mac GPU, so expect minutes per image); add docker-compose.nvidia.yml on an NVIDIA host.
+  image-gen:
+    profiles: ["ai"]
+    build:
+      context: ./gpu_image_service
+    container_name: on_time_image_gen
+    restart: unless-stopped
+    environment:
+      SERVICE_TOKEN: ${LOCAL_IMAGE_TOKEN:-}
+      MODEL_ID: ${LOCAL_IMAGE_MODEL:-black-forest-labs/FLUX.2-klein-4B}
+      HF_TOKEN: ${HF_TOKEN:-}
+    ports:
+      - "127.0.0.1:${LOCAL_IMAGE_PORT:-8100}:8100"
+    volumes:
+      # Reuse the host's Hugging Face cache, so the weights download once.
+      - ${HF_CACHE_DIR:-${HOME}/.cache/huggingface}:/models
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8100/health', timeout=5)"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      # The first start downloads and loads the model.
+      start_period: 15m
+
+  # MinIO images were removed from Docker Hub. RustFS is S3-compatible on the same ports.
+  rustfs:
+    image: rustfs/rustfs:latest
+    container_name: on_time_rustfs
+    restart: unless-stopped
+    command: ["/data"]
+    environment:
+      RUSTFS_ACCESS_KEY: ${S3_ACCESS_KEY:-minioadmin}
+      RUSTFS_SECRET_KEY: ${S3_SECRET_KEY:-minioadmin}
+      RUSTFS_ADDRESS: 0.0.0.0:9000
+      RUSTFS_CONSOLE_ADDRESS: 0.0.0.0:9001
+      RUSTFS_CONSOLE_ENABLE: "true"
+    ports:
+      - "127.0.0.1:${MINIO_PORT:-9000}:9000"
+      - "127.0.0.1:${MINIO_CONSOLE_PORT:-9001}:9001"
+    volumes:
+      - rustfs_data:/data
+
+volumes:
+  rustfs_data:
+  postgres_data:
+    driver: local
