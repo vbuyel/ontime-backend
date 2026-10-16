@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import uuid
 
+from core.config import settings
 from services.bookings.ports import AbstractBookingPolicy
 from services.exceptions import PaymentRequiredError
 
@@ -17,6 +18,8 @@ class SubscriptionBookingGuard(AbstractBookingPolicy):
         self._store = store
 
     def check(self, organization_id: uuid.UUID, payment_type: str) -> None:
+        if settings.is_development_mode:
+            return
         sub = self._store.get_subscription(organization_id)
         if sub is not None and sub.status in BLOCKED_STATUSES:
             raise PaymentRequiredError(

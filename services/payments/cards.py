@@ -4,6 +4,7 @@ from __future__ import annotations
 import uuid
 from typing import Any
 
+from core.config import settings
 from services.bookings.base import AbstractBookingService
 from services.bookings.models import BookingStatus, CancelledBy
 from services.exceptions import DomainError, ExternalServiceError
@@ -35,6 +36,11 @@ class CardService(AbstractCardService, StripeEventConsumer):
 
     def start(self, booking_id: str) -> dict[str, str | None]:
         booking = require_booking(self._store, booking_id)
+        if settings.is_development_mode:
+            self._store.update_booking_payment(
+                booking.id, payment_status="not_required", expected_from={"pending"}
+            )
+            return {"client_secret": None, "intent_type": None}
         metadata = {
             "booking_id": str(booking.id),
             "organization_id": str(booking.organization_id),

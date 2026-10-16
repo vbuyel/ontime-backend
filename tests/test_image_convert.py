@@ -86,7 +86,7 @@ def test_service_stores_the_result_in_the_photos_format_and_size(
     from core.config import settings
     from services.ai.ports import GeneratedImage
 
-    monkeypatch.setattr(settings, "ai_subscription_required", False)
+    monkeypatch.setattr(settings, "development_mode", True)
     monkeypatch.setattr(settings, "app_env", "development")
     # The provider answers a 1024x1024 PNG; the client's photo is a 120x90 JPEG.
     adapters.image_provider.generate = lambda prompt, source, references=(): GeneratedImage(

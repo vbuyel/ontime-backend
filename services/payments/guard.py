@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import uuid
 
+from core.config import settings
 from services.bookings.ports import AbstractBookingPolicy
 from services.exceptions import ConflictError
 
@@ -15,5 +16,7 @@ class OnlinePaymentsBookingGuard(AbstractBookingPolicy):
         self._store = store
 
     def check(self, organization_id: uuid.UUID, payment_type: str) -> None:
+        if settings.is_development_mode:
+            return
         if not accepts_online_payments(self._store.get_organization_stripe(organization_id)):
             raise ConflictError("This business does not accept online payments yet")

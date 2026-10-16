@@ -10,6 +10,7 @@ import uuid
 from datetime import UTC, datetime
 from typing import Any
 
+from core.config import settings
 from services.bookings.base import AbstractBookingService
 from services.bookings.models import Booking, BookingStatus, CancelledBy
 from services.exceptions import ConflictError, DomainError, ExternalServiceError
@@ -65,6 +66,9 @@ class ChargeService(AbstractChargeService, StripeEventConsumer):
         raw = require_booking(self._store, booking_id)
         if raw.payment_status in REFUNDABLE:
             self._cards.detach_if_not_remembered(raw.id)
+            return self._bookings.transition(booking_id, BookingStatus.CONFIRMED)
+        # Development mode (or a waived booking): confirm without Stripe.
+        if raw.payment_status == "not_required" or settings.is_development_mode:
             return self._bookings.transition(booking_id, BookingStatus.CONFIRMED)
         if charge_in_flight(raw):
             return self._bookings.get(booking_id)

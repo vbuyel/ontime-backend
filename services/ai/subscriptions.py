@@ -39,9 +39,8 @@ class AiSubscriptionService(AbstractAiSubscriptionService, StripeEventConsumer):
         )
 
     def has_access(self, customer_id: uuid.UUID) -> bool:
-        # The waiver exists so the flow can be tried before Stripe is configured; it can
-        # never apply in production.
-        if not settings.ai_subscription_required and not settings.is_production:
+        # Development mode unlocks AI without Stripe; it can never apply in production.
+        if settings.is_development_mode:
             return True
         return self._store.active_subscription(customer_id) is not None
 

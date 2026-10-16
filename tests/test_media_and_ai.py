@@ -152,7 +152,7 @@ def test_ai_subscription_waiver_is_dev_only(client, make_customer_user, adapters
     from core.config import settings
 
     user = make_customer_user()
-    monkeypatch.setattr(settings, "ai_subscription_required", False)
+    monkeypatch.setattr(settings, "development_mode", True)
     monkeypatch.setattr(settings, "app_env", "development")
     assert client.get("/api/v1/ai/subscription", headers=user["headers"]).json()["active"] is True
     resp = client.post("/api/v1/ai/generations", headers=user["headers"],

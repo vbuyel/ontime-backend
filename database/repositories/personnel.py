@@ -273,6 +273,10 @@ def _enforce_plan_limit(s: Session, organization_id: uuid.UUID) -> None:
     monthly bill. The subscription row is locked so the overdue check and the
     insert cannot race a status change.
     """
+    from core.config import settings
+
+    if settings.is_development_mode:
+        return
     sub = s.execute(
         select(SubscriptionRow)
         .where(SubscriptionRow.organization_id == organization_id)

@@ -124,9 +124,9 @@ class Settings(BaseSettings):
     local_image_timeout: float = Field(default=180.0, gt=0)
     # Account-wide cap per UTC day for the free allowance (0 = unlimited).
     ai_global_daily_limit: int = Field(default=0, ge=0)
-    # Development only: set to false to let customers generate without a Stripe subscription.
-    # Ignored (the subscription stays required) when APP_ENV=production.
-    ai_subscription_required: bool = True
+    # Development only: unlocks paid features without Stripe (AI Camera, bookings,
+    # org subscription guards). Ignored when APP_ENV=production.
+    development_mode: bool = False
     # Restoring the untouched parts of a photo needs the GPU service's /parse. When it is down
     # the result is returned as drawn; set true to fail (and retry) the job instead.
     ai_guard_required: bool = False
@@ -167,6 +167,11 @@ class Settings(BaseSettings):
     @property
     def is_production(self) -> bool:
         return self.app_env == "production"
+
+    @property
+    def is_development_mode(self) -> bool:
+        """True only when DEVELOPMENT_MODE is on and APP_ENV is not production."""
+        return self.development_mode and not self.is_production
 
 
 settings = Settings()  # type: ignore[call-arg]  # values come from the environment

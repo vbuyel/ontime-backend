@@ -117,6 +117,9 @@ class BookingDesk:
                 intent_type=str(started["intent_type"]), client_secret=started["client_secret"]
             )
             result.payment_status = "pending"
+        else:
+            # Development mode waives card setup (payment_status=not_required in the store).
+            result.payment_status = "not_required"
         return result
 
 

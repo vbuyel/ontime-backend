@@ -226,6 +226,28 @@ def test_confirm_without_a_card_is_409(client, run_worker, booking_setup, adapte
     assert not adapters.gateway.of("create_payment_intent")
 
 
+def test_development_mode_books_and_confirms_without_a_card(
+    client, run_worker, booking_setup, adapters, monkeypatch
+):
+    from core.config import settings
+
+    monkeypatch.setattr(settings, "development_mode", True)
+    monkeypatch.setattr(settings, "app_env", "development")
+    # No Connect onboarding: development mode skips Stripe entirely.
+    resp = book(client, booking_setup, 10, "on_site")
+    assert resp.status_code == 201, resp.text
+    body = resp.json()
+    assert body["status"] == "held"
+    assert body["payment"] is None
+    assert body["payment_status"] == "not_required"
+    assert not adapters.gateway.of("create_setup_intent")
+
+    charged = confirm(client, booking_setup, body["id"])
+    assert charged.status_code == 200, charged.text
+    assert charged.json()["status"] == "confirmed"
+    assert not adapters.gateway.of("create_payment_intent")
+
+
 def test_remembered_card_is_not_detached(client, run_worker, booking_setup, adapters):
     connect(client, run_worker, booking_setup, adapters)
     body = book(client, booking_setup, 10, "on_site", remember=True).json()
