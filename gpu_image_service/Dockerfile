@@ -23,7 +23,8 @@ WORKDIR /app
 RUN apt-get update && apt-get install -y --no-install-recommends git \
     && rm -rf /var/lib/apt/lists/*
 
-RUN pip install torch --index-url "${TORCH_INDEX_URL}"
+# torchvision is required by SegformerImageProcessor (/parse). Same index as torch.
+RUN pip install torch torchvision --index-url "${TORCH_INDEX_URL}"
 COPY requirements.txt .
 RUN pip install -r requirements.txt
 
