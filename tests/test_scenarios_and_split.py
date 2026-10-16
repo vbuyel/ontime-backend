@@ -4,6 +4,8 @@ Belarusian acquiring blank, and Platform Financial structure rules.
 """
 from decimal import Decimal
 
+import pytest
+
 from services.billing.pricing import organization_quote, pricing_manifest
 from services.payments.belarus_gateway import BePaidGateway, HoldRequest
 from services.payments.ports import InvalidSignature
@@ -180,8 +182,5 @@ def test_bepaid_gateway_blank_operations():
     verified = gateway.verify_webhook(payload, valid_sig)
     assert verified["event"] == "payment.succeeded"
 
-    try:
+    with pytest.raises(InvalidSignature):
         gateway.verify_webhook(payload, "invalid_signature")
-        assert False, "Should raise InvalidSignature"
-    except InvalidSignature:
-        pass

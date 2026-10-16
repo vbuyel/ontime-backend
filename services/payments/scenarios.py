@@ -43,7 +43,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from decimal import Decimal
-from enum import Enum
+from enum import StrEnum
 from typing import Any
 
 from pydantic import BaseModel, Field
@@ -51,7 +51,7 @@ from pydantic import BaseModel, Field
 from services.payments.money import to_minor
 
 
-class PaymentScenario(str, Enum):
+class PaymentScenario(StrEnum):
     """Supported payment scenarios."""
 
     SCENARIO_A = "on_site"  # Commission only online, service paid at venue
@@ -67,7 +67,7 @@ class PaymentScenario(str, Enum):
         raise ValueError(f"Unknown payment scenario: {value}")
 
 
-class SplitReceiverType(str, Enum):
+class SplitReceiverType(StrEnum):
     SALON = "salon"
     PLATFORM = "platform"
 
