@@ -70,9 +70,9 @@ flowchart TD
         Relay["OutboxRelay"]
     end
 
-    subgraph Ports["Protocols"]
-        Stores["*Store protocols"]
-        Edges["EmailSender, PaymentGateway, StorageService, ImageProvider"]
+    subgraph Ports["Abstract classes (ABC)"]
+        Stores["Abstract*Repository (BaseRepository)"]
+        Edges["EmailSender, PaymentGateway, ObjectStorage, ImageProvider, ..."]
     end
 
     subgraph Adapters["Adapters"]
@@ -96,9 +96,32 @@ flowchart TD
     Repos --> DB[(PostgreSQL)]
 ```
 
-### 2.1 Dependency inversion
+### 2.1 Class hierarchy and dependency inversion
 
-Domain services (`services/<domain>/service.py`) do not import SQLAlchemy models, the engine, or FastAPI. Each domain that persists state declares a `Protocol` in `protocols.py`. `container.build_services` constructs the `Sql*` repositories and third-party adapters and passes them in.
+Every service, repository and adapter inherits an abstract base class (`abc.ABC`). Abstract classes live in their own modules, separate from the implementations:
+
+| Module | Abstract class | Implemented by |
+| --- | --- | --- |
+| `services/shared/base_service.py` | `BaseService` (root of all services) | every `Abstract*Service` |
+| `services/shared/base_event_handler.py` | `EventHandlingService(BaseService)`, abstract `handle(event)` | services subscribed to the `EventBus` |
+| `services/<domain>/base.py` | `Abstract<Domain>Service` (the domain's public use cases) | `services/<domain>/service.py` |
+| `services/shared/base_repository.py` | `BaseRepository` (root of all storage contracts) | every `Abstract*Repository` |
+| `services/<domain>/repository.py` | `Abstract<Domain>Repository` | `database/repositories/<domain>.py` |
+| `database/repositories/base.py` | `BaseSqlRepository` (sessions and transactions) | every `Sql*Repository` |
+| `services/<domain>/ports.py` | third-party ports: `PaymentGateway`, `ObjectStorage`, `ImageProvider`, `PromptRewriter`, `RegionParser`, `GoogleCalendarApi`, `TelegramApi`, `EmailSender` | Stripe, S3, AI providers, Google, Telegram and SMTP adapters, plus the test fakes |
+
+```text
+BaseService                          BaseRepository                 BaseSqlRepository
+└── AbstractBookingService           └── AbstractBookingRepository  │
+    └── BookingService                   └────── SqlBookingRepository ┘
+```
+
+Rules:
+
+- Collaborators are typed with the **abstract** class, never the concrete one (`BookingService` receives `AbstractCatalogService` and `AbstractBookingRepository`). Only `container.py` names concrete classes.
+- Domain services do not import SQLAlchemy models, the engine, FastAPI, or anything from `database/`.
+- `container.build_services` returns a typed `services.registry.Services` dataclass whose fields are the abstract types. The API (`api/dependencies.py`) and the worker read it by attribute.
+- Test doubles (`tests/fakes.py`) inherit the same ports, so a missing method fails at construction time instead of in the middle of a test.
 
 `main.py` calls `build_services(SmtpEmailSender(), default_adapters())` and stores the result on `app.state.services`. Route handlers receive services through `Depends` providers in `api/dependencies.py`. Tests pass fake adapters via `Adapters`.
 
@@ -151,7 +174,7 @@ Credentials are kept out of logs and error columns: `core.privacy.scrub_secrets`
 | --- | --- |
 | `SmtpEmailSender` | Transactional mail. Local Compose uses Mailpit. |
 | Stripe (`PaymentGateway`) | Booking payments, Connect, subscriptions, AI checkout. Empty keys disable the integration; billing stays in local trial mode. |
-| `boto3` S3 client | Portfolio and AI images. Compose runs RustFS on port 9000. Missing keys yield `UnconfiguredStorage`. |
+| `S3Storage` (`ObjectStorage`) | Portfolio and AI images. Compose runs RustFS on port 9000. Missing keys yield `UnconfiguredStorage`. |
 | Google Calendar | OAuth tokens encrypted with `TOKEN_ENCRYPTION_KEY`. |
 | Telegram Bot API | Notifications, account linking and tech support. Constructed only when `TELEGRAM_BOT_TOKEN` is set. Called only by the worker. |
 | OpenAI image provider | `httpx` client behind `ImageProvider`. The worker runs generations, not the API process. |
@@ -171,9 +194,12 @@ on-time-backend/
 ├── core/                      # Settings, rate limit, token encryption
 ├── database/
 │   ├── models/                # SQLAlchemy 2.0 models
-│   ├── repositories/          # Sql* implementations of the protocols
+│   ├── repositories/          # Sql*Repository(BaseSqlRepository, Abstract*Repository)
 │   └── engine.py              # Engine and SessionFactory
-├── services/<domain>/         # models.py, protocols.py, service.py
+├── services/<domain>/         # models.py, base.py (abstract service), repository.py (abstract
+│                              # repository), ports.py (abstract adapters), service.py
+├── services/shared/           # BaseService, EventHandlingService, BaseRepository, EventBus
+├── services/registry.py       # Typed Services registry (abstract types)
 ├── workers/                   # Relay, e-mail drain, scheduler
 ├── alembic/versions/
 ├── main.py                    # FastAPI factory, middleware, exception map
@@ -189,10 +215,10 @@ Domain packages: `organizations`, `catalog`, `personnel`, `customers`, `availabi
 
 ## 4. How to extend the backend
 
-1. Add `services/<domain>/` with models, a storage `Protocol`, and the service. Export the public types from `__init__.py`.
-2. Add `database/models/<domain>.py` and an Alembic revision. Implement `database/repositories/<domain>.py` against the protocol.
-3. Construct both in `container.build_services`. If the service reacts to domain events, `events.subscribe(...)` there. Handlers run in the worker.
-4. Add `get_<domain>_service()` in `api/dependencies.py`, an `APIRouter` in `api/v1/<domain>.py`, and `include_router` in `api/router.py`.
+1. Add `services/<domain>/` with `models.py`, `repository.py` (`Abstract<Domain>Repository(BaseRepository)`), `base.py` (`Abstract<Domain>Service(BaseService)`, or `EventHandlingService` if it reacts to events) and `service.py` (`<Domain>Service(Abstract<Domain>Service)`). Type every collaborator with its abstract class. Export the public types from `__init__.py`.
+2. Add `database/models/<domain>.py` and an Alembic revision. Implement `class Sql<Domain>Repository(BaseSqlRepository, Abstract<Domain>Repository)` in `database/repositories/<domain>.py`.
+3. Construct both in `container.build_services` and add a field (typed with the abstract class) to `services.registry.Services`. If the service reacts to domain events, `events.subscribe(...)` there. Handlers run in the worker.
+4. Add `get_<domain>_service()` returning the abstract type in `api/dependencies.py`, an `APIRouter` in `api/v1/<domain>.py`, and `include_router` in `api/router.py`.
 5. Authorize with `require_role` from `api/guards.py`. Take the organization from `tenant_id(user)`, not from the body.
 
 ---

@@ -1,5 +1,5 @@
 from .models import PublicReview, Review, ReviewCreate, ReviewStatus
-from .protocols import ReviewStore
+from .repository import AbstractReviewRepository
 from .service import ReviewService
 
 __all__ = [
@@ -8,5 +8,5 @@ __all__ = [
     "ReviewCreate",
     "ReviewService",
     "ReviewStatus",
-    "ReviewStore",
+    "AbstractReviewRepository",
 ]

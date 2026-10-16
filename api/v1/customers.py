@@ -6,8 +6,8 @@ from fastapi import APIRouter, Depends, Query
 from api.dependencies import get_customer_service
 from api.guards import ADMIN, CUSTOMER, STAFF, require_role, tenant_id
 from services.auth.models import CurrentUser
+from services.customers.base import AbstractCustomerService
 from services.customers.models import Customer, CustomerCreate, CustomerSelfUpdate, CustomerUpdate
-from services.customers.service import CustomerService
 from services.exceptions import PermissionDeniedError
 from services.pagination import DEFAULT_LIMIT, MAX_LIMIT, Page
 
@@ -18,7 +18,7 @@ router = APIRouter(prefix="/customers", tags=["customers"])
 def create_customer(
     data: CustomerCreate,
     user: CurrentUser = Depends(require_role(ADMIN, STAFF)),
-    service: CustomerService = Depends(get_customer_service),
+    service: AbstractCustomerService = Depends(get_customer_service),
 ) -> Customer:
     return service.create(data, organization_id=tenant_id(user))
 
@@ -30,7 +30,7 @@ def list_customers(
     cursor: str | None = None,
     limit: int = Query(default=DEFAULT_LIMIT, ge=1, le=MAX_LIMIT),
     user: CurrentUser = Depends(require_role(ADMIN, STAFF)),
-    service: CustomerService = Depends(get_customer_service),
+    service: AbstractCustomerService = Depends(get_customer_service),
 ) -> Page[Customer]:
     """Clients of the caller's organization. ``phone`` is an exact match after E.164
     normalisation; ``q`` matches every word against first name, last name or e-mail."""
@@ -49,7 +49,7 @@ def _own_customer_id(user: CurrentUser) -> str:
 @router.get("/me", response_model=Customer)
 def get_my_profile(
     user: CurrentUser = Depends(require_role(CUSTOMER)),
-    service: CustomerService = Depends(get_customer_service),
+    service: AbstractCustomerService = Depends(get_customer_service),
 ) -> Customer:
     """The signed-in customer's own profile."""
     return service.get(_own_customer_id(user))
@@ -59,7 +59,7 @@ def get_my_profile(
 def update_my_profile(
     data: CustomerSelfUpdate,
     user: CurrentUser = Depends(require_role(CUSTOMER)),
-    service: CustomerService = Depends(get_customer_service),
+    service: AbstractCustomerService = Depends(get_customer_service),
 ) -> Customer:
     """Change your own first / last name. Businesses see the new name straight away."""
     return service.update_own_profile(_own_customer_id(user), data.changes())
@@ -69,7 +69,7 @@ def update_my_profile(
 def get_customer(
     customer_id: str,
     user: CurrentUser = Depends(require_role(ADMIN, STAFF)),
-    service: CustomerService = Depends(get_customer_service),
+    service: AbstractCustomerService = Depends(get_customer_service),
 ) -> Customer:
     return service.get_for_organization(tenant_id(user), customer_id)
 
@@ -79,7 +79,7 @@ def update_customer(
     customer_id: str,
     data: CustomerUpdate,
     user: CurrentUser = Depends(require_role(ADMIN, STAFF)),
-    service: CustomerService = Depends(get_customer_service),
+    service: AbstractCustomerService = Depends(get_customer_service),
 ) -> Customer:
     """Partial update (``email: null`` clears it).
 
@@ -93,7 +93,7 @@ def update_customer(
 def delete_customer(
     customer_id: str,
     user: CurrentUser = Depends(require_role(ADMIN)),
-    service: CustomerService = Depends(get_customer_service),
+    service: AbstractCustomerService = Depends(get_customer_service),
 ) -> None:
     """Remove a client from the organization's base.
 

@@ -6,7 +6,7 @@ High-performance, scalable appointment scheduling engine built with Python 3.13+
 
 ## Architecture Highlights
 
-- **Hexagonal / Layered Architecture**: Presentation (`api/v1/`) $\rightarrow$ Domain Services (`services/`) $\rightarrow$ Storage Protocols (DIP/ISP) $\rightarrow$ Persistence Repositories (`database/repositories/`).
+- **Hexagonal / Layered Architecture**: Presentation (`api/v1/`) $\rightarrow$ Domain Services (`services/`) $\rightarrow$ Abstract Repositories (DIP/ISP) $\rightarrow$ Persistence Repositories (`database/repositories/`).
 - **ACID Double-Booking Guard**: Eliminates slot conflicts at the PostgreSQL storage engine level via an `EXCLUDE USING gist` exclusion constraint, supplemented with `SELECT FOR UPDATE` pessimistic locks during state transitions.
 - **Transactional Outbox Pattern**: Commits booking state updates and outbox events in a single atomic SQL transaction block.
 - **Keyset (Cursor-Based) Pagination**: $O(\log n)$ indexed pagination (`Page[T]`) across all collection endpoints with base64 tokens.
@@ -342,7 +342,8 @@ on-time-backend/
 ├── services/                  # Pure Domain & Application Services
 │   ├── <domain>/              # Modular domain packages (no monolithic core.py):
 │   │   ├── models.py          # Pure Pydantic domain models & schemas
-│   │   ├── protocols.py       # Decoupled storage Protocols (DIP / ISP)
+│   │   ├── base.py            # Abstract service class (ABC)
+│   │   ├── repository.py      # Abstract repository class (ABC, DIP / ISP)
 │   │   ├── service.py         # Pure business logic Service class
 │   │   └── __init__.py        # Public domain exports
 │   ├── shared/                # EventBus & DomainEvent abstractions

@@ -47,23 +47,21 @@ def cancel_active_bookings(
         .where(*conditions, _is_live(), BookingRow.ends_at > now)
         .with_for_update()
     ).all()
-    if not rows:
-        return []
-    ids = [booking_id for booking_id, _ in rows]
+    values = {"cancelled_at": now, "cancelled_by": cancelled_by, "cancellation_reason": reason}
+    _mark_cancelled(s, [booking_id for booking_id, _ in rows], values)
+    s.add_all(_outbox(booking_id, org_id, "booking.cancelled") for booking_id, org_id in rows)
+    return [booking_id for booking_id, _ in rows]
+
+
+def _mark_cancelled(s: Session, ids: list[uuid.UUID], values: dict[str, object]) -> None:
+    if not ids:
+        return
     s.execute(
         update(BookingRow)
         .where(BookingRow.id.in_(ids))
-        .values(
-            status="cancelled",
-            cancelled_at=now,
-            cancelled_by=cancelled_by,
-            cancellation_reason=reason,
-        )
+        .values(status="cancelled", **values)
         .execution_options(synchronize_session=False)
     )
-    for booking_id, organization_id in rows:
-        s.add(_outbox(booking_id, organization_id, "booking.cancelled"))
-    return ids
 
 
 def deactivate_users(s: Session, *conditions: ColumnElement[bool]) -> list[uuid.UUID]:
@@ -75,31 +73,34 @@ def deactivate_users(s: Session, *conditions: ColumnElement[bool]) -> list[uuid.
     placeholder = func.concat(
         "deleted-", func.replace(cast(UserRow.id, String), "-", ""), "@deleted.invalid"
     )
-    user_ids = list(
-        s.execute(
-            update(UserRow)
-            .where(*conditions)
-            .values(is_active=False, email=placeholder)
-            .returning(UserRow.id)
-            .execution_options(synchronize_session=False)
-        )
-        .scalars()
-        .all()
+    deactivated = s.execute(
+        update(UserRow)
+        .where(*conditions)
+        .values(is_active=False, email=placeholder)
+        .returning(UserRow.id)
+        .execution_options(synchronize_session=False)
     )
+    user_ids = list(deactivated.scalars().all())
     if user_ids:
-        s.execute(
-            update(RefreshTokenRow)
-            .where(RefreshTokenRow.user_id.in_(user_ids), RefreshTokenRow.revoked.is_(False))
-            .values(revoked=True)
-        )
-        s.execute(delete(PasswordResetTokenRow).where(PasswordResetTokenRow.user_id.in_(user_ids)))
-        s.execute(delete(EmailChangeTokenRow).where(EmailChangeTokenRow.user_id.in_(user_ids)))
-        s.execute(delete(TelegramBindingRow).where(TelegramBindingRow.user_id.in_(user_ids)))
-        s.execute(delete(TelegramLinkTokenRow).where(TelegramLinkTokenRow.user_id.in_(user_ids)))
-        s.execute(
-            delete(NotificationPreferenceRow).where(NotificationPreferenceRow.user_id.in_(user_ids))
-        )
+        _drop_credentials(s, user_ids)
     return user_ids
+
+
+def _drop_credentials(s: Session, user_ids: list[uuid.UUID]) -> None:
+    """Sessions are revoked; one-time tokens, chat bindings and preferences deleted."""
+    s.execute(
+        update(RefreshTokenRow)
+        .where(RefreshTokenRow.user_id.in_(user_ids), RefreshTokenRow.revoked.is_(False))
+        .values(revoked=True)
+    )
+    for model in (
+        PasswordResetTokenRow,
+        EmailChangeTokenRow,
+        TelegramBindingRow,
+        TelegramLinkTokenRow,
+        NotificationPreferenceRow,
+    ):
+        s.execute(delete(model).where(model.user_id.in_(user_ids)))
 
 
 def orphaned_customers(s: Session, customer_ids: list[uuid.UUID]) -> list[uuid.UUID]:
@@ -112,18 +113,10 @@ def orphaned_customers(s: Session, customer_ids: list[uuid.UUID]) -> list[uuid.U
         .where(OrganizationCustomerRow.customer_id == CustomerRow.id)
         .exists()
     )
-    return list(
-        s.execute(
-            select(CustomerRow.id).where(
-                CustomerRow.id.in_(customer_ids),
-                CustomerRow.deleted_at.is_(None),
-                ~has_account,
-                ~has_link,
-            )
-        )
-        .scalars()
-        .all()
+    stmt = select(CustomerRow.id).where(
+        CustomerRow.id.in_(customer_ids), CustomerRow.deleted_at.is_(None), ~has_account, ~has_link
     )
+    return list(s.execute(stmt).scalars().all())
 
 
 def anonymize_customers(s: Session, customer_ids: list[uuid.UUID], now: datetime) -> None:
@@ -140,7 +133,9 @@ def anonymize_customers(s: Session, customer_ids: list[uuid.UUID], now: datetime
             first_name="Deleted",
             last_name="Customer",
             email=None,
-            phone=func.concat("deleted-", func.left(func.replace(cast(CustomerRow.id, String), "-", ""), 16)),
+            phone=func.concat(
+                "deleted-", func.left(func.replace(cast(CustomerRow.id, String), "-", ""), 16)
+            ),
             deleted_at=now,
         )
         .execution_options(synchronize_session=False)

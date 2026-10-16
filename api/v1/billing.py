@@ -12,10 +12,10 @@ from decimal import Decimal
 from fastapi import APIRouter, Depends
 from pydantic import BaseModel
 
-from api.dependencies import get_billing_service
+from api.dependencies import get_billing_service, get_connect_service
 from api.guards import ADMIN, require_role, tenant_id
 from services.auth.models import CurrentUser
-from services.billing.service import BillingService
+from services.billing.base import AbstractBillingService, AbstractConnectService
 
 router = APIRouter(prefix="/billing", tags=["billing"])
 
@@ -75,7 +75,7 @@ class ConnectStatus(BaseModel):
 @router.get("/subscription", response_model=SubscriptionStatusResponse)
 def get_subscription_status(
     user: CurrentUser = Depends(require_role(ADMIN)),
-    service: BillingService = Depends(get_billing_service),
+    service: AbstractBillingService = Depends(get_billing_service),
 ) -> dict:
     return service.subscription_status(tenant_id(user))
 
@@ -83,25 +83,27 @@ def get_subscription_status(
 @router.get("/invoices", response_model=list[InvoiceResponse])
 def list_invoices(
     user: CurrentUser = Depends(require_role(ADMIN)),
-    service: BillingService = Depends(get_billing_service),
-) -> list[dict]:
-    return service.list_invoices(tenant_id(user))
+    service: AbstractBillingService = Depends(get_billing_service),
+) -> list[InvoiceResponse]:
+    invoices = service.list_invoices(tenant_id(user))
+    return [InvoiceResponse.model_validate(invoice.to_dict()) for invoice in invoices]
 
 
 @router.post("/invoices/{invoice_id}/pay", response_model=InvoiceResponse)
 def pay_invoice(
     invoice_id: str,
     user: CurrentUser = Depends(require_role(ADMIN)),
-    service: BillingService = Depends(get_billing_service),
-) -> dict:
+    service: AbstractBillingService = Depends(get_billing_service),
+) -> InvoiceResponse:
     """Pay an open invoice with the organization's default payment method (via Stripe)."""
-    return service.pay_invoice(tenant_id(user), invoice_id)
+    invoice = service.pay_invoice(tenant_id(user), invoice_id)
+    return InvoiceResponse.model_validate(invoice.to_dict())
 
 
 @router.post("/payment-method", response_model=UrlResponse, status_code=201)
 def set_payment_method(
     user: CurrentUser = Depends(require_role(ADMIN)),
-    service: BillingService = Depends(get_billing_service),
+    service: AbstractBillingService = Depends(get_billing_service),
 ) -> UrlResponse:
     """Returns a Stripe Checkout (setup mode) URL; redirect the admin there to add a card."""
     return UrlResponse(url=service.add_payment_method_session(tenant_id(user)))
@@ -110,7 +112,7 @@ def set_payment_method(
 @router.post("/connect/onboarding-link", response_model=UrlResponse)
 def connect_onboarding_link(
     user: CurrentUser = Depends(require_role(ADMIN)),
-    service: BillingService = Depends(get_billing_service),
+    service: AbstractConnectService = Depends(get_connect_service),
 ) -> UrlResponse:
     """Stripe Connect onboarding link. Online payments open once ``charges_enabled`` is true
     (set by the ``account.updated`` webhook)."""
@@ -120,15 +122,15 @@ def connect_onboarding_link(
 @router.get("/connect/status", response_model=ConnectStatus)
 def connect_status(
     user: CurrentUser = Depends(require_role(ADMIN)),
-    service: BillingService = Depends(get_billing_service),
+    service: AbstractConnectService = Depends(get_connect_service),
 ) -> dict:
     return service.connect_status(tenant_id(user))
 
 
 @router.get("/pricing-rules")
 def get_pricing_rules() -> dict:
-    """Complete platform financial structure (organization subscriptions & client payment scenarios)."""
+    """Complete platform financial structure (organization subscriptions and client payment
+    scenarios)."""
     from services.billing.pricing import pricing_manifest
 
     return pricing_manifest()
-

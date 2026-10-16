@@ -7,9 +7,9 @@ from pydantic import BaseModel
 from api.dependencies import get_messaging_service, get_notification_service
 from api.guards import ADMIN, CUSTOMER, STAFF, require_role, tenant_id
 from services.auth.models import CurrentUser
-from services.messaging.service import MessagingService
+from services.messaging.base import AbstractMessagingService
+from services.notifications.base import AbstractNotificationService
 from services.notifications.models import Notification
-from services.notifications.service import NotificationService
 from services.pagination import DEFAULT_LIMIT, MAX_LIMIT, Page
 
 router = APIRouter(prefix="/notifications", tags=["notifications"])
@@ -23,7 +23,7 @@ def list_notifications(
     cursor: str | None = None,
     limit: int = Query(default=DEFAULT_LIMIT, ge=1, le=MAX_LIMIT),
     user: CurrentUser = Depends(require_role(ADMIN)),
-    service: NotificationService = Depends(get_notification_service),
+    service: AbstractNotificationService = Depends(get_notification_service),
 ) -> Page[Notification]:
     return service.list_all(
         organization_id=tenant_id(user), cursor=cursor, limit=limit
@@ -47,7 +47,7 @@ class TelegramLink(BaseModel):
 @router.get("/preferences", response_model=NotificationPreferencesOut)
 def get_preferences(
     user: CurrentUser = Depends(ANY_USER),
-    messaging: MessagingService = Depends(get_messaging_service),
+    messaging: AbstractMessagingService = Depends(get_messaging_service),
 ) -> dict:
     return messaging.preferences(user.id)
 
@@ -56,7 +56,7 @@ def get_preferences(
 def put_preferences(
     data: NotificationPreferences,
     user: CurrentUser = Depends(ANY_USER),
-    messaging: MessagingService = Depends(get_messaging_service),
+    messaging: AbstractMessagingService = Depends(get_messaging_service),
 ) -> dict:
     """Channel consent. Telegram is only used once a chat has been linked."""
     messaging.set_preferences(user.id, data.email_enabled, data.telegram_enabled)
@@ -66,7 +66,7 @@ def put_preferences(
 @router.post("/telegram/link", response_model=TelegramLink)
 def telegram_link(
     user: CurrentUser = Depends(ANY_USER),
-    messaging: MessagingService = Depends(get_messaging_service),
+    messaging: AbstractMessagingService = Depends(get_messaging_service),
 ) -> dict[str, str]:
     """A one-time deep link; opening it in Telegram connects that chat to this account."""
     return messaging.link_url(user.id)
@@ -75,7 +75,7 @@ def telegram_link(
 @router.delete("/telegram/link", status_code=204)
 def telegram_unlink(
     user: CurrentUser = Depends(ANY_USER),
-    messaging: MessagingService = Depends(get_messaging_service),
+    messaging: AbstractMessagingService = Depends(get_messaging_service),
 ) -> Response:
     messaging.unlink(user.id)
     return Response(status_code=204)

@@ -1,9 +1,9 @@
 from .models import CalendarEvent
-from .protocols import CalendarSyncStore
+from .repository import AbstractCalendarSyncRepository
 from .service import IntegrationService
 
 __all__ = [
     "CalendarEvent",
-    "CalendarSyncStore",
+    "AbstractCalendarSyncRepository",
     "IntegrationService",
 ]

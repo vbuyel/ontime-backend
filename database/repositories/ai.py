@@ -1,47 +1,36 @@
 """AI Result storage: customer subscriptions and the generation queue."""
 from __future__ import annotations
 
+import dataclasses
 import uuid
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
 from sqlalchemy import func, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.orm import Session
 
 from database.models.customer import CustomerRow
 from database.models.features import AiGenerationRow, CustomerSubscriptionRow
-
-from .base import BaseSqlRepository
-
-_COLUMNS = (
-    "id",
-    "customer_id",
-    "service_id",
-    "prompt",
-    "source_storage_key",
-    "reference_storage_keys",
-    "reference_takes",
-    "elements",
-    "status",
-    "storage_key",
-    "error",
-    "cost",
-    "attempts",
-    "created_at",
+from services.ai.quota import QuotaExceeded
+from services.ai.records import (
+    AiCustomerRecord,
+    AiSubscriptionRecord,
+    AiUsageRecord,
+    GenerationQuota,
+    GenerationRecord,
+    NewGeneration,
 )
+from services.ai.repository import AbstractAiRepository
+
+from .base import BaseSqlRepository, to_record
 
 
-def _gen(r: AiGenerationRow) -> dict:
-    return {c: getattr(r, c) for c in _COLUMNS}
+def _gen(r: AiGenerationRow) -> GenerationRecord:
+    return to_record(GenerationRecord, r)
 
 
-class QuotaExceeded(Exception):
-    def __init__(self, scope: str) -> None:
-        super().__init__(scope)
-        self.scope = scope
-
-
-class SqlAiRepository(BaseSqlRepository):
+class SqlAiRepository(BaseSqlRepository, AbstractAiRepository):
     # --- subscriptions ------------------------------------------------------
     def upsert_subscription(
         self,
@@ -50,23 +39,19 @@ class SqlAiRepository(BaseSqlRepository):
         status: str,
         current_period_end: datetime | None,
     ) -> None:
+        state = {"status": status, "current_period_end": current_period_end}
+        insert = pg_insert(CustomerSubscriptionRow).values(
+            id=uuid.uuid4(),
+            customer_id=customer_id,
+            stripe_subscription_id=stripe_subscription_id,
+            **state,
+        )
         with self._transaction() as s:
             s.execute(
-                pg_insert(CustomerSubscriptionRow)
-                .values(
-                    id=uuid.uuid4(),
-                    customer_id=customer_id,
-                    stripe_subscription_id=stripe_subscription_id,
-                    status=status,
-                    current_period_end=current_period_end,
-                )
-                .on_conflict_do_update(
-                    index_elements=["stripe_subscription_id"],
-                    set_={"status": status, "current_period_end": current_period_end},
-                )
+                insert.on_conflict_do_update(index_elements=["stripe_subscription_id"], set_=state)
             )
 
-    def active_subscription(self, customer_id: uuid.UUID) -> dict | None:
+    def active_subscription(self, customer_id: uuid.UUID) -> AiSubscriptionRecord | None:
         with self._session() as s:
             row = s.execute(
                 select(CustomerSubscriptionRow)
@@ -79,18 +64,20 @@ class SqlAiRepository(BaseSqlRepository):
             ).scalar_one_or_none()
             if row is None:
                 return None
-            return {"status": row.status, "current_period_end": row.current_period_end}
+            return AiSubscriptionRecord(
+                status=row.status, current_period_end=row.current_period_end
+            )
 
-    def customer_stripe(self, customer_id: uuid.UUID) -> dict | None:
+    def customer_stripe(self, customer_id: uuid.UUID) -> AiCustomerRecord | None:
         with self._session() as s:
             row = s.get(CustomerRow, customer_id)
             if row is None:
                 return None
-            return {
-                "stripe_customer_id": row.stripe_customer_id,
-                "email": row.email,
-                "name": f"{row.first_name} {row.last_name}".strip(),
-            }
+            return AiCustomerRecord(
+                stripe_customer_id=row.stripe_customer_id,
+                email=row.email,
+                name=f"{row.first_name} {row.last_name}".strip(),
+            )
 
     def set_customer_stripe_id(self, customer_id: uuid.UUID, stripe_id: str) -> str:
         with self._transaction() as s:
@@ -102,77 +89,29 @@ class SqlAiRepository(BaseSqlRepository):
             return row.stripe_customer_id
 
     # --- generations ----------------------------------------------------------
-    def create_generation(
-        self,
-        customer_id: uuid.UUID,
-        service_id: uuid.UUID | None,
-        prompt: str,
-        source_storage_key: str | None,
-        reference_storage_keys: list[str],
-        reference_takes: list[list[str]],
-        elements: list[str],
-        daily_quota: int,
-        monthly_quota: int,
-        now: datetime,
-    ) -> dict:
+    def create_generation(self, new: NewGeneration, quota: GenerationQuota) -> GenerationRecord:
         """Insert a queued job unless a quota is used up.
 
         The customer row is locked for the check + insert, so parallel requests cannot all
         pass the quota check together.
         """
         with self._transaction() as s:
-            s.get(CustomerRow, customer_id, with_for_update=True)
-            month_start = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
-            day_start = now.replace(hour=0, minute=0, second=0, microsecond=0)
-            counted = AiGenerationRow.status != "failed"
-            used_month = s.execute(
-                select(func.count()).where(
-                    AiGenerationRow.customer_id == customer_id,
-                    AiGenerationRow.created_at >= month_start,
-                    counted,
-                )
-            ).scalar_one()
-            if used_month >= monthly_quota:
+            s.get(CustomerRow, new.customer_id, with_for_update=True)
+            if _used_since(s, new.customer_id, _month_start(quota.now)) >= quota.monthly:
                 raise QuotaExceeded("monthly")
-            used_day = s.execute(
-                select(func.count()).where(
-                    AiGenerationRow.customer_id == customer_id,
-                    AiGenerationRow.created_at >= day_start,
-                    counted,
-                )
-            ).scalar_one()
-            if used_day >= daily_quota:
+            if _used_since(s, new.customer_id, _day_start(quota.now)) >= quota.daily:
                 raise QuotaExceeded("daily")
-            row = AiGenerationRow(
-                id=uuid.uuid4(),
-                customer_id=customer_id,
-                service_id=service_id,
-                prompt=prompt,
-                source_storage_key=source_storage_key,
-                reference_storage_keys=reference_storage_keys,
-                reference_takes=reference_takes,
-                elements=elements,
-                status="queued",
-            )
+            row = AiGenerationRow(id=uuid.uuid4(), status="queued", **dataclasses.asdict(new))
             s.add(row)
             s.flush()
             return _gen(row)
 
-    def usage(self, customer_id: uuid.UUID, now: datetime) -> dict[str, int]:
+    def usage(self, customer_id: uuid.UUID, now: datetime) -> AiUsageRecord:
         with self._session() as s:
-            month_start = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
-            day_start = now.replace(hour=0, minute=0, second=0, microsecond=0)
-
-            def count(since: datetime) -> int:
-                return s.execute(
-                    select(func.count()).where(
-                        AiGenerationRow.customer_id == customer_id,
-                        AiGenerationRow.created_at >= since,
-                        AiGenerationRow.status != "failed",
-                    )
-                ).scalar_one()
-
-            return {"used_this_month": count(month_start), "used_today": count(day_start)}
+            return AiUsageRecord(
+                used_this_month=_used_since(s, customer_id, _month_start(now)),
+                used_today=_used_since(s, customer_id, _day_start(now)),
+            )
 
     def global_usage(self, since: datetime) -> int:
         """Generations created since ``since`` across all customers (free-allowance budget)."""
@@ -184,27 +123,24 @@ class SqlAiRepository(BaseSqlRepository):
                 )
             ).scalar_one()
 
-    def get_generation(self, generation_id: uuid.UUID) -> dict | None:
+    def get_generation(self, generation_id: uuid.UUID) -> GenerationRecord | None:
         with self._session() as s:
             row = s.get(AiGenerationRow, generation_id)
             return _gen(row) if row else None
 
-    def claim_queued(self, limit: int, stale_after: timedelta) -> list[dict]:
+    def claim_queued(self, limit: int, stale_after: timedelta) -> list[GenerationRecord]:
         """Take queued jobs (and reclaim ones stuck ``running`` after a crash)."""
         cutoff = datetime.now(UTC) - stale_after
+        stuck = (AiGenerationRow.status == "running") & (AiGenerationRow.updated_at < cutoff)
+        due = (
+            select(AiGenerationRow)
+            .where((AiGenerationRow.status == "queued") | stuck)
+            .order_by(AiGenerationRow.created_at)
+            .limit(limit)
+            .with_for_update(skip_locked=True)
+        )
         with self._transaction() as s:
-            rows = list(
-                s.execute(
-                    select(AiGenerationRow)
-                    .where(
-                        (AiGenerationRow.status == "queued")
-                        | ((AiGenerationRow.status == "running") & (AiGenerationRow.updated_at < cutoff))
-                    )
-                    .order_by(AiGenerationRow.created_at)
-                    .limit(limit)
-                    .with_for_update(skip_locked=True)
-                ).scalars()
-            )
+            rows = list(s.execute(due).scalars())
             for row in rows:
                 row.status = "running"
                 row.attempts += 1
@@ -230,3 +166,23 @@ class SqlAiRepository(BaseSqlRepository):
             row.cost = cost
             if status == "queued":
                 row.storage_key = None
+
+
+def _month_start(now: datetime) -> datetime:
+    return now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+
+
+def _day_start(now: datetime) -> datetime:
+    return now.replace(hour=0, minute=0, second=0, microsecond=0)
+
+
+def _used_since(s: Session, customer_id: uuid.UUID, since: datetime) -> int:
+    """Generations of the customer since *since*; failed ones do not count."""
+    used: int = s.execute(
+        select(func.count()).where(
+            AiGenerationRow.customer_id == customer_id,
+            AiGenerationRow.created_at >= since,
+            AiGenerationRow.status != "failed",
+        )
+    ).scalar_one()
+    return used

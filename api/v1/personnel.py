@@ -16,6 +16,7 @@ from api.guards import ADMIN, STAFF, ensure_same_organization, require_role, ten
 from services.auth.models import CurrentUser
 from services.exceptions import NotFoundError
 from services.pagination import DEFAULT_LIMIT, MAX_LIMIT, Page
+from services.personnel.base import AbstractPersonnelService
 from services.personnel.models import (
     Personnel,
     PersonnelCreate,
@@ -26,21 +27,22 @@ from services.personnel.models import (
     WorkingHours,
     WorkingHoursReplace,
 )
-from services.personnel.service import PersonnelService
-from services.portfolio.service import (
+from services.portfolio.base import AbstractPortfolioService
+from services.portfolio.models import (
     PortfolioConfirm,
     PortfolioItem,
     PortfolioPatch,
-    PortfolioService,
     UploadRequest,
 )
+from services.reviews.base import AbstractReviewService
 from services.reviews.models import PublicReview
-from services.reviews.service import ReviewService
 
 router = APIRouter(prefix="/personnel", tags=["personnel"])
 
 
-def _own_personnel(service: PersonnelService, user: CurrentUser, personnel_id: uuid.UUID) -> str:
+def _own_personnel(
+    service: AbstractPersonnelService, user: CurrentUser, personnel_id: uuid.UUID
+) -> str:
     """404 unless the master belongs to the caller's organization."""
     member = service.get(str(personnel_id))
     if member.organization_id != tenant_id(user):
@@ -52,7 +54,7 @@ def _own_personnel(service: PersonnelService, user: CurrentUser, personnel_id: u
 def create_personnel(
     data: PersonnelCreate,
     user: CurrentUser = Depends(require_role(ADMIN)),
-    service: PersonnelService = Depends(get_personnel_service),
+    service: AbstractPersonnelService = Depends(get_personnel_service),
 ) -> Personnel:
     ensure_same_organization(user, data.organization_id)
     return service.create(data)
@@ -64,7 +66,7 @@ def list_personnel(
     cursor: str | None = None,
     limit: int = Query(default=DEFAULT_LIMIT, ge=1, le=MAX_LIMIT),
     user: CurrentUser | None = Depends(get_optional_user),
-    service: PersonnelService = Depends(get_personnel_service),
+    service: AbstractPersonnelService = Depends(get_personnel_service),
 ) -> Page[Personnel]:
     """Public storefront listing. Signed-in admin/staff are pinned to their own organization."""
     org = str(organization_id) if organization_id else None
@@ -76,7 +78,7 @@ def list_personnel(
 @router.get("/{personnel_id}", response_model=Personnel)
 def get_personnel(
     personnel_id: uuid.UUID,
-    service: PersonnelService = Depends(get_personnel_service),
+    service: AbstractPersonnelService = Depends(get_personnel_service),
 ) -> Personnel:
     return service.get(str(personnel_id))
 
@@ -86,7 +88,7 @@ def update_personnel(
     personnel_id: uuid.UUID,
     data: PersonnelUpdate,
     user: CurrentUser = Depends(require_role(ADMIN)),
-    service: PersonnelService = Depends(get_personnel_service),
+    service: AbstractPersonnelService = Depends(get_personnel_service),
 ) -> Personnel:
     """Partial update of the master's name / bio."""
     pid = _own_personnel(service, user, personnel_id)
@@ -97,7 +99,7 @@ def update_personnel(
 def delete_personnel(
     personnel_id: uuid.UUID,
     user: CurrentUser = Depends(require_role(ADMIN)),
-    service: PersonnelService = Depends(get_personnel_service),
+    service: AbstractPersonnelService = Depends(get_personnel_service),
 ) -> None:
     """Retire a master (soft delete); their staff account is disabled.
 
@@ -113,7 +115,7 @@ def replace_personnel_services(
     personnel_id: uuid.UUID,
     data: PersonnelServicesReplace,
     user: CurrentUser = Depends(require_role(ADMIN)),
-    service: PersonnelService = Depends(get_personnel_service),
+    service: AbstractPersonnelService = Depends(get_personnel_service),
 ) -> Personnel:
     """Replace the whole set of services the master performs.
 
@@ -129,7 +131,7 @@ def unassign_service_from_personnel(
     personnel_id: uuid.UUID,
     service_id: uuid.UUID,
     user: CurrentUser = Depends(require_role(ADMIN)),
-    service: PersonnelService = Depends(get_personnel_service),
+    service: AbstractPersonnelService = Depends(get_personnel_service),
 ) -> None:
     """Stop assigning one service to the master (409 with active future bookings)."""
     pid = _own_personnel(service, user, personnel_id)
@@ -141,8 +143,8 @@ def list_personnel_reviews(
     personnel_id: uuid.UUID,
     cursor: str | None = None,
     limit: int = Query(default=DEFAULT_LIMIT, ge=1, le=MAX_LIMIT),
-    personnel: PersonnelService = Depends(get_personnel_service),
-    reviews: ReviewService = Depends(get_review_service),
+    personnel: AbstractPersonnelService = Depends(get_personnel_service),
+    reviews: AbstractReviewService = Depends(get_review_service),
 ) -> Page[PublicReview]:
     """Published reviews of a master, newest first (public). The author is a first name."""
     member = personnel.get(str(personnel_id))
@@ -154,7 +156,7 @@ def list_personnel_reviews(
 def list_working_hours(
     personnel_id: uuid.UUID,
     user: CurrentUser = Depends(require_role(ADMIN, STAFF)),
-    service: PersonnelService = Depends(get_personnel_service),
+    service: AbstractPersonnelService = Depends(get_personnel_service),
 ) -> list[WorkingHours]:
     pid = _own_personnel(service, user, personnel_id)
     return service.list_working_hours(pid)
@@ -165,7 +167,7 @@ def replace_working_hours(
     personnel_id: uuid.UUID,
     data: WorkingHoursReplace,
     user: CurrentUser = Depends(require_role(ADMIN)),
-    service: PersonnelService = Depends(get_personnel_service),
+    service: AbstractPersonnelService = Depends(get_personnel_service),
 ) -> list[WorkingHours]:
     """Replace the whole weekly schedule; weekdays that are absent become days off."""
     pid = _own_personnel(service, user, personnel_id)
@@ -177,7 +179,7 @@ def delete_working_hours(
     personnel_id: uuid.UUID,
     working_hour_id: uuid.UUID,
     user: CurrentUser = Depends(require_role(ADMIN)),
-    service: PersonnelService = Depends(get_personnel_service),
+    service: AbstractPersonnelService = Depends(get_personnel_service),
 ) -> None:
     """Delete one weekday entry (that weekday becomes a day off)."""
     pid = _own_personnel(service, user, personnel_id)
@@ -192,7 +194,7 @@ def create_schedule_exception(
     personnel_id: uuid.UUID,
     data: ScheduleExceptionCreate,
     user: CurrentUser = Depends(require_role(ADMIN)),
-    service: PersonnelService = Depends(get_personnel_service),
+    service: AbstractPersonnelService = Depends(get_personnel_service),
 ) -> ScheduleException:
     """Day off or alternate hours for one date (replaces an existing exception of that date).
 
@@ -208,7 +210,7 @@ def list_schedule_exceptions(
     from_day: date | None = None,
     to_day: date | None = None,
     user: CurrentUser = Depends(require_role(ADMIN, STAFF)),
-    service: PersonnelService = Depends(get_personnel_service),
+    service: AbstractPersonnelService = Depends(get_personnel_service),
 ) -> list[ScheduleException]:
     pid = _own_personnel(service, user, personnel_id)
     return service.list_schedule_exceptions(pid, from_day, to_day)
@@ -219,7 +221,7 @@ def delete_schedule_exception(
     personnel_id: uuid.UUID,
     exception_id: uuid.UUID,
     user: CurrentUser = Depends(require_role(ADMIN)),
-    service: PersonnelService = Depends(get_personnel_service),
+    service: AbstractPersonnelService = Depends(get_personnel_service),
 ) -> None:
     """Delete a schedule exception (vacation / day-off override) for personnel."""
     pid = _own_personnel(service, user, personnel_id)
@@ -228,7 +230,7 @@ def delete_schedule_exception(
 
 # --- Portfolio (5.9) -------------------------------------------------------------------
 def _portfolio_owner(
-    personnel: PersonnelService, user: CurrentUser, personnel_id: uuid.UUID
+    personnel: AbstractPersonnelService, user: CurrentUser, personnel_id: uuid.UUID
 ) -> str:
     """Admin: any master of the organization; master: only themselves."""
     pid = _own_personnel(personnel, user, personnel_id)
@@ -242,8 +244,8 @@ def portfolio_upload_url(
     personnel_id: uuid.UUID,
     data: UploadRequest | None = None,
     user: CurrentUser = Depends(require_role(ADMIN, STAFF)),
-    personnel: PersonnelService = Depends(get_personnel_service),
-    portfolio: PortfolioService = Depends(get_portfolio_service),
+    personnel: AbstractPersonnelService = Depends(get_personnel_service),
+    portfolio: AbstractPortfolioService = Depends(get_portfolio_service),
 ) -> dict:
     """A presigned POST: the browser uploads straight to object storage (JPEG/PNG, size-capped)."""
     pid = _portfolio_owner(personnel, user, personnel_id)
@@ -255,8 +257,8 @@ def portfolio_confirm(
     personnel_id: uuid.UUID,
     data: PortfolioConfirm,
     user: CurrentUser = Depends(require_role(ADMIN, STAFF)),
-    personnel: PersonnelService = Depends(get_personnel_service),
-    portfolio: PortfolioService = Depends(get_portfolio_service),
+    personnel: AbstractPersonnelService = Depends(get_personnel_service),
+    portfolio: AbstractPortfolioService = Depends(get_portfolio_service),
 ) -> PortfolioItem:
     """Confirm an uploaded file: the type is verified from its bytes and EXIF is removed."""
     pid = _portfolio_owner(personnel, user, personnel_id)
@@ -266,7 +268,7 @@ def portfolio_confirm(
 @router.get("/{personnel_id}/portfolio", response_model=list[PortfolioItem])
 def portfolio_list(
     personnel_id: uuid.UUID,
-    portfolio: PortfolioService = Depends(get_portfolio_service),
+    portfolio: AbstractPortfolioService = Depends(get_portfolio_service),
 ) -> list[PortfolioItem]:
     """Public, ordered by ``position``."""
     return portfolio.list_items(str(personnel_id))
@@ -278,8 +280,8 @@ def portfolio_update(
     item_id: str,
     data: PortfolioPatch,
     user: CurrentUser = Depends(require_role(ADMIN, STAFF)),
-    personnel: PersonnelService = Depends(get_personnel_service),
-    portfolio: PortfolioService = Depends(get_portfolio_service),
+    personnel: AbstractPersonnelService = Depends(get_personnel_service),
+    portfolio: AbstractPortfolioService = Depends(get_portfolio_service),
 ) -> PortfolioItem:
     pid = _portfolio_owner(personnel, user, personnel_id)
     return portfolio.update(pid, item_id, data)
@@ -290,8 +292,8 @@ def portfolio_delete(
     personnel_id: uuid.UUID,
     item_id: str,
     user: CurrentUser = Depends(require_role(ADMIN, STAFF)),
-    personnel: PersonnelService = Depends(get_personnel_service),
-    portfolio: PortfolioService = Depends(get_portfolio_service),
+    personnel: AbstractPersonnelService = Depends(get_personnel_service),
+    portfolio: AbstractPortfolioService = Depends(get_portfolio_service),
 ) -> None:
     pid = _portfolio_owner(personnel, user, personnel_id)
     portfolio.delete(pid, item_id)

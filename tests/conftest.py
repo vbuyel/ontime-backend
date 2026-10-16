@@ -18,9 +18,12 @@ import re
 import uuid
 from collections.abc import Callable, Iterator
 from datetime import time
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import pytest
+
+if TYPE_CHECKING:
+    from fakes import FakeEmailSender
 
 _container: Any = None
 
@@ -161,36 +164,10 @@ def expire_hold() -> Callable[[str], None]:
 # ---------------------------------------------------------------------------
 # Fake e-mail transport
 # ---------------------------------------------------------------------------
-class FakeEmailSender:
-    """Collects outgoing e-mails instead of talking to SMTP.
-
-    E-mails are queued by the API and sent by the worker. Reading ``sent_messages``
-    first lets the worker catch up (``pump``), so tests assert on what a real worker
-    would already have delivered.
-    """
-
-    def __init__(self) -> None:
-        self._sent: list[Any] = []
-        self.pump: Any = None  # set by the ``client`` fixture
-        self.fail = False  # simulate an unreachable SMTP server
-        self.attempts = 0  # every send() call, successful or not
-
-    @property
-    def sent_messages(self) -> list[Any]:
-        if self.pump is not None:
-            self.pump()
-        return self._sent
-
-    def send(self, message: Any) -> bool:
-        self.attempts += 1
-        if self.fail:
-            return False
-        self._sent.append(message)
-        return True
-
-
 @pytest.fixture
 def email_sender(monkeypatch: pytest.MonkeyPatch) -> FakeEmailSender:
+    from fakes import FakeEmailSender
+
     import main
 
     sender = FakeEmailSender()

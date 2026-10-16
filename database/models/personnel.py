@@ -118,7 +118,8 @@ class ScheduleExceptionRow(Base):
     __table_args__ = (
         UniqueConstraint("personnel_id", "day", name="uq_schedule_exception_day"),
         CheckConstraint(
-            "unavailable OR (work_start IS NOT NULL AND work_end IS NOT NULL AND work_start < work_end)",
+            "unavailable OR (work_start IS NOT NULL AND work_end IS NOT NULL"
+            " AND work_start < work_end)",
             name="ck_schedule_exception_range",
         ),
     )

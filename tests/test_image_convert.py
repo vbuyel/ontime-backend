@@ -84,7 +84,7 @@ def test_service_stores_the_result_in_the_photos_format_and_size(
     client, make_customer_user, adapters, monkeypatch
 ):
     from core.config import settings
-    from services.ai.provider import GeneratedImage
+    from services.ai.ports import GeneratedImage
 
     monkeypatch.setattr(settings, "ai_subscription_required", False)
     monkeypatch.setattr(settings, "app_env", "development")
@@ -103,7 +103,7 @@ def test_service_stores_the_result_in_the_photos_format_and_size(
               "consent_photo_processing": True},
     )
     assert created.status_code == 202, created.text
-    client.app.state.services["ai"].process_queue()
+    client.app.state.services.ai_worker.process_queue()
     done = client.get(f"/api/v1/ai/generations/{created.json()['id']}", headers=user["headers"]).json()
     assert done["status"] == "succeeded", done
     assert done["result_url"].endswith(".jpg")

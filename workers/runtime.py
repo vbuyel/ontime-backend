@@ -3,10 +3,10 @@ from __future__ import annotations
 
 import threading
 from collections.abc import Callable
-from typing import Any
 
 from database import engine
 from services.logging import get_logger
+from services.registry import Services
 
 from .jobs import build_jobs
 from .scheduler import Scheduler
@@ -15,9 +15,9 @@ log = get_logger(__name__)
 
 
 class Worker:
-    def __init__(self, services: dict[str, Any], scheduler: Scheduler | None = None) -> None:
-        self._outbox = services["outbox"]
-        self._notifications = services["notifications"]
+    def __init__(self, services: Services, scheduler: Scheduler | None = None) -> None:
+        self._outbox = services.outbox
+        self._dispatcher = services.notification_dispatcher
         self.scheduler = scheduler or Scheduler(build_jobs(services), engine)
 
     def run_cycle(self) -> int:
@@ -28,7 +28,7 @@ class Worker:
         handled = 0
         for name, step in (
             ("outbox_relay", lambda: self._outbox.run_once().total),
-            ("email_queue", lambda: self._notifications.deliver_pending().total),
+            ("email_queue", lambda: self._dispatcher.deliver_pending().total),
             ("scheduler", lambda: len(self.scheduler.run_due())),
         ):
             try:
@@ -44,7 +44,7 @@ class Worker:
         """
         for _ in range(max_passes):
             handled = self._outbox.drain().total
-            handled += self._notifications.deliver_pending().total
+            handled += self._dispatcher.deliver_pending().total
             if handled == 0:
                 return
 
@@ -58,7 +58,7 @@ class Worker:
         log.info("worker.stopped")
 
 
-def make_pump(services: dict[str, Any]) -> Callable[[], None]:
+def make_pump(services: Services) -> Callable[[], None]:
     """A callable that delivers all due events and e-mails (for tests)."""
     worker = Worker(services)
     return worker.drain

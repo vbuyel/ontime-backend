@@ -10,10 +10,12 @@ from sqlalchemy import delete, func, select
 
 from database.models.booking import DomainOutboxRow
 from services.logging import get_logger
+from services.outbox.repository import AbstractOutboxRepository
 from services.shared.events import DomainEvent
-from services.shared.retry import BatchResult, truncate_error
+from services.shared.retry import BatchResult, RetryPolicy
 
 from .base import BaseSqlRepository
+from .retrying_delivery import RetryingDelivery
 
 log = get_logger(__name__)
 
@@ -37,80 +39,56 @@ def outbox_event(
     )
 
 
-class SqlOutboxRepository(BaseSqlRepository):
+class OutboxDelivery(RetryingDelivery[DomainOutboxRow]):
+    def mark_done(self, row: DomainOutboxRow, now: datetime) -> None:
+        row.published_at = now
+        row.last_error = None
+
+    def mark_dead(self, row: DomainOutboxRow, now: datetime) -> None:
+        row.dead_at = now
+        # The alert hook: ship ERROR logs of this event to monitoring.
+        log.error("outbox.dead_letter", **_describe(row))
+
+    def log_retry(self, row: DomainOutboxRow) -> None:
+        log.warning("outbox.delivery_failed", **_describe(row))
+
+
+def _describe(row: DomainOutboxRow) -> dict[str, Any]:
+    return {
+        "outbox_id": str(row.id),
+        "event_type": row.event_type,
+        "attempts": row.attempts,
+        "error": row.last_error,
+    }
+
+
+def _as_event(row: DomainOutboxRow) -> DomainEvent:
+    return DomainEvent(
+        name=row.event_type, data=dict(row.payload), occurred_at=row.occurred_at, id=str(row.id)
+    )
+
+
+class SqlOutboxRepository(BaseSqlRepository, AbstractOutboxRepository):
     """Relay-side storage: claim pending events, deliver, record the outcome."""
 
     def process_pending(
-        self,
-        deliver: Callable[[DomainEvent], None],
-        *,
-        limit: int,
-        max_attempts: int,
-        backoff: Callable[[int], timedelta],
+        self, deliver: Callable[[DomainEvent], None], policy: RetryPolicy
     ) -> BatchResult:
-        """Deliver up to *limit* due events, oldest first.
-
-        ``FOR UPDATE SKIP LOCKED`` makes concurrent relays disjoint: a row being
-        delivered by one relay is invisible to the others, so nothing is sent twice
-        by two live relays. A failure never rolls back the batch — it is recorded
-        on the row (back-off, then dead-letter after *max_attempts*).
-        """
-        done = retried = dead = 0
-        with self._transaction() as s:
-            rows = (
-                s.execute(
-                    select(DomainOutboxRow)
-                    .where(
-                        DomainOutboxRow.published_at.is_(None),
-                        DomainOutboxRow.dead_at.is_(None),
-                        DomainOutboxRow.next_attempt_at <= func.now(),
-                    )
-                    .order_by(DomainOutboxRow.occurred_at, DomainOutboxRow.id)
-                    .limit(limit)
-                    .with_for_update(skip_locked=True)
-                )
-                .scalars()
-                .all()
+        """Deliver up to ``policy.limit`` due events, oldest first (see ``RetryingDelivery``)."""
+        due = (
+            select(DomainOutboxRow)
+            .where(
+                DomainOutboxRow.published_at.is_(None),
+                DomainOutboxRow.dead_at.is_(None),
+                DomainOutboxRow.next_attempt_at <= func.now(),
             )
-            for row in rows:
-                event = DomainEvent(
-                    name=row.event_type,
-                    data=dict(row.payload),
-                    occurred_at=row.occurred_at,
-                    id=str(row.id),
-                )
-                now = datetime.now(UTC)
-                try:
-                    deliver(event)
-                except Exception as exc:
-                    row.attempts += 1
-                    row.last_error = truncate_error(exc)
-                    if row.attempts >= max_attempts:
-                        row.dead_at = now
-                        dead += 1
-                        # The alert hook: ship ERROR logs of this event to monitoring.
-                        log.error(
-                            "outbox.dead_letter",
-                            outbox_id=str(row.id),
-                            event_type=row.event_type,
-                            attempts=row.attempts,
-                            error=row.last_error,
-                        )
-                    else:
-                        row.next_attempt_at = now + backoff(row.attempts)
-                        retried += 1
-                        log.warning(
-                            "outbox.delivery_failed",
-                            outbox_id=str(row.id),
-                            event_type=row.event_type,
-                            attempts=row.attempts,
-                            error=row.last_error,
-                        )
-                else:
-                    row.published_at = now
-                    row.last_error = None
-                    done += 1
-        return BatchResult(done=done, retried=retried, dead=dead)
+            .order_by(DomainOutboxRow.occurred_at, DomainOutboxRow.id)
+            .limit(policy.limit)
+            .with_for_update(skip_locked=True)
+        )
+        with self._transaction() as s:
+            rows = s.execute(due).scalars().all()
+            return OutboxDelivery(policy).run(rows, lambda row: deliver(_as_event(row)))
 
     def purge_published(self, older_than: timedelta) -> int:
         """Delete delivered events older than *older_than* (retention)."""

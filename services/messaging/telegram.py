@@ -21,16 +21,19 @@ import hashlib
 import hmac
 from datetime import timedelta
 from enum import StrEnum
-from typing import TYPE_CHECKING, Any, Protocol
+from typing import TYPE_CHECKING, Any
 
 import httpx
 
 from core.config import settings
 from services.logging import get_logger
+from services.messaging.telegram_base import AbstractTelegramSupportService
 from services.shared.events import DomainEvent
 
+from .ports import TelegramApi
+
 if TYPE_CHECKING:
-    from database.repositories.messaging import SqlMessagingRepository
+    from services.messaging.repository import AbstractMessagingRepository
 
 log = get_logger(__name__)
 
@@ -67,15 +70,7 @@ class TelegramSendError(Exception):
         self.permanent = permanent  # retrying cannot help: the recipient blocked the bot, ...
 
 
-class TelegramApi(Protocol):
-    def forward_message(self, to_chat: str, from_chat: int, message_id: int) -> int:
-        """Returns the id of the message created in *to_chat*."""
-        ...
-
-    def send_message(self, chat_id: int | str, text: str) -> None: ...
-
-
-class HttpTelegramApi:
+class HttpTelegramApi(TelegramApi):
     """Plain ``httpx`` against the Bot API (aiogram is async; this app is synchronous)."""
 
     def __init__(self, token: str, timeout: float = 10.0) -> None:
@@ -138,8 +133,10 @@ class LinkResult(StrEnum):
     CONFLICT = "conflict"  # this chat is bound to a different user
 
 
-class TelegramSupportService:
-    def __init__(self, store: SqlMessagingRepository, api: TelegramApi) -> None:
+class TelegramSupportService(AbstractTelegramSupportService):
+    events = (EVENT_UPDATE,)
+
+    def __init__(self, store: AbstractMessagingRepository, api: TelegramApi) -> None:
         self._store = store
         self._api = api
 
@@ -159,13 +156,7 @@ class TelegramSupportService:
     def _classify(self, update: dict[str, Any]) -> dict[str, Any] | None:
         member = update.get("my_chat_member")
         if isinstance(member, dict):
-            chat = member.get("chat") or {}
-            status = (member.get("new_chat_member") or {}).get("status")
-            if chat.get("type") == "private" and status in ("kicked", "left"):
-                # The user blocked the bot: nothing can be sent to them any more.
-                return {"kind": "unlink", "chat_id": chat["id"], "notify": False}
-            return None
-
+            return _classify_membership(member)
         message = update.get("message")
         if not isinstance(message, dict):
             return None
@@ -175,27 +166,23 @@ class TelegramSupportService:
             return None
         text = message.get("text")
         text = text if isinstance(text, str) else None
-
         admin_chat = settings.telegram_admin_chat_id
         if admin_chat and str(chat_id) == admin_chat:
             return self._classify_admin(message, chat_id, text)
-
         if chat.get("type") != "private":
             return None  # the bot only talks to people one-to-one
+        return self._classify_private(chat_id, message_id, text)
 
+    def _classify_private(
+        self, chat_id: int, message_id: int, text: str | None
+    ) -> dict[str, Any]:
         command, argument = self._command(text)
-        if command == "start":
-            if argument:
-                return {
-                    "kind": "link",
-                    "chat_id": chat_id,
-                    "token_hash": hash_link_token(argument),
-                }
+        if command == "start" and argument:
+            return {"kind": "link", "chat_id": chat_id, "token_hash": hash_link_token(argument)}
+        if command in ("start", "help"):
             return {"kind": "help", "chat_id": chat_id}
         if command == "stop":
             return {"kind": "unlink", "chat_id": chat_id, "notify": True}
-        if command == "help":
-            return {"kind": "help", "chat_id": chat_id}
         return {"kind": "support", "chat_id": chat_id, "message_id": message_id}
 
     @staticmethod
@@ -218,7 +205,7 @@ class TelegramSupportService:
     # ------------------------------------------------------------------
     # Worker side
     # ------------------------------------------------------------------
-    def handle_event(self, event: DomainEvent) -> None:
+    def handle(self, event: DomainEvent) -> None:
         """Process one stored update. Idempotent: the relay redelivers on failure."""
         task = event.data
         kind = task.get("kind")
@@ -272,3 +259,12 @@ class TelegramSupportService:
         if removed:
             log.info("telegram.purged", count=removed)
         return removed
+
+
+def _classify_membership(member: dict[str, Any]) -> dict[str, Any] | None:
+    """The user blocked the bot: nothing can be sent to them any more."""
+    chat = member.get("chat") or {}
+    status = (member.get("new_chat_member") or {}).get("status")
+    if chat.get("type") == "private" and status in ("kicked", "left"):
+        return {"kind": "unlink", "chat_id": chat["id"], "notify": False}
+    return None

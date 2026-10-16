@@ -213,8 +213,8 @@ def test_overdue_job_applies_each_step_of_the_scale(client, run_worker, booking_
     run_worker()
     make_billable(client, db_execute, booking_setup)
     fail_invoice(client, run_worker)
-    billing = client.app.state.services["billing"]
-    since = billing._store.get_subscription(org_id(booking_setup))["past_due_since"]
+    billing = client.app.state.services.overdue
+    since = billing._store.get_subscription(org_id(booking_setup)).past_due_since
 
     def run(day: int) -> None:
         billing.process_overdue(now=since + timedelta(days=day, minutes=1))
@@ -241,7 +241,8 @@ def test_overdue_job_applies_each_step_of_the_scale(client, run_worker, booking_
     assert [i["amount_minor"] for i in items] == [1000, 1000, 1000]  # 20% of 50.00, +20, +20
     assert all(i["customer_id"] == "cus_biz" for i in items)
 
-    assert billing.subscription_status(booking_setup["organization"]["id"],
+    status = client.app.state.services.billing.subscription_status
+    assert status(booking_setup["organization"]["id"],
                                        now=since + timedelta(days=27, hours=1))[
         "days_until_data_deletion"] == 1
 
@@ -256,8 +257,8 @@ def test_overdue_job_deletes_the_organization_at_28_days(client, run_worker, boo
     run_worker()
     make_billable(client, db_execute, booking_setup)
     fail_invoice(client, run_worker)
-    billing = client.app.state.services["billing"]
-    since = billing._store.get_subscription(org_id(booking_setup))["past_due_since"]
+    billing = client.app.state.services.overdue
+    since = billing._store.get_subscription(org_id(booking_setup)).past_due_since
 
     billing.process_overdue(now=since + timedelta(days=27, hours=23))
     assert client.get(f"/api/v1/organizations/{booking_setup['organization']['id']}").status_code == 200

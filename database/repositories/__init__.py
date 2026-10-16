@@ -9,6 +9,7 @@ from .catalog import SqlServiceRepository
 from .customer import SqlCustomerRepository
 from .google import SqlGoogleTokenRepository
 from .integration import SqlCalendarSyncRepository
+from .invitation import SqlInvitationRepository
 from .messaging import SqlMessagingRepository
 from .notification import SqlNotificationRepository
 from .organization import SqlOrganizationRepository
@@ -16,7 +17,9 @@ from .outbox import SqlOutboxRepository
 from .payments import SqlPaymentRepository
 from .personnel import SqlPersonnelRepository
 from .portfolio import SqlPortfolioRepository
+from .reset_token import SqlResetTokenRepository
 from .review import SqlReviewRepository
+from .session import SqlSessionRepository
 from .user import SqlUserRepository
 
 __all__ = [
@@ -39,6 +42,9 @@ __all__ = [
     "SqlCalendarSyncRepository",
     "SqlAuditRepository",
     "SqlUserRepository",
+    "SqlInvitationRepository",
+    "SqlResetTokenRepository",
+    "SqlSessionRepository",
     "SqlReviewRepository",
     "SqlAnalyticsRepository",
 ]

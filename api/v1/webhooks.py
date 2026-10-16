@@ -5,7 +5,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 
 from api.dependencies import get_stripe_webhook_service, get_telegram_service
 from services.messaging.telegram import valid_secret
-from services.payments.protocols import InvalidSignature
+from services.payments.ports import InvalidSignature
 
 router = APIRouter(prefix="/webhooks", tags=["webhooks"])
 

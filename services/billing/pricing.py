@@ -37,6 +37,31 @@ def organization_quote(personnel_count: int, service_count: int) -> dict[str, De
     }
 
 
+# How a client pays for a service (see ``services.payments.scenarios``).
+SERVICE_PAYMENT_SCENARIOS: dict[str, Any] = {
+    "scenario_a": {
+        "code": "on_site",
+        "title": "Оплата ТОЛЬКО комиссии платформы (Услуга на месте)",
+        "hold_online": "platform_fee",
+        "charged_online": "platform_fee",
+        "paid_at_salon": "service_amount",
+        "acquiring_rate": "2.5%",
+    },
+    "scenario_b": {
+        "code": "prepaid",
+        "title": "Оплата услуги и комиссии платформы за один раз (Сплитование)",
+        "hold_online": "service_amount + platform_fee",
+        "charged_online": "service_amount + platform_fee",
+        "paid_at_salon": "0.00",
+        "acquiring_rate": "2.5%",
+        "split_rules": {
+            "receiver_salon": "100% of service amount (0 fee deducted)",
+            "receiver_platform": "platform_fee - 2.5% acquiring fee of total amount",
+        },
+    },
+}
+
+
 def pricing_manifest() -> dict[str, Any]:
     """Complete platform financial and pricing structure rules."""
     return {
@@ -48,40 +73,22 @@ def pricing_manifest() -> dict[str, Any]:
             "trial_days": settings.subscription_trial_days,
             "overdue_deletion_days": settings.overdue_deletion_days,
         },
-        "client": {
-            "service_payment_scenarios": {
-                "scenario_a": {
-                    "code": "on_site",
-                    "title": "Оплата ТОЛЬКО комиссии платформы (Услуга на месте)",
-                    "hold_online": "platform_fee",
-                    "charged_online": "platform_fee",
-                    "paid_at_salon": "service_amount",
-                    "acquiring_rate": "2.5%",
-                },
-                "scenario_b": {
-                    "code": "prepaid",
-                    "title": "Оплата услуги и комиссии платформы за один раз (Сплитование)",
-                    "hold_online": "service_amount + platform_fee",
-                    "charged_online": "service_amount + platform_fee",
-                    "paid_at_salon": "0.00",
-                    "acquiring_rate": "2.5%",
-                    "split_rules": {
-                        "receiver_salon": "100% of service amount (0 fee deducted)",
-                        "receiver_platform": "platform_fee - 2.5% acquiring fee of total amount",
-                    },
-                },
-            },
-            "platform_fee": {
-                "currency": "BYN",
-                "rate": str(settings.platform_fee_rate),  # 3.5%
-                "floor": str(settings.platform_fee_floor),  # 0.99 BYN
-            },
-            "ai_result": {
-                "currency": settings.ai_result_currency,
-                "amount": money(settings.ai_result_amount),  # 29.99 BYN / month, optional
-                "monthly_quota": settings.ai_monthly_quota,
-                "daily_quota": settings.ai_daily_quota,
-            },
-        },
+        "client": _client_pricing(),
     }
 
+
+def _client_pricing() -> dict[str, Any]:
+    return {
+        "service_payment_scenarios": SERVICE_PAYMENT_SCENARIOS,
+        "platform_fee": {
+            "currency": "BYN",
+            "rate": str(settings.platform_fee_rate),  # 3.5%
+            "floor": str(settings.platform_fee_floor),  # 0.99 BYN
+        },
+        "ai_result": {
+            "currency": settings.ai_result_currency,
+            "amount": money(settings.ai_result_amount),  # 29.99 BYN / month, optional
+            "monthly_quota": settings.ai_monthly_quota,
+            "daily_quota": settings.ai_daily_quota,
+        },
+    }

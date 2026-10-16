@@ -34,12 +34,12 @@ def connect(client, run_worker, setup, adapters) -> str:
     """Onboard the tenant to Stripe Connect and fire account.updated."""
     resp = client.post("/api/v1/billing/connect/onboarding-link", headers=setup["tenant"]["headers"])
     assert resp.status_code == 200, resp.text
-    org = client.app.state.services["billing"]._store.get_organization(
+    org = client.app.state.services.billing._store.get_organization(
         uuid.UUID(setup["organization"]["id"])
     )
     stripe_event(client, run_worker, "account.updated",
-                 {"id": org["stripe_account_id"], "charges_enabled": True, "payouts_enabled": True})
-    return org["stripe_account_id"]
+                 {"id": org.stripe_account_id, "charges_enabled": True, "payouts_enabled": True})
+    return org.stripe_account_id
 
 
 def book(client, setup, hour: int, payment_type: str, remember: bool = False):
@@ -277,7 +277,7 @@ def test_payment_that_lands_after_the_window_is_refunded(
     adapters.gateway.fee_outcome = "processing"
     assert confirm(client, booking_setup, body["id"]).json()["status"] == "held"
     expire_hold(body["id"])
-    client.app.state.services["bookings"].expire_stale_holds()
+    client.app.state.services.bookings.expire_stale_holds()
     assert fetch(client, booking_setup, body["id"])["status"] == "cancelled"
     pi = {"id": "pi_late", "metadata": {"booking_id": body["id"], "kind": "full_payment"}}
     stripe_event(client, run_worker, "payment_intent.succeeded", pi)

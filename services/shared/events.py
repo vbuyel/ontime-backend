@@ -6,7 +6,10 @@ from collections import defaultdict
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from services.shared.base_event_handler import EventHandlingService
 
 
 @dataclass(frozen=True)
@@ -52,6 +55,11 @@ class EventBus:
 
     def __init__(self) -> None:
         self._handlers: dict[str, list[EventHandler]] = defaultdict(list)
+
+    def register(self, handler: EventHandlingService) -> None:
+        """Subscribe *handler* to every event it declares in ``handler.events``."""
+        for event_name in handler.events:
+            self.subscribe(event_name, handler.handle)
 
     def subscribe(self, event_name: str, handler: EventHandler) -> None:
         self._handlers[event_name].append(handler)

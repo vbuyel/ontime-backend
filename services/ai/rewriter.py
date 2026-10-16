@@ -10,11 +10,10 @@ client's words go as they are.
 """
 from __future__ import annotations
 
-from typing import Protocol
-
 import httpx
 
 from core.config import settings
+from services.ai.ports import PromptRewriter
 from services.logging import get_logger
 
 log = get_logger(__name__)
@@ -56,13 +55,7 @@ def is_faithful(original: str, rewritten: str) -> bool:
     return len(rewritten.split()) <= allowed
 
 
-class PromptRewriter(Protocol):
-    def rewrite(self, prompt: str) -> str | None:
-        """An English translation of ``prompt``, or ``None`` when it cannot be trusted."""
-        ...
-
-
-class CloudflarePromptRewriter:
+class CloudflarePromptRewriter(PromptRewriter):
     """A Workers AI chat model; shares the account (and free allowance) with image edits."""
 
     def __init__(self, account_id: str, api_token: str, model: str, timeout: float = 30.0) -> None:
@@ -73,16 +66,8 @@ class CloudflarePromptRewriter:
         self._http = httpx.Client(timeout=timeout)
 
     def rewrite(self, prompt: str) -> str | None:
-        payload = {
-            "messages": [
-                {"role": "system", "content": SYSTEM_PROMPT},
-                {"role": "user", "content": prompt},
-            ],
-            "max_tokens": 120,
-            "temperature": 0,
-        }
         try:
-            resp = self._http.post(self._url, headers=self._headers, json=payload)
+            resp = self._http.post(self._url, headers=self._headers, json=_chat(prompt))
             resp.raise_for_status()
             text = _answer(resp.json())
         except (httpx.HTTPError, httpx.InvalidURL, ValueError, KeyError, TypeError) as exc:
@@ -95,6 +80,17 @@ class CloudflarePromptRewriter:
             log.warning("ai.prompt_rewrite_unfaithful", original=prompt, rewritten=text)
             return None
         return text
+
+
+def _chat(prompt: str) -> dict[str, object]:
+    return {
+        "messages": [
+            {"role": "system", "content": SYSTEM_PROMPT},
+            {"role": "user", "content": prompt},
+        ],
+        "max_tokens": 120,
+        "temperature": 0,
+    }
 
 
 def build_rewriter() -> PromptRewriter | None:

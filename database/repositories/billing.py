@@ -12,49 +12,36 @@ from database.models.features import InvoiceRow, SubscriptionRow
 from database.models.organization import OrganizationRow
 from database.models.personnel import PersonnelRow
 from database.models.user import UserRow
-
-from .base import BaseSqlRepository
-
-_SUB_COLUMNS = (
-    "id",
-    "organization_id",
-    "stripe_customer_id",
-    "stripe_subscription_id",
-    "status",
-    "tier",
-    "included_personnel",
-    "trial_end",
-    "current_period_end",
-    "past_due_since",
+from services.billing.records import (
+    BillingOrganizationRecord,
+    InvoiceRecord,
+    SubscriptionRecord,
 )
-_INVOICE_COLUMNS = (
+from services.billing.repository import AbstractBillingRepository
+
+from .base import BaseSqlRepository, to_record
+
+# Columns an invoice upsert leaves alone.
+_INVOICE_KEEP = (
     "id",
     "organization_id",
     "stripe_invoice_id",
-    "billing_period",
-    "base_amount",
     "penalty_percentage",
     "penalty_amount",
-    "total_amount",
-    "currency",
-    "status",
-    "due_date",
-    "paid_at",
-    "hosted_invoice_url",
 )
 
 
-def _sub(row: SubscriptionRow) -> dict:
-    return {c: getattr(row, c) for c in _SUB_COLUMNS}
+def _sub(row: SubscriptionRow) -> SubscriptionRecord:
+    return to_record(SubscriptionRecord, row)
 
 
-def _invoice(row: InvoiceRow) -> dict:
-    return {c: getattr(row, c) for c in _INVOICE_COLUMNS}
+def _invoice(row: InvoiceRow) -> InvoiceRecord:
+    return to_record(InvoiceRecord, row)
 
 
-class SqlBillingRepository(BaseSqlRepository):
+class SqlBillingRepository(BaseSqlRepository, AbstractBillingRepository):
     # --- subscriptions ------------------------------------------------------
-    def get_subscription(self, organization_id: uuid.UUID) -> dict | None:
+    def get_subscription(self, organization_id: uuid.UUID) -> SubscriptionRecord | None:
         with self._session() as s:
             row = s.execute(
                 select(SubscriptionRow).where(SubscriptionRow.organization_id == organization_id)
@@ -63,7 +50,7 @@ class SqlBillingRepository(BaseSqlRepository):
 
     def find_subscription(
         self, *, stripe_subscription_id: str | None = None, stripe_customer_id: str | None = None
-    ) -> dict | None:
+    ) -> SubscriptionRecord | None:
         stmt = select(SubscriptionRow)
         if stripe_subscription_id:
             stmt = stmt.where(SubscriptionRow.stripe_subscription_id == stripe_subscription_id)
@@ -75,7 +62,7 @@ class SqlBillingRepository(BaseSqlRepository):
             row = s.execute(stmt.limit(1)).scalar_one_or_none()
             return _sub(row) if row else None
 
-    def create_subscription(self, **fields: Any) -> dict:
+    def create_subscription(self, **fields: Any) -> SubscriptionRecord:
         """Idempotent per organization (``UNIQUE(organization_id)``)."""
         fields.setdefault("id", uuid.uuid4())
         with self._transaction() as s:
@@ -91,7 +78,9 @@ class SqlBillingRepository(BaseSqlRepository):
             ).scalar_one()
             return _sub(row)
 
-    def update_subscription(self, organization_id: uuid.UUID, **fields: Any) -> dict | None:
+    def update_subscription(
+        self, organization_id: uuid.UUID, **fields: Any
+    ) -> SubscriptionRecord | None:
         with self._transaction() as s:
             row = s.execute(
                 select(SubscriptionRow)
@@ -105,7 +94,7 @@ class SqlBillingRepository(BaseSqlRepository):
             s.flush()
             return _sub(row)
 
-    def list_past_due(self) -> list[dict]:
+    def list_past_due(self) -> list[SubscriptionRecord]:
         with self._session() as s:
             rows = s.execute(
                 select(SubscriptionRow).where(
@@ -139,29 +128,24 @@ class SqlBillingRepository(BaseSqlRepository):
             )
 
     # --- invoices -------------------------------------------------------------
-    def upsert_invoice(self, **fields: Any) -> dict:
+    def upsert_invoice(self, **fields: Any) -> InvoiceRecord:
+        """Mirror a Stripe invoice; penalties (set by the overdue job) are never overwritten."""
         fields.setdefault("id", uuid.uuid4())
-        update_cols = {
-            k: v
-            for k, v in fields.items()
-            if k not in ("id", "organization_id", "stripe_invoice_id", "penalty_percentage", "penalty_amount")
-        }
+        mirrored = {k: v for k, v in fields.items() if k not in _INVOICE_KEEP}
+        insert = pg_insert(InvoiceRow).values(**fields)
+        same_invoice = InvoiceRow.stripe_invoice_id == fields["stripe_invoice_id"]
+        stored = select(InvoiceRow).where(same_invoice)
         with self._transaction() as s:
             s.execute(
-                pg_insert(InvoiceRow)
-                .values(**fields)
-                .on_conflict_do_update(index_elements=["stripe_invoice_id"], set_=update_cols)
+                insert.on_conflict_do_update(index_elements=["stripe_invoice_id"], set_=mirrored)
             )
-            row = s.execute(
-                select(InvoiceRow).where(InvoiceRow.stripe_invoice_id == fields["stripe_invoice_id"])
-            ).scalar_one()
-            return _invoice(row)
+            return _invoice(s.execute(stored).scalar_one())
 
     def update_invoice(self, invoice_id: uuid.UUID, **fields: Any) -> None:
         with self._transaction() as s:
             s.execute(update(InvoiceRow).where(InvoiceRow.id == invoice_id).values(**fields))
 
-    def list_invoices(self, organization_id: uuid.UUID, limit: int = 100) -> list[dict]:
+    def list_invoices(self, organization_id: uuid.UUID, limit: int = 100) -> list[InvoiceRecord]:
         with self._session() as s:
             rows = s.execute(
                 select(InvoiceRow)
@@ -171,14 +155,16 @@ class SqlBillingRepository(BaseSqlRepository):
             ).scalars()
             return [_invoice(r) for r in rows]
 
-    def get_invoice(self, organization_id: uuid.UUID, invoice_id: uuid.UUID) -> dict | None:
+    def get_invoice(
+        self, organization_id: uuid.UUID, invoice_id: uuid.UUID
+    ) -> InvoiceRecord | None:
         with self._session() as s:
             row = s.get(InvoiceRow, invoice_id)
             if row is None or row.organization_id != organization_id:
                 return None
             return _invoice(row)
 
-    def latest_open_invoice(self, organization_id: uuid.UUID) -> dict | None:
+    def latest_open_invoice(self, organization_id: uuid.UUID) -> InvoiceRecord | None:
         with self._session() as s:
             row = s.execute(
                 select(InvoiceRow)
@@ -189,18 +175,18 @@ class SqlBillingRepository(BaseSqlRepository):
             return _invoice(row) if row else None
 
     # --- organization / Connect ----------------------------------------------
-    def get_organization(self, organization_id: uuid.UUID) -> dict | None:
+    def get_organization(self, organization_id: uuid.UUID) -> BillingOrganizationRecord | None:
         with self._session() as s:
             row = s.get(OrganizationRow, organization_id)
             if row is None:
                 return None
-            return {
-                "id": row.id,
-                "name": row.name,
-                "stripe_account_id": row.stripe_account_id,
-                "charges_enabled": row.stripe_charges_enabled,
-                "payouts_enabled": row.stripe_payouts_enabled,
-            }
+            return BillingOrganizationRecord(
+                id=row.id,
+                name=row.name,
+                stripe_account_id=row.stripe_account_id,
+                charges_enabled=row.stripe_charges_enabled,
+                payouts_enabled=row.stripe_payouts_enabled,
+            )
 
     def set_stripe_account(self, organization_id: uuid.UUID, account_id: str) -> str:
         """First writer wins; returns the stored account id."""

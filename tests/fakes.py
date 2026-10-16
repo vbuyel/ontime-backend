@@ -1,6 +1,7 @@
 """In-memory stand-ins for every third-party edge (Stripe, S3, Google, Telegram, AI)."""
 from __future__ import annotations
 
+import dataclasses
 import json
 import uuid
 from collections.abc import Sequence
@@ -8,10 +9,21 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
-from services.ai.provider import GeneratedImage, PromptRejected
-from services.integrations.google import GoogleApiError, InvalidGrant, TokenSet
+from services.ai.ports import GeneratedImage, ImageProvider
+from services.ai.provider import PromptRejected
+from services.email.ports import EmailSender
+from services.integrations.ports import GoogleApiError, GoogleCalendarApi, InvalidGrant, TokenSet
+from services.messaging.ports import TelegramApi
 from services.messaging.telegram import TelegramSendError
-from services.payments.protocols import Intent, InvalidSignature, InvoiceInfo, SubscriptionInfo
+from services.payments.ports import (
+    Intent,
+    InvalidSignature,
+    InvoiceInfo,
+    PaymentGateway,
+    PaymentIntentRequest,
+    SubscriptionInfo,
+)
+from services.storage.ports import ObjectStorage
 
 VALID_SIGNATURE = "valid-signature"
 
@@ -25,7 +37,7 @@ BUSINESS_DETAILS: dict[str, Any] = {
 }
 
 
-class FakeGateway:
+class FakeGateway(PaymentGateway):
     configured = True
 
     def __init__(self) -> None:
@@ -58,7 +70,8 @@ class FakeGateway:
         return f"https://connect.stripe.test/{kw['account_id']}"
 
     # intents
-    def create_payment_intent(self, **kw: Any) -> Intent:
+    def create_payment_intent(self, request: PaymentIntentRequest) -> Intent:
+        kw = dataclasses.asdict(request)
         self._record("create_payment_intent", **kw)
         if kw.get("off_session"):
             return self._once(
@@ -135,7 +148,7 @@ class FakeGateway:
         return json.loads(payload)
 
 
-class FakeStorage:
+class FakeStorage(ObjectStorage):
     def __init__(self) -> None:
         self.objects: dict[str, bytes] = {}
         self.deleted: list[str] = []
@@ -160,7 +173,7 @@ class FakeStorage:
         return f"https://cdn.test/{key}"
 
 
-class FakeGoogleApi:
+class FakeGoogleApi(GoogleCalendarApi):
     def __init__(self) -> None:
         self.events: dict[str, dict[str, Any]] = {}
         self.log: list[tuple[str, str, str]] = []  # (op, access_token, event_id)
@@ -213,7 +226,7 @@ class FakeGoogleApi:
         return list(self.calendar_events)
 
 
-class FakeTelegram:
+class FakeTelegram(TelegramApi):
     def __init__(self) -> None:
         self.forwarded: list[tuple[str, int, int]] = []
         self.sent: list[tuple[Any, str]] = []
@@ -238,7 +251,7 @@ class FakeTelegram:
         self.sent.append((chat_id, text))
 
 
-class FakeImageProvider:
+class FakeImageProvider(ImageProvider):
     def __init__(self) -> None:
         self.calls: list[tuple[str, bool]] = []
         self.references: list[int] = []
@@ -252,3 +265,31 @@ class FakeImageProvider:
         if self.reject:
             raise PromptRejected("safety")
         return GeneratedImage(b"\x89PNG\r\n\x1a\nresult", Decimal("0.04"))
+
+
+class FakeEmailSender(EmailSender):
+    """Collects outgoing e-mails instead of talking to SMTP.
+
+    E-mails are queued by the API and sent by the worker. Reading ``sent_messages``
+    first lets the worker catch up (``pump``), so tests assert on what a real worker
+    would already have delivered.
+    """
+
+    def __init__(self) -> None:
+        self._sent: list[Any] = []
+        self.pump: Any = None  # set by the ``client`` fixture
+        self.fail = False  # simulate an unreachable SMTP server
+        self.attempts = 0  # every send() call, successful or not
+
+    @property
+    def sent_messages(self) -> list[Any]:
+        if self.pump is not None:
+            self.pump()
+        return self._sent
+
+    def send(self, message: Any) -> bool:
+        self.attempts += 1
+        if self.fail:
+            return False
+        self._sent.append(message)
+        return True

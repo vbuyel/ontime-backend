@@ -4,41 +4,30 @@ from __future__ import annotations
 import uuid
 from typing import Any
 
-from pydantic import BaseModel, Field
-
 from services.exceptions import ConflictError, NotFoundError
-from services.personnel.service import PersonnelService
+from services.personnel.base import AbstractPersonnelService
+from services.portfolio.base import AbstractPortfolioService
 from services.shared.events import DomainEvent
 from services.storage.service import (
-    StorageService,
+    ObjectStorage,
     new_upload,
     validate_uploaded_image,
 )
 
-
-class PortfolioConfirm(BaseModel):
-    storage_key: str = Field(min_length=1, max_length=500)
-    description: str = Field(default="", max_length=500)
-
-
-class PortfolioPatch(BaseModel):
-    description: str | None = Field(default=None, max_length=500)
-    position: int | None = Field(default=None, ge=0)
+from .models import PortfolioConfirm, PortfolioItem, PortfolioPatch
+from .records import PortfolioItemRecord
+from .repository import AbstractPortfolioRepository
 
 
-class UploadRequest(BaseModel):
-    content_type: str = "image/jpeg"
+class PortfolioService(AbstractPortfolioService):
+    events = ("storage.object_deleted",)
 
-
-class PortfolioItem(BaseModel):
-    id: str
-    position: int
-    description: str
-    url: str
-
-
-class PortfolioService:
-    def __init__(self, personnel: PersonnelService, store: Any, storage: StorageService) -> None:
+    def __init__(
+        self,
+        personnel: AbstractPersonnelService,
+        store: AbstractPortfolioRepository,
+        storage: ObjectStorage,
+    ) -> None:
         self._personnel = personnel
         self._store = store
         self._storage = storage
@@ -87,12 +76,12 @@ class PortfolioService:
         if event.name == "storage.object_deleted":
             self._storage.delete(event.data["storage_key"])
 
-    def _to_item(self, row: dict) -> PortfolioItem:
+    def _to_item(self, row: PortfolioItemRecord) -> PortfolioItem:
         return PortfolioItem(
-            id=str(row["id"]),
-            position=row["position"],
-            description=row["description"],
-            url=self._storage.url(row["storage_key"]),
+            id=str(row.id),
+            position=row.position,
+            description=row.description,
+            url=self._storage.url(row.storage_key),
         )
 
     @staticmethod

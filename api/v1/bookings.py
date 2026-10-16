@@ -14,36 +14,41 @@ from __future__ import annotations
 import uuid
 from datetime import datetime
 from decimal import Decimal
+from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, Query
+from pydantic import BaseModel, ConfigDict, Field
 
 from api.dependencies import (
     get_booking_service,
+    get_card_service,
     get_catalog_service,
+    get_charge_service,
     get_customer_service,
-    get_payment_service,
     get_review_service,
 )
 from api.guards import ADMIN, CUSTOMER, STAFF, require_role, tenant_id
 from services.auth.models import CurrentUser
+from services.bookings.base import AbstractBookingService
 from services.bookings.models import (
     Booking,
     BookingCancel,
     BookingCreate,
     BookingCreated,
+    BookingQuery,
     BookingReschedule,
     BookingStatus,
     CancelledBy,
     PaymentInstructions,
 )
-from services.bookings.service import BookingService
-from services.catalog.service import CatalogService
-from services.customers.service import CustomerService
+from services.catalog.base import AbstractCatalogService
+from services.customers.base import AbstractCustomerService
 from services.exceptions import NotFoundError, PermissionDeniedError, ValidationError
 from services.pagination import DEFAULT_LIMIT, MAX_LIMIT, Page
-from services.payments.service import PaymentService
+from services.payments.base import AbstractCardService, AbstractChargeService
+from services.payments.scenario_plans import calculate_payment_breakdown
+from services.reviews.base import AbstractReviewService
 from services.reviews.models import Review, ReviewCreate
-from services.reviews.service import ReviewService
 
 router = APIRouter(prefix="/bookings", tags=["bookings"])
 
@@ -69,21 +74,95 @@ def _is_visible(user: CurrentUser, booking: Booking) -> bool:
     return user.role == ADMIN
 
 
-def _load_visible(service: BookingService, user: CurrentUser, booking_id: str) -> Booking:
+def _load_visible(service: AbstractBookingService, user: CurrentUser, booking_id: str) -> Booking:
     booking = service.get(booking_id)
     if not _is_visible(user, booking):
         raise NotFoundError("Booking not found")
     return booking
 
 
+
+
+class BookingDesk:
+    """What creating a booking needs (a FastAPI dependency class)."""
+
+    def __init__(
+        self,
+        bookings: AbstractBookingService = Depends(get_booking_service),
+        catalog: AbstractCatalogService = Depends(get_catalog_service),
+        customers: AbstractCustomerService = Depends(get_customer_service),
+        cards: AbstractCardService = Depends(get_card_service),
+    ) -> None:
+        self.bookings = bookings
+        self.catalog = catalog
+        self.customers = customers
+        self.cards = cards
+
+    def check_booker(self, user: CurrentUser, data: BookingCreate) -> None:
+        """A customer books for themselves; staff for a client of their own base."""
+        if user.role == CUSTOMER:
+            if data.customer_id != user.customer_id:
+                raise PermissionDeniedError("Customers can only book for themselves")
+            return
+        org_id = tenant_id(user)
+        if self.catalog.get(data.service_id).organization_id != org_id:
+            raise NotFoundError("Service not found")
+        self.customers.get_for_organization(org_id, data.customer_id)
+
+    def with_card_setup(self, booking: Booking) -> BookingCreated:
+        result = BookingCreated(**booking.model_dump())
+        started = self.cards.start(booking.id)
+        if started["client_secret"]:
+            result.payment = PaymentInstructions(
+                intent_type=str(started["intent_type"]), client_secret=started["client_secret"]
+            )
+            result.payment_status = "pending"
+        return result
+
+
+class BookingListParams(BaseModel):
+    """Query parameters of ``GET /bookings``."""
+
+    model_config = ConfigDict(populate_by_name=True)
+
+    status: list[BookingStatus] | None = Field(default=None, description="Repeat for several")
+    personnel_id: uuid.UUID | None = None
+    customer_id: uuid.UUID | None = None
+    from_: datetime | None = Field(default=None, alias="from", description="Start >= (tz-aware)")
+    to: datetime | None = Field(default=None, description="Start < (with timezone)")
+    cursor: str | None = None
+    limit: int = Field(default=DEFAULT_LIMIT, ge=1, le=MAX_LIMIT)
+
+    def query(self, **scope: Any) -> BookingQuery:
+        filters: dict[str, Any] = {
+            "personnel_id": str(self.personnel_id) if self.personnel_id else None,
+            "customer_id": str(self.customer_id) if self.customer_id else None,
+        }
+        return BookingQuery(
+            **(filters | scope), statuses=self.status, starts_from=self.from_, starts_to=self.to
+        )
+
+
+def _scoped(user: CurrentUser, params: BookingListParams) -> BookingQuery | None:
+    """The caller's own scope; filters can only narrow it. ``None``: nothing is visible."""
+    requested = params.query()
+    if user.role == CUSTOMER:
+        if requested.customer_id not in (None, user.customer_id):
+            return None
+        return params.query(customer_id=user.customer_id)
+    org_id = tenant_id(user)
+    if user.role == STAFF:
+        if requested.personnel_id not in (None, user.personnel_id):
+            return None
+        return params.query(organization_id=org_id, personnel_id=user.personnel_id)
+    return params.query(organization_id=org_id)
+
+
 @router.post("", response_model=BookingCreated, status_code=201)
 def create_booking(
     data: BookingCreate,
     user: CurrentUser = Depends(require_role(CUSTOMER, STAFF, ADMIN)),
-    service: BookingService = Depends(get_booking_service),
-    catalog: CatalogService = Depends(get_catalog_service),
-    customers: CustomerService = Depends(get_customer_service),
-    payments: PaymentService = Depends(get_payment_service),
+    desk: BookingDesk = Depends(BookingDesk),
 ) -> BookingCreated:
     """Create a ``held`` booking and save a card. Nothing is charged yet.
 
@@ -92,58 +171,31 @@ def create_booking(
     and ``confirm_until_msk``, the clock time in Europe/Moscow by which an admin must
     confirm. The admin's confirm request is the one charge.
     """
-    if user.role == CUSTOMER:
-        if data.customer_id != user.customer_id:
-            raise PermissionDeniedError("Customers can only book for themselves")
-    else:
-        org_id = tenant_id(user)
-        if catalog.get(data.service_id).organization_id != org_id:
-            raise NotFoundError("Service not found")
-        # The client must already be in this organization's client base.
-        customers.get_for_organization(org_id, data.customer_id)
-
-    booking = service.create(data)
-
+    desk.check_booker(user, data)
+    booking = desk.bookings.create(data)
     # A customer booking at a business becomes part of that business's client base.
-    customers.ensure_linked(booking.organization_id, booking.customer_id)
-    result = BookingCreated(**booking.model_dump())
-    started = payments.start(booking.id)
-    if started["client_secret"]:
-        result.payment = PaymentInstructions(
-            intent_type=str(started["intent_type"]), client_secret=started["client_secret"]
-        )
-        result.payment_status = "pending"
-    return result
+    desk.customers.ensure_linked(booking.organization_id, booking.customer_id)
+    return desk.with_card_setup(booking)
 
 
 @router.get("/quote")
 def quote_payment_scenario(
     service_amount: Decimal = Query(..., ge=0, description="Service cost"),
-    scenario: str = Query(default="on_site", description="on_site (Scenario A) or prepaid (Scenario B)"),
+    scenario: str = Query(default="on_site", description="on_site (A) or prepaid (B)"),
     currency: str = Query(default="BYN"),
-    payments: PaymentService = Depends(get_payment_service),
-) -> dict:
+) -> dict[str, Any]:
     """Preview payment economics and split receiver parameters for Scenario A or B."""
-    breakdown = payments.quote_breakdown(
-        service_amount=service_amount,
-        scenario=scenario,
-        currency=currency,
+    breakdown = calculate_payment_breakdown(
+        service_amount=service_amount, scenario=scenario, currency=currency
     )
     return breakdown.model_dump()
 
 
-
 @router.get("", response_model=Page[Booking])
 def list_bookings(
-    status: list[BookingStatus] | None = Query(default=None, description="Repeat to filter by several"),
-    personnel_id: uuid.UUID | None = None,
-    customer_id: uuid.UUID | None = None,
-    from_: datetime | None = Query(default=None, alias="from", description="Start >= (with timezone)"),
-    to: datetime | None = Query(default=None, description="Start < (with timezone)"),
-    cursor: str | None = None,
-    limit: int = Query(default=DEFAULT_LIMIT, ge=1, le=MAX_LIMIT),
+    params: Annotated[BookingListParams, Query()],
     user: CurrentUser = Depends(require_role(CUSTOMER, STAFF, ADMIN)),
-    service: BookingService = Depends(get_booking_service),
+    service: AbstractBookingService = Depends(get_booking_service),
 ) -> Page[Booking]:
     """Bookings in calendar order (by start time), within the caller's scope.
 
@@ -151,46 +203,17 @@ def list_bookings(
     A customer sees only their own bookings and a master only theirs: ``customer_id`` /
     ``personnel_id`` can only narrow the result further, never widen it.
     """
-    pid = str(personnel_id) if personnel_id else None
-    cid = str(customer_id) if customer_id else None
-    if user.role == CUSTOMER:
-        if cid is not None and cid != user.customer_id:
-            return Page(items=[], next_cursor=None, limit=limit)
-        return service.list_all(
-            customer_id=user.customer_id, personnel_id=pid, cursor=cursor, limit=limit,
-            statuses=status, starts_from=from_, starts_to=to,
-        )
-    org_id = tenant_id(user)
-    if user.role == STAFF:
-        if pid is not None and pid != user.personnel_id:
-            return Page(items=[], next_cursor=None, limit=limit)
-        return service.list_all(
-            organization_id=org_id,
-            personnel_id=user.personnel_id,
-            customer_id=cid,
-            cursor=cursor,
-            limit=limit,
-            statuses=status,
-            starts_from=from_,
-            starts_to=to,
-        )
-    return service.list_all(
-        organization_id=org_id,
-        personnel_id=pid,
-        customer_id=cid,
-        cursor=cursor,
-        limit=limit,
-        statuses=status,
-        starts_from=from_,
-        starts_to=to,
-    )
+    query = _scoped(user, params)
+    if query is None:
+        return Page(items=[], next_cursor=None, limit=params.limit)
+    return service.list_all(query, cursor=params.cursor, limit=params.limit)
 
 
 @router.get("/{booking_id}", response_model=Booking)
 def get_booking(
     booking_id: uuid.UUID,
     user: CurrentUser = Depends(require_role(CUSTOMER, STAFF, ADMIN)),
-    service: BookingService = Depends(get_booking_service),
+    service: AbstractBookingService = Depends(get_booking_service),
 ) -> Booking:
     return _load_visible(service, user, str(booking_id))
 
@@ -200,8 +223,8 @@ def review_booking(
     booking_id: uuid.UUID,
     data: ReviewCreate,
     user: CurrentUser = Depends(require_role(CUSTOMER)),
-    service: BookingService = Depends(get_booking_service),
-    reviews: ReviewService = Depends(get_review_service),
+    service: AbstractBookingService = Depends(get_booking_service),
+    reviews: AbstractReviewService = Depends(get_review_service),
 ) -> Review:
     """Rate the master after a completed visit (customer, own booking only).
 
@@ -217,15 +240,15 @@ def transition_booking(
     booking_id: uuid.UUID,
     status: BookingStatus,
     user: CurrentUser = Depends(require_role(CUSTOMER, STAFF, ADMIN)),
-    service: BookingService = Depends(get_booking_service),
-    payments: PaymentService = Depends(get_payment_service),
+    service: AbstractBookingService = Depends(get_booking_service),
+    charges: AbstractChargeService = Depends(get_charge_service),
 ) -> Booking:
     _load_visible(service, user, str(booking_id))
     if status not in _ALLOWED_TRANSITIONS[user.role]:
         raise PermissionDeniedError("Insufficient permissions")
     if status == BookingStatus.CONFIRMED:
         # Admin only (staff and customers are rejected above). One charge, then confirmed.
-        return payments.confirm(str(booking_id))
+        return charges.confirm(str(booking_id))
     return service.transition(str(booking_id), status, cancelled_by=_cancelled_by(user))
 
 
@@ -234,13 +257,12 @@ def cancel_booking(
     booking_id: uuid.UUID,
     data: BookingCancel | None = None,
     user: CurrentUser = Depends(require_role(CUSTOMER, ADMIN)),
-    service: BookingService = Depends(get_booking_service),
+    service: AbstractBookingService = Depends(get_booking_service),
 ) -> Booking:
     """Cancel a booking (it is kept, with ``cancelled_at/by`` and the optional reason)."""
     _load_visible(service, user, str(booking_id))
-    return service.cancel(
-        str(booking_id), _cancelled_by(user), data.reason if data is not None else None
-    )
+    reason = data.reason if data is not None else None
+    return service.cancel(str(booking_id), _cancelled_by(user), reason)
 
 
 @router.post("/{booking_id}/reschedule", response_model=Booking)
@@ -249,7 +271,7 @@ def reschedule_booking(
     start: datetime | None = None,
     data: BookingReschedule | None = None,
     user: CurrentUser = Depends(require_role(CUSTOMER, ADMIN)),
-    service: BookingService = Depends(get_booking_service),
+    service: AbstractBookingService = Depends(get_booking_service),
 ) -> Booking:
     when = start if start is not None else (data.start if data is not None else None)
     if when is None:
@@ -262,7 +284,7 @@ def reschedule_booking(
 def delete_booking(
     booking_id: uuid.UUID,
     user: CurrentUser = Depends(require_role(CUSTOMER, ADMIN)),
-    service: BookingService = Depends(get_booking_service),
+    service: AbstractBookingService = Depends(get_booking_service),
 ) -> None:
     """Alias of ``POST /bookings/{id}/cancel``: bookings are never physically deleted."""
     _load_visible(service, user, str(booking_id))

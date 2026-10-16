@@ -12,8 +12,8 @@ from fastapi import APIRouter, Depends
 from api.dependencies import get_review_service
 from api.guards import ADMIN, require_role, tenant_id
 from services.auth.models import CurrentUser
+from services.reviews.base import AbstractReviewService
 from services.reviews.models import Review
-from services.reviews.service import ReviewService
 
 router = APIRouter(prefix="/reviews", tags=["reviews"])
 
@@ -22,7 +22,7 @@ router = APIRouter(prefix="/reviews", tags=["reviews"])
 def hide_review(
     review_id: uuid.UUID,
     user: CurrentUser = Depends(require_role(ADMIN)),
-    service: ReviewService = Depends(get_review_service),
+    service: AbstractReviewService = Depends(get_review_service),
 ) -> Review:
     """Moderation: take a review of the organization's master off the public page.
 

@@ -58,16 +58,24 @@ def conform_image(
     except (UnidentifiedImageError, OSError, ValueError):
         log.warning("ai.result_not_decodable")
         return generated
-
     if size is not None:
-        width, height = size
-        edge = max(width, height)
-        if edge > MAX_EDGE:
-            scale = MAX_EDGE / edge
-            width, height = round(width * scale), round(height * scale)
-        if image.size != (width, height):
-            image = image.resize((width, height), Image.Resampling.LANCZOS)
+        image = _resized(image, size)
+    return _encoded(image, content_type)
 
+
+def _resized(image: Image.Image, size: tuple[int, int]) -> Image.Image:
+    """*size*, scaled down so the longer edge stays within ``MAX_EDGE``."""
+    width, height = size
+    edge = max(width, height)
+    if edge > MAX_EDGE:
+        scale = MAX_EDGE / edge
+        width, height = round(width * scale), round(height * scale)
+    if image.size == (width, height):
+        return image
+    return image.resize((width, height), Image.Resampling.LANCZOS)
+
+
+def _encoded(image: Image.Image, content_type: str | None) -> bytes:
     out = io.BytesIO()
     if content_type == "image/png":
         image.save(out, format="PNG", optimize=True)

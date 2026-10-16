@@ -14,12 +14,14 @@ import uuid
 from datetime import UTC, datetime
 from typing import Any
 
+from services.customers.base import AbstractCustomerService
 from services.exceptions import ConflictError, NotFoundError, ValidationError
 from services.pagination import DEFAULT_LIMIT, Page
 
 from .models import Customer, CustomerCreate
 from .phone import normalize_phone
-from .protocols import CustomerStore
+from .records import CustomerRecord
+from .repository import AbstractCustomerRepository
 
 
 def _parse_uuid(value: str) -> uuid.UUID | None:
@@ -33,15 +35,15 @@ def _name_key(value: object) -> str:
     return " ".join(str(value or "").split()).casefold()
 
 
-def _same_person(profile: dict, data: CustomerCreate) -> bool:
+def _same_person(profile: CustomerRecord, data: CustomerCreate) -> bool:
     """The caller already knows who the existing profile belongs to."""
-    return _name_key(profile.get("first_name")) == _name_key(data.first_name) and _name_key(
-        profile.get("last_name")
+    return _name_key(profile.first_name) == _name_key(data.first_name) and _name_key(
+        profile.last_name
     ) == _name_key(data.last_name)
 
 
-class CustomerService:
-    def __init__(self, store: CustomerStore) -> None:
+class CustomerService(AbstractCustomerService):
+    def __init__(self, store: AbstractCustomerRepository) -> None:
         self._store = store
 
     def create(self, data: CustomerCreate, organization_id: str) -> Customer:
@@ -68,9 +70,9 @@ class CustomerService:
             )
         else:
             # Linked by phone + name only: the business does not get the stored e-mail.
-            raw = {**existing, "email": None}
+            raw = existing.replace(email=None)
         if not self._store.link_to_organization(
-            org_id, raw["id"], contact_visible=existing is None
+            org_id, raw.id, contact_visible=existing is None
         ):
             raise ConflictError("A customer with this phone already exists")
         return self._to_domain(raw)
@@ -134,31 +136,31 @@ class CustomerService:
         q: str | None = None,
     ) -> Page[Customer]:
         """Clients of the organization; ``phone`` is an exact match after E.164 normalisation."""
-        normalized: str | None = None
-        if phone is not None:
-            try:
-                normalized = normalize_phone(phone)
-            except ValueError as exc:
-                raise ValidationError(str(exc)) from None
         items, next_cursor = self._store.list_for_organization(
             uuid.UUID(organization_id),
             cursor=cursor,
             limit=limit,
-            phone=normalized,
+            phone=_normalized_phone(phone),
             q=(q or "").strip() or None,
         )
-        return Page(
-            items=[self._to_domain(r) for r in items],
-            next_cursor=next_cursor,
-            limit=limit,
-        )
+        return Page(items=[self._to_domain(r) for r in items], next_cursor=next_cursor, limit=limit)
 
     @staticmethod
-    def _to_domain(raw: dict) -> Customer:
+    def _to_domain(raw: CustomerRecord) -> Customer:
         return Customer(
-            id=str(raw["id"]),
-            first_name=raw["first_name"],
-            last_name=raw["last_name"],
-            phone=raw["phone"],
-            email=raw.get("email"),
+            id=str(raw.id),
+            first_name=raw.first_name,
+            last_name=raw.last_name,
+            phone=raw.phone,
+            email=raw.email,
         )
+
+
+def _normalized_phone(phone: str | None) -> str | None:
+    """E.164 form of a search phone; an unparsable one is a 422."""
+    if phone is None:
+        return None
+    try:
+        return normalize_phone(phone)
+    except ValueError as exc:
+        raise ValidationError(str(exc)) from None

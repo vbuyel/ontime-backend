@@ -2,14 +2,15 @@
 from __future__ import annotations
 
 import uuid
-from collections.abc import Callable
 from datetime import UTC, date, datetime, time, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
 
 from services.exceptions import ConflictError, NotFoundError
-from services.organizations.service import OrganizationService
+from services.organizations.base import AbstractOrganizationService
 from services.pagination import DEFAULT_LIMIT, Page
+from services.personnel.base import AbstractPersonnelService
+from services.shared.usage_listener import IgnoreUsage, UsageListener
 
 from .models import (
     Personnel,
@@ -19,20 +20,21 @@ from .models import (
     WorkingHours,
     WorkingHoursReplace,
 )
-from .protocols import PersonnelStore
+from .records import PersonnelRecord, ScheduleExceptionRecord, WorkingHoursRecord
+from .repository import AbstractPersonnelRepository
 
 
-class PersonnelService:
+class PersonnelService(AbstractPersonnelService):
     def __init__(
-        self, organizations: OrganizationService, store: PersonnelStore
+        self,
+        organizations: AbstractOrganizationService,
+        store: AbstractPersonnelRepository,
+        usage: UsageListener | None = None,
     ) -> None:
         self._orgs = organizations
         self._store = store
-        self._usage_sync: Callable[[str], None] | None = None
-
-    def set_usage_sync(self, sync: Callable[[str], None]) -> None:
-        """Called after a master is added or retired so the monthly bill can follow."""
-        self._usage_sync = sync
+        # Told after a master is added or retired so the monthly bill can follow.
+        self._usage = usage or IgnoreUsage()
 
     def create(self, data: PersonnelCreate) -> Personnel:
         self._orgs.get(data.organization_id)
@@ -86,8 +88,7 @@ class PersonnelService:
         self._notify(existing.organization_id)
 
     def _notify(self, organization_id: str) -> None:
-        if self._usage_sync is not None:
-            self._usage_sync(organization_id)
+        self._usage.usage_changed(organization_id)
 
     def list_all(
         self,
@@ -154,23 +155,10 @@ class PersonnelService:
         pk = self._require_uuid(personnel_id)
         member = self.get(personnel_id)
         tz = ZoneInfo(self._orgs.get(member.organization_id).timezone)
-
-        day_start = datetime.combine(data.day, time.min, tz).astimezone(UTC)
-        day_end = datetime.combine(data.day + timedelta(days=1), time.min, tz).astimezone(UTC)
-        if data.unavailable:
-            blocked = self._store.has_active_bookings(pk, day_start, day_end)
-        else:
-            assert data.work_start is not None and data.work_end is not None
-            open_from = datetime.combine(data.day, data.work_start, tz).astimezone(UTC)
-            open_to = datetime.combine(data.day, data.work_end, tz).astimezone(UTC)
-            blocked = self._store.has_active_bookings(
-                pk, day_start, open_from
-            ) or self._store.has_active_bookings(pk, open_to, day_end)
-        if blocked:
+        if any(self._store.has_active_bookings(pk, *gap) for gap in _closed_hours(data, tz)):
             raise ConflictError(
                 "Active bookings exist outside the new schedule; reschedule or cancel them first"
             )
-
         raw = self._store.add_schedule_exception(
             pk, data.day, data.unavailable, data.work_start, data.work_end
         )
@@ -214,35 +202,47 @@ class PersonnelService:
         return parsed
 
     @staticmethod
-    def _hours_to_domain(raw: dict) -> WorkingHours:
+    def _hours_to_domain(raw: WorkingHoursRecord) -> WorkingHours:
         return WorkingHours(
-            id=str(raw["id"]),
-            weekday=raw["weekday"],
-            work_start=raw["work_start"],
-            work_end=raw["work_end"],
+            id=str(raw.id),
+            weekday=raw.weekday,
+            work_start=raw.work_start,
+            work_end=raw.work_end,
         )
 
     @staticmethod
-    def _exception_to_domain(raw: dict) -> ScheduleException:
+    def _exception_to_domain(raw: ScheduleExceptionRecord) -> ScheduleException:
         return ScheduleException(
-            id=str(raw["id"]),
-            personnel_id=str(raw["personnel_id"]),
-            day=raw["day"],
-            unavailable=raw["unavailable"],
-            work_start=raw["work_start"],
-            work_end=raw["work_end"],
+            id=str(raw.id),
+            personnel_id=str(raw.personnel_id),
+            day=raw.day,
+            unavailable=raw.unavailable,
+            work_start=raw.work_start,
+            work_end=raw.work_end,
         )
 
     @staticmethod
-    def _to_domain(raw: dict) -> Personnel:
+    def _to_domain(raw: PersonnelRecord) -> Personnel:
         return Personnel(
-            id=str(raw["id"]),
-            organization_id=str(raw["organization_id"]),
-            name=raw["name"],
-            bio=raw.get("bio", ""),
-            rating_avg=raw.get("rating_avg", 0.0),
-            rating_count=raw.get("rating_count", 0),
-            service_ids={str(sid) for sid in raw["service_ids"]},
-            work_start=raw["work_start"],
-            work_end=raw["work_end"],
+            id=str(raw.id),
+            organization_id=str(raw.organization_id),
+            name=raw.name,
+            bio=raw.bio,
+            rating_avg=raw.rating_avg,
+            rating_count=raw.rating_count,
+            service_ids={str(sid) for sid in raw.service_ids},
+            work_start=raw.work_start,
+            work_end=raw.work_end,
         )
+
+
+def _closed_hours(data: ScheduleExceptionCreate, tz: ZoneInfo) -> list[tuple[datetime, datetime]]:
+    """The UTC windows of ``data.day`` in which the master will not work."""
+    def at(clock: time, day: date = data.day) -> datetime:
+        return datetime.combine(day, clock, tz).astimezone(UTC)
+
+    day_start, day_end = at(time.min), at(time.min, data.day + timedelta(days=1))
+    if data.unavailable:
+        return [(day_start, day_end)]
+    assert data.work_start is not None and data.work_end is not None
+    return [(day_start, at(data.work_start)), (at(data.work_end), day_end)]

@@ -7,12 +7,21 @@ from unittest.mock import MagicMock
 
 from services.auth.security import hash_password, verify_password
 from services.email.models import EmailMessage, EmailTemplate
+from services.email.ports import EmailSender
 from services.email.service import EmailService
-from services.notifications.service import NotificationService
+from services.notifications import (
+    BookingContext,
+    BookingNotifier,
+    ContactBook,
+    Courier,
+    EmailChannel,
+    MessageQueue,
+)
+from services.notifications.records import QueuedMessageRecord
 from services.shared.events import DomainEvent
 
 
-class MockEmailSender:
+class MockEmailSender(EmailSender):
     def __init__(self) -> None:
         self.sent_messages: list[EmailMessage] = []
 
@@ -99,7 +108,7 @@ def test_email_service_templates_and_dispatch():
 
 
 # ==============================================================================
-# 4. NotificationService Dispatches Email on Domain Events
+# 4. BookingNotifier queues the e-mail; EmailChannel sends it
 # ==============================================================================
 def test_notification_service_dispatches_email_on_event():
     sender = MockEmailSender()
@@ -126,11 +135,14 @@ def test_notification_service_dispatches_email_on_event():
     mock_customers_svc = MagicMock()
     mock_customers_svc.get.return_value = mock_customer
 
-    notif_svc = NotificationService(
-        store=mock_notif_store,
-        email_service=email_service,
-        bookings=mock_bookings_svc,
-        customers=mock_customers_svc,
+    queue = MessageQueue(mock_notif_store)
+    notifier = BookingNotifier(
+        queue,
+        mock_bookings_svc,
+        mock_customers_svc,
+        ContactBook(None),
+        BookingContext(),
+        Courier(queue, telegram_configured=False),
     )
 
     # Trigger booking.confirmed domain event
@@ -141,26 +153,27 @@ def test_notification_service_dispatches_email_on_event():
         id=str(uuid.uuid4()),
     )
 
-    notif_svc.handle(event)
+    notifier.handle(event)
 
     # Handling only RECORDS the notification and QUEUES the e-mail — no SMTP here.
     assert sender.sent_messages == []
-    channels = [call.kwargs["channel"] for call in mock_notif_store.add.call_args_list]
-    assert channels == ["internal", "email"]
-    email_call = mock_notif_store.add.call_args_list[1]
-    assert email_call.kwargs["status"] == "queued"
-    assert email_call.kwargs["recipient"] == "jane.doe@example.com"
-    assert email_call.kwargs["dedupe_key"] == f"{event.id}:email"
+    rows = [call.args[0] for call in mock_notif_store.add.call_args_list]
+    assert [row.channel for row in rows] == ["internal", "email"]
+    email_row = rows[1]
+    assert email_row.status == "queued"
+    assert email_row.recipient == "jane.doe@example.com"
+    assert email_row.dedupe_key == f"{event.id}:email"
 
     # The worker later sends the queued row.
-    row = {
-        "id": uuid.uuid4(),
-        "kind": event.name,
-        "recipient": email_call.kwargs["recipient"],
-        "template": email_call.kwargs["template"],
-        "payload": email_call.kwargs["payload"],
-    }
-    notif_svc._send_queued(row)
+    row = QueuedMessageRecord(
+        id=uuid.uuid4(),
+        channel="email",
+        kind=event.name,
+        recipient=email_row.recipient,
+        template=email_row.template,
+        payload=email_row.payload or {},
+    )
+    EmailChannel(email_service).send(row)
     assert len(sender.sent_messages) == 1
     sent = sender.sent_messages[0]
     assert sent.to_email == "jane.doe@example.com"

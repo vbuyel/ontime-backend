@@ -1,8 +1,12 @@
-from .models import GetOccupiedIntervals, Slot
+from .models import CalendarUnavailable, Slot
+from .ports import AbstractExternalCalendar, AbstractOccupancy, NoExternalCalendar
 from .service import AvailabilityService
 
 __all__ = [
+    "AbstractExternalCalendar",
+    "AbstractOccupancy",
     "AvailabilityService",
-    "GetOccupiedIntervals",
+    "CalendarUnavailable",
+    "NoExternalCalendar",
     "Slot",
 ]

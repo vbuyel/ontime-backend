@@ -7,50 +7,34 @@ once ``stripe_events.processed_at`` is set, and every reaction is itself idempot
 """
 from __future__ import annotations
 
-from collections.abc import Callable
-from typing import Any
+from collections import defaultdict
+from collections.abc import Sequence
 
 from services.logging import get_logger
 from services.shared.events import DomainEvent
 
-from .protocols import PaymentGateway, PaymentStore
-from .service import PaymentService
+from .ports import PaymentGateway
+from .repository import AbstractPaymentRepository
+from .webhooks_base import AbstractStripeWebhookService, StripeEventConsumer
 
 log = get_logger(__name__)
 
-Handler = Callable[[dict[str, Any]], None]
 
+class StripeWebhookService(AbstractStripeWebhookService):
+    events = ("stripe.event",)
 
-class StripeWebhookService:
     def __init__(
         self,
-        store: PaymentStore,
+        store: AbstractPaymentRepository,
         gateway: PaymentGateway,
-        payments: PaymentService,
-        billing: Any,
-        ai: Any = None,
+        consumers: Sequence[StripeEventConsumer],
     ) -> None:
         self._store = store
         self._gateway = gateway
-        self._ai = ai
-        self._routes: dict[str, Handler] = {
-            "payment_intent.succeeded": payments.on_payment_intent_succeeded,
-            "payment_intent.payment_failed": payments.on_payment_intent_failed,
-            "setup_intent.succeeded": payments.on_setup_intent_succeeded,
-            "account.updated": billing.on_account_updated,
-            "customer.subscription.created": self._subscription,
-            "customer.subscription.updated": self._subscription,
-            "customer.subscription.deleted": self._subscription,
-            "invoice.created": lambda o: billing.on_invoice_event("invoice.created", o),
-            "invoice.finalized": lambda o: billing.on_invoice_event("invoice.finalized", o),
-            "invoice.updated": lambda o: billing.on_invoice_event("invoice.updated", o),
-            "invoice.paid": lambda o: billing.on_invoice_event("invoice.paid", o),
-            "invoice.payment_failed": lambda o: billing.on_invoice_event(
-                "invoice.payment_failed", o
-            ),
-            "checkout.session.completed": billing.on_setup_completed,
-        }
-        self._billing = billing
+        self._routes: dict[str, list[StripeEventConsumer]] = defaultdict(list)
+        for consumer in consumers:
+            for event_type in consumer.event_types:
+                self._routes[event_type].append(consumer)
 
     # --- intake (API process) ---
     def receive(self, payload: bytes, signature: str | None) -> bool:
@@ -63,18 +47,12 @@ class StripeWebhookService:
         if event.name != "stripe.event":
             return
         stored = self._store.get_event(event.data["stripe_event_id"])
-        if stored is None or stored["processed_at"] is not None:
+        if stored is None or stored.processed_at is not None:
             return
-        obj = ((stored["payload"].get("data") or {}).get("object")) or {}
-        route = self._routes.get(stored["type"])
-        if route is None:
-            log.debug("stripe.event_ignored", type=stored["type"])
-        else:
-            route(obj)
-        self._store.mark_event_processed(stored["id"])
-
-    def _subscription(self, obj: dict[str, Any]) -> None:
-        if (obj.get("metadata") or {}).get("kind") == "ai" and self._ai is not None:
-            self._ai.on_subscription_event(obj)
-        else:
-            self._billing.on_subscription_event(obj)
+        obj = ((stored.payload.get("data") or {}).get("object")) or {}
+        consumers = self._routes.get(stored.type, [])
+        if not consumers:
+            log.debug("stripe.event_ignored", type=stored.type)
+        for consumer in consumers:
+            consumer.consume(stored.type, obj)
+        self._store.mark_event_processed(stored.id)

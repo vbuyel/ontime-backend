@@ -4,15 +4,16 @@ from __future__ import annotations
 from datetime import timedelta
 
 from services.logging import get_logger
+from services.outbox.base import AbstractOutboxRelay
 from services.shared.events import EventBus
-from services.shared.retry import BatchResult, exponential_backoff
+from services.shared.retry import BatchResult, RetryPolicy
 
-from .protocols import OutboxStore
+from .repository import AbstractOutboxRepository
 
 log = get_logger(__name__)
 
 
-class OutboxRelay:
+class OutboxRelay(AbstractOutboxRelay):
     """Reads ``domain_outbox`` and runs the subscribed handlers.
 
     Events are written in the same transaction as the state change, so none is lost;
@@ -23,7 +24,7 @@ class OutboxRelay:
 
     def __init__(
         self,
-        store: OutboxStore,
+        store: AbstractOutboxRepository,
         bus: EventBus,
         *,
         batch_size: int = 100,
@@ -38,12 +39,8 @@ class OutboxRelay:
 
     def run_once(self) -> BatchResult:
         """Process one batch of due events."""
-        result = self._store.process_pending(
-            self._bus.dispatch,
-            limit=self._batch_size,
-            max_attempts=self._max_attempts,
-            backoff=exponential_backoff,
-        )
+        policy = RetryPolicy(limit=self._batch_size, max_attempts=self._max_attempts)
+        result = self._store.process_pending(self._bus.dispatch, policy)
         if result.total:
             log.info(
                 "outbox.batch",

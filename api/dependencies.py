@@ -1,43 +1,72 @@
-"""FastAPI dependency providers for domain services."""
+"""FastAPI dependency providers: each returns one service, typed by its abstract class."""
 from __future__ import annotations
-
-from typing import Any
 
 from fastapi import Depends, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
-from services.analytics.service import AnalyticsService
-from services.audit.service import AuditService
+from services.ai.base import AbstractAiService, AbstractAiSubscriptionService
+from services.analytics.base import AbstractAnalyticsService
+from services.audit.base import AbstractAuditService
+from services.auth.base import (
+    AbstractAccountService,
+    AbstractInvitationService,
+    AbstractPasswordResetService,
+    AbstractRegistrationService,
+    AbstractSessionService,
+)
 from services.auth.models import CurrentUser
-from services.auth.service import AuthService
-from services.availability.service import AvailabilityService
-from services.billing.service import BillingService
-from services.bookings.service import BookingService
-from services.catalog.service import CatalogService
-from services.customers.service import CustomerService
-from services.email.service import EmailService
+from services.availability.base import AbstractAvailabilityService
+from services.billing.base import AbstractBillingService, AbstractConnectService
+from services.bookings.base import AbstractBookingService
+from services.catalog.base import AbstractCatalogService
+from services.customers.base import AbstractCustomerService
+from services.email.base import AbstractEmailService
 from services.exceptions import AuthenticationError
-from services.integrations.service import IntegrationService
-from services.notifications.service import NotificationService
-from services.organizations.service import OrganizationService
-from services.payments.service import PaymentService
-from services.personnel.service import PersonnelService
-from services.reviews.service import ReviewService
+from services.integrations.base import AbstractIntegrationService
+from services.integrations.google_base import AbstractGoogleCalendarService
+from services.messaging.base import AbstractMessagingService
+from services.messaging.telegram_base import AbstractTelegramSupportService
+from services.notifications.base import AbstractMessageQueue, AbstractNotificationService
+from services.organizations.base import AbstractOrganizationService
+from services.payments.base import AbstractCardService, AbstractChargeService
+from services.payments.webhooks_base import AbstractStripeWebhookService
+from services.personnel.base import AbstractPersonnelService
+from services.portfolio.base import AbstractPortfolioService
+from services.registry import Services
+from services.reviews.base import AbstractReviewService
 
 _bearer_scheme = HTTPBearer(auto_error=False)
 
 
-def get_auth_service(request: Request) -> AuthService:
-    return request.app.state.services["auth"]
+def _services(request: Request) -> Services:
+    services: Services = request.app.state.services
+    return services
 
 
-def get_email_service(request: Request) -> EmailService:
-    return request.app.state.services["email"]
+# --- authentication --------------------------------------------------------
+def get_session_service(request: Request) -> AbstractSessionService:
+    return _services(request).sessions
+
+
+def get_registration_service(request: Request) -> AbstractRegistrationService:
+    return _services(request).registration
+
+
+def get_invitation_service(request: Request) -> AbstractInvitationService:
+    return _services(request).invitations
+
+
+def get_password_reset_service(request: Request) -> AbstractPasswordResetService:
+    return _services(request).passwords
+
+
+def get_account_service(request: Request) -> AbstractAccountService:
+    return _services(request).accounts
 
 
 def get_current_user(
     credentials: HTTPAuthorizationCredentials | None = Depends(_bearer_scheme),
-    auth: AuthService = Depends(get_auth_service),
+    auth: AbstractSessionService = Depends(get_session_service),
 ) -> CurrentUser:
     """Resolve the Bearer access token to an active user (401 otherwise)."""
     if credentials is None:
@@ -47,7 +76,7 @@ def get_current_user(
 
 def get_optional_user(
     credentials: HTTPAuthorizationCredentials | None = Depends(_bearer_scheme),
-    auth: AuthService = Depends(get_auth_service),
+    auth: AbstractSessionService = Depends(get_session_service),
 ) -> CurrentUser | None:
     """Like ``get_current_user`` but anonymous requests yield ``None``.
 
@@ -58,77 +87,101 @@ def get_optional_user(
     return auth.authenticate(credentials.credentials)
 
 
-def get_organization_service(request: Request) -> OrganizationService:
-    return request.app.state.services["organizations"]
+# --- scheduling ------------------------------------------------------------
+def get_organization_service(request: Request) -> AbstractOrganizationService:
+    return _services(request).organizations
 
 
-def get_catalog_service(request: Request) -> CatalogService:
-    return request.app.state.services["catalog"]
+def get_catalog_service(request: Request) -> AbstractCatalogService:
+    return _services(request).catalog
 
 
-def get_customer_service(request: Request) -> CustomerService:
-    return request.app.state.services["customers"]
+def get_customer_service(request: Request) -> AbstractCustomerService:
+    return _services(request).customers
 
 
-def get_personnel_service(request: Request) -> PersonnelService:
-    return request.app.state.services["personnel"]
+def get_personnel_service(request: Request) -> AbstractPersonnelService:
+    return _services(request).personnel
 
 
-def get_availability_service(request: Request) -> AvailabilityService:
-    return request.app.state.services["availability"]
+def get_availability_service(request: Request) -> AbstractAvailabilityService:
+    return _services(request).availability
 
 
-def get_booking_service(request: Request) -> BookingService:
-    return request.app.state.services["bookings"]
+def get_booking_service(request: Request) -> AbstractBookingService:
+    return _services(request).bookings
 
 
-def get_notification_service(request: Request) -> NotificationService:
-    return request.app.state.services["notifications"]
+def get_review_service(request: Request) -> AbstractReviewService:
+    return _services(request).reviews
 
 
-def get_integration_service(request: Request) -> IntegrationService:
-    return request.app.state.services["integrations"]
+def get_analytics_service(request: Request) -> AbstractAnalyticsService:
+    return _services(request).analytics
 
 
-def get_audit_service(request: Request) -> AuditService:
-    return request.app.state.services["audit"]
+# --- notifications -----------------------------------------------------------
+def get_email_service(request: Request) -> AbstractEmailService:
+    return _services(request).email
 
 
-def get_review_service(request: Request) -> ReviewService:
-    return request.app.state.services["reviews"]
+def get_notification_service(request: Request) -> AbstractNotificationService:
+    return _services(request).notifications
 
 
-def get_analytics_service(request: Request) -> AnalyticsService:
-    return request.app.state.services["analytics"]
+def get_message_queue(request: Request) -> AbstractMessageQueue:
+    return _services(request).message_queue
 
 
-def get_payment_service(request: Request) -> PaymentService:
-    return request.app.state.services["payments"]
+def get_messaging_service(request: Request) -> AbstractMessagingService:
+    return _services(request).messaging
 
 
-def get_billing_service(request: Request) -> BillingService:
-    return request.app.state.services["billing"]
+def get_telegram_service(request: Request) -> AbstractTelegramSupportService:
+    return _services(request).telegram
 
 
-def get_stripe_webhook_service(request: Request) -> Any:
-    return request.app.state.services["stripe_webhooks"]
+# --- money ---------------------------------------------------------------------
+def get_card_service(request: Request) -> AbstractCardService:
+    return _services(request).cards
 
 
-def get_google_service(request: Request) -> Any:
-    return request.app.state.services["google"]
+def get_charge_service(request: Request) -> AbstractChargeService:
+    return _services(request).charges
 
 
-def get_messaging_service(request: Request) -> Any:
-    return request.app.state.services["messaging"]
+def get_billing_service(request: Request) -> AbstractBillingService:
+    return _services(request).billing
 
 
-def get_telegram_service(request: Request) -> Any:
-    return request.app.state.services["telegram"]
+def get_connect_service(request: Request) -> AbstractConnectService:
+    return _services(request).connect
 
 
-def get_portfolio_service(request: Request) -> Any:
-    return request.app.state.services["portfolio"]
+def get_stripe_webhook_service(request: Request) -> AbstractStripeWebhookService:
+    return _services(request).stripe_webhooks
 
 
-def get_ai_service(request: Request) -> Any:
-    return request.app.state.services["ai"]
+# --- integrations and media ------------------------------------------------------
+def get_integration_service(request: Request) -> AbstractIntegrationService:
+    return _services(request).integrations
+
+
+def get_audit_service(request: Request) -> AbstractAuditService:
+    return _services(request).audit
+
+
+def get_google_service(request: Request) -> AbstractGoogleCalendarService:
+    return _services(request).google
+
+
+def get_portfolio_service(request: Request) -> AbstractPortfolioService:
+    return _services(request).portfolio
+
+
+def get_ai_service(request: Request) -> AbstractAiService:
+    return _services(request).ai
+
+
+def get_ai_subscription_service(request: Request) -> AbstractAiSubscriptionService:
+    return _services(request).ai_subscriptions

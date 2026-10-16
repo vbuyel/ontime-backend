@@ -8,11 +8,16 @@ OOP & SOLID architecture:
 """
 from __future__ import annotations
 
+import dataclasses
 from abc import ABC
-from collections.abc import Generator
+from collections.abc import Callable, Generator
 from contextlib import contextmanager
+from typing import Any, cast
 
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, sessionmaker
+
+from services.shared.base_record import BaseRecord
 
 SessionMaker = sessionmaker[Session]
 
@@ -49,3 +54,24 @@ def like_pattern(term: str) -> str:
     """``%term%`` for ``ILIKE ... ESCAPE '\\'`` with the user's wildcards neutralised."""
     escaped = term.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
     return f"%{escaped}%"
+
+
+def to_record[R: BaseRecord](cls: type[R], row: object, **overrides: Any) -> R:
+    """Build *cls* from the same-named attributes of an ORM *row*; *overrides* win."""
+    fields = dataclasses.fields(cast(Any, cls))
+    names = [f.name for f in fields if f.name not in overrides]
+    values = {name: getattr(row, name) for name in names}
+    return cls(**values, **overrides)
+
+
+@contextmanager
+def conflicts_on(
+    violation: type[Exception], error: Callable[[], Exception]
+) -> Generator[None]:
+    """Turn an ``IntegrityError`` caused by *violation* into the domain error *error()*."""
+    try:
+        yield
+    except IntegrityError as exc:
+        if isinstance(exc.orig, violation):
+            raise error() from exc
+        raise

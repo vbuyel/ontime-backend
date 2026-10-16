@@ -6,12 +6,13 @@ from decimal import Decimal
 from fastapi import APIRouter, Depends
 from pydantic import BaseModel
 
-from api.dependencies import get_ai_service
+from api.dependencies import get_ai_service, get_ai_subscription_service
 from api.guards import CUSTOMER, require_role
-from services.ai.service import AiService, Generation, GenerationCreate
+from services.ai.base import AbstractAiService, AbstractAiSubscriptionService
+from services.ai.models import Generation, GenerationCreate
 from services.auth.models import CurrentUser
 from services.exceptions import PermissionDeniedError
-from services.portfolio.service import UploadRequest
+from services.portfolio.models import UploadRequest
 
 router = APIRouter(prefix="/ai", tags=["ai"])
 
@@ -42,16 +43,16 @@ class AiSubscriptionResponse(BaseModel):
 @router.post("/subscription/checkout", response_model=UrlResponse)
 def subscription_checkout(
     user: CurrentUser = Depends(require_role(CUSTOMER)),
-    ai: AiService = Depends(get_ai_service),
+    subscriptions: AbstractAiSubscriptionService = Depends(get_ai_subscription_service),
 ) -> UrlResponse:
     """Stripe Checkout URL for the AI subscription (activated by the webhook)."""
-    return UrlResponse(url=ai.subscription_checkout(_customer_id(user)))
+    return UrlResponse(url=subscriptions.subscription_checkout(_customer_id(user)))
 
 
 @router.get("/subscription", response_model=AiSubscriptionResponse)
 def subscription_status(
     user: CurrentUser = Depends(require_role(CUSTOMER)),
-    ai: AiService = Depends(get_ai_service),
+    ai: AbstractAiService = Depends(get_ai_service),
 ) -> dict:
     return ai.status(_customer_id(user))
 
@@ -60,7 +61,7 @@ def subscription_status(
 def upload_url(
     data: UploadRequest | None = None,
     user: CurrentUser = Depends(require_role(CUSTOMER)),
-    ai: AiService = Depends(get_ai_service),
+    ai: AbstractAiService = Depends(get_ai_service),
 ) -> dict:
     """Presigned upload of the client's photo (needs explicit consent when generating)."""
     return ai.upload_url(_customer_id(user), (data or UploadRequest()).content_type)
@@ -70,7 +71,7 @@ def upload_url(
 def create_generation(
     data: GenerationCreate,
     user: CurrentUser = Depends(require_role(CUSTOMER)),
-    ai: AiService = Depends(get_ai_service),
+    ai: AbstractAiService = Depends(get_ai_service),
 ) -> Generation:
     """Queue a generation (202); poll ``GET /ai/generations/{id}``."""
     return ai.create(_customer_id(user), data)
@@ -80,6 +81,6 @@ def create_generation(
 def get_generation(
     generation_id: str,
     user: CurrentUser = Depends(require_role(CUSTOMER)),
-    ai: AiService = Depends(get_ai_service),
+    ai: AbstractAiService = Depends(get_ai_service),
 ) -> Generation:
     return ai.get(_customer_id(user), generation_id)

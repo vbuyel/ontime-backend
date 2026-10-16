@@ -10,8 +10,10 @@ import pytest
 from card_confirm import confirm_saved_card
 from fakes import BUSINESS_DETAILS
 
+from services.notifications.records import QueuedMessageRecord
+from services.registry import Services
 from services.shared.events import DomainEvent, EventBus, EventDeliveryError
-from services.shared.retry import exponential_backoff
+from services.shared.retry import RetryPolicy, exponential_backoff
 
 DAY = "2030-01-07"
 
@@ -38,7 +40,7 @@ def book(client, setup, start: str, headers=None):
     )
 
 
-def services(client) -> dict:
+def services(client) -> Services:
     return client.app.state.services
 
 
@@ -113,13 +115,13 @@ def test_failing_handler_does_not_break_the_api_and_event_is_redelivered(
     client, booking_setup, db_query, db_execute, monkeypatch
 ):
     svc = services(client)
-    flaky = FlakyStore(svc["integrations"]._store, failures=1)
-    monkeypatch.setattr(svc["integrations"], "_store", flaky)
+    flaky = FlakyStore(svc.integrations._store, failures=1)  # type: ignore[attr-defined]
+    monkeypatch.setattr(svc.integrations, "_store", flaky)
 
     resp = book(client, booking_setup, at(10))
     assert resp.status_code == 201, resp.text  # was a 500 before the outbox relay
 
-    first = svc["outbox"].run_once()
+    first = svc.outbox.run_once()
     assert (first.done, first.retried) == (0, 1)
     row = db_query(
         "SELECT attempts, last_error, published_at, next_attempt_at > now() FROM domain_outbox "
@@ -127,10 +129,10 @@ def test_failing_handler_does_not_break_the_api_and_event_is_redelivered(
     )[0]
     assert row[0] == 1 and "calendar down" in row[1] and row[2] is None
     assert row[3] is True  # backed off, not retried immediately
-    assert svc["outbox"].run_once().total == 0  # nothing due while backing off
+    assert svc.outbox.run_once().total == 0  # nothing due while backing off
 
     make_outbox_due(db_execute)
-    second = svc["outbox"].run_once()
+    second = svc.outbox.run_once()
     assert (second.done, second.retried) == (1, 0)
     assert db_query("SELECT published_at FROM domain_outbox WHERE event_type = 'booking.held'")[0][0]
 
@@ -157,14 +159,14 @@ def test_event_is_dead_lettered_after_max_attempts(
     client, booking_setup, db_query, db_execute, monkeypatch
 ):
     svc = services(client)
-    monkeypatch.setattr(svc["integrations"], "_store", FlakyStore(svc["integrations"]._store, 99))
-    monkeypatch.setattr(svc["outbox"], "_max_attempts", 3)
+    monkeypatch.setattr(svc.integrations, "_store", FlakyStore(svc.integrations._store, 99))  # type: ignore[attr-defined]
+    monkeypatch.setattr(svc.outbox, "_max_attempts", 3)
     assert book(client, booking_setup, at(10)).status_code == 201
 
     results = []
     for _ in range(3):
         make_outbox_due(db_execute)
-        results.append(svc["outbox"].run_once())
+        results.append(svc.outbox.run_once())
     assert [r.retried for r in results] == [1, 1, 0]
     assert results[-1].dead == 1
 
@@ -174,7 +176,7 @@ def test_event_is_dead_lettered_after_max_attempts(
     )[0]
     assert row[0] == 3 and row[1] is True and row[2] is None
     make_outbox_due(db_execute)
-    assert svc["outbox"].run_once().total == 0  # dead letters are left alone
+    assert svc.outbox.run_once().total == 0  # dead letters are left alone
 
 
 def test_two_relays_never_deliver_the_same_event_twice(client, booking_setup, db_query):
@@ -222,7 +224,7 @@ def test_outbox_retention_purges_old_delivered_events_only(client, booking_setup
     svc = services(client)
     assert book(client, booking_setup, at(10)).status_code == 201
     assert book(client, booking_setup, at(11)).status_code == 201
-    svc["outbox"].run_once()
+    svc.outbox.run_once()
     db_execute(
         "UPDATE domain_outbox SET published_at = now() - interval '31 days' "
         "WHERE id = (SELECT id FROM domain_outbox WHERE aggregate_type = 'booking' LIMIT 1)"
@@ -234,7 +236,7 @@ def test_outbox_retention_purges_old_delivered_events_only(client, booking_setup
     )
 
     before = count(db_query, "SELECT count(*) FROM domain_outbox")
-    assert svc["outbox"].purge() == 1
+    assert svc.outbox.purge() == 1
     assert count(db_query, "SELECT count(*) FROM domain_outbox") == before - 1
     assert count(db_query, "SELECT count(*) FROM domain_outbox WHERE published_at IS NULL") == 1
 
@@ -248,8 +250,8 @@ def test_expire_held_job_expires_stale_holds_once(
     fresh = book(client, booking_setup, at(12)).json()
     expire_hold(stale["id"])
 
-    assert svc["bookings"].expire_stale_holds() == 1
-    assert svc["bookings"].expire_stale_holds() == 0  # idempotent
+    assert svc.bookings.expire_stale_holds() == 1
+    assert svc.bookings.expire_stale_holds() == 0  # idempotent
 
     cancelled = client.get(f"/api/v1/bookings/{stale['id']}").json()
     assert cancelled["status"] == "cancelled"
@@ -382,7 +384,7 @@ def test_email_fails_permanently_after_max_attempts(
 ):
     email_sender.pump = None
     email_sender.fail = True
-    monkeypatch.setattr(services(client)["notifications"], "_max_attempts", 2)
+    monkeypatch.setattr(services(client).notification_dispatcher, "_max_attempts", 2)
     resp = client.post("/api/v1/auth/register/business", json={
         **BUSINESS_DETAILS,
         "organization_name": "Dead Mail", "timezone": "UTC",
@@ -391,10 +393,10 @@ def test_email_fails_permanently_after_max_attempts(
     assert resp.status_code == 201
 
     svc = services(client)
-    svc["outbox"].drain()
+    svc.outbox.drain()
     for _ in range(3):
         make_emails_due(db_execute)
-        svc["notifications"].deliver_pending()
+        svc.notification_dispatcher.deliver_pending()
     row = db_query("SELECT status, attempts, payload IS NULL FROM notifications WHERE channel = 'email'")[0]
     assert tuple(row) == ("failed", 2, True)
     assert email_sender.attempts == 2  # not retried after it failed
@@ -414,7 +416,7 @@ def test_forgot_password_is_queued_with_a_one_time_link_scrubbed_after_sending(
     assert queued[0] == "queued" and "reset-password?token=" in queued[1]
     assert email_sender.attempts == baseline  # the request itself sent nothing
 
-    services(client)["notifications"].deliver_pending()
+    services(client).notification_dispatcher.deliver_pending()
     sent = db_query(
         "SELECT status, payload IS NULL FROM notifications WHERE kind = 'auth.password_reset'"
     )[0]
@@ -428,22 +430,22 @@ def test_two_workers_never_send_the_same_email(client, email_sender):
     email_sender.pump = None
     svc = services(client)
     for i in range(4):
-        svc["notifications"].queue_password_reset(f"user{i}@example.com", f"https://x/{i}", 60)
+        svc.message_queue.password_reset(f"user{i}@example.com", f"https://x/{i}", 60)
 
     repo = SqlNotificationRepository(SessionFactory)
     sent: list[str] = []
     lock = threading.Lock()
 
-    def slow_send(row: dict) -> None:
+    def slow_send(row: QueuedMessageRecord) -> None:
         time.sleep(0.3)
         with lock:
-            sent.append(row["recipient"])
+            sent.append(str(row.recipient))
 
     barrier = threading.Barrier(2)
 
     def run(_):
         barrier.wait()
-        return repo.dispatch_queued(slow_send, limit=2, max_attempts=3, backoff=exponential_backoff)
+        return repo.dispatch_queued(slow_send, RetryPolicy(limit=2, max_attempts=3))
 
     with ThreadPoolExecutor(2) as pool:
         results = list(pool.map(run, range(2)))
@@ -456,7 +458,7 @@ def test_reminders_for_confirmed_bookings_only_and_only_once(
     client, booking_setup, email_sender, db_query, run_worker
 ):
     svc = services(client)
-    notifications = svc["notifications"]
+    notifications = svc.reminders
     confirmed = book(client, booking_setup, at(10)).json()
     held = book(client, booking_setup, at(12)).json()
     confirm_saved_card(client, confirmed["id"])
@@ -486,7 +488,7 @@ def test_reminders_for_confirmed_bookings_only_and_only_once(
 
 
 def test_no_stale_reminder_for_a_booking_made_at_the_last_minute(client, booking_setup):
-    notifications = services(client)["notifications"]
+    notifications = services(client).reminders
     booking = book(client, booking_setup, at(10)).json()
     confirm_saved_card(client, booking["id"])
     # Only 3h before the start: the 24h moment is long gone.
@@ -494,7 +496,7 @@ def test_no_stale_reminder_for_a_booking_made_at_the_last_minute(client, booking
 
 
 def test_rescheduled_booking_is_reminded_for_its_new_time(client, booking_setup):
-    notifications = services(client)["notifications"]
+    notifications = services(client).reminders
     booking = book(client, booking_setup, at(10)).json()
     confirm_saved_card(client, booking["id"])
     assert notifications.queue_reminders(now=start_dt(10) - timedelta(hours=23, minutes=50)) == 1
@@ -505,7 +507,7 @@ def test_rescheduled_booking_is_reminded_for_its_new_time(client, booking_setup)
 
 
 def test_cancelled_booking_gets_no_reminder(client, booking_setup):
-    notifications = services(client)["notifications"]
+    notifications = services(client).reminders
     booking = book(client, booking_setup, at(10)).json()
     confirm_saved_card(client, booking["id"])
     client.post(f"/api/v1/bookings/{booking['id']}/cancel")
@@ -592,7 +594,7 @@ def test_cleanup_expired_tokens_keeps_live_and_unexpired_revoked_tokens(
             h=name,
         )
 
-    assert services(client)["auth"].cleanup_expired_tokens() == 3
+    assert services(client).sessions.cleanup_expired_tokens() == 3
     kept_refresh = {
         r[0]
         for r in db_query(

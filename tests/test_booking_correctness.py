@@ -606,9 +606,10 @@ def test_confirmation_and_reschedule_emails_use_local_time(
 
 def test_email_rendering_escapes_and_does_not_reinterpret_values():
     from services.email.models import EmailTemplate
+    from services.email.ports import EmailSender
     from services.email.service import EmailService
 
-    class Sender:
+    class Sender(EmailSender):
         def __init__(self) -> None:
             self.sent: list[Any] = []
 

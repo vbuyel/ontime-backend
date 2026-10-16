@@ -3,7 +3,15 @@ from __future__ import annotations
 
 from fastapi import APIRouter, Depends, Request
 
-from api.dependencies import get_auth_service, get_current_user, get_notification_service
+from api.dependencies import (
+    get_account_service,
+    get_current_user,
+    get_invitation_service,
+    get_message_queue,
+    get_password_reset_service,
+    get_registration_service,
+    get_session_service,
+)
 from core.config import settings
 from core.rate_limit import (
     FORGOT_PASSWORD,
@@ -11,6 +19,14 @@ from core.rate_limit import (
     REGISTER,
     hit_login_email_limit,
     limiter,
+)
+from services.auth.accounts import EMAIL_CHANGE_EXPIRE_HOURS
+from services.auth.base import (
+    AbstractAccountService,
+    AbstractInvitationService,
+    AbstractPasswordResetService,
+    AbstractRegistrationService,
+    AbstractSessionService,
 )
 from services.auth.models import (
     AcceptInvitation,
@@ -26,8 +42,7 @@ from services.auth.models import (
     UserResponse,
     UserUpdate,
 )
-from services.auth.service import EMAIL_CHANGE_EXPIRE_HOURS, AuthService
-from services.notifications.service import NotificationService
+from services.notifications.base import AbstractMessageQueue
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 
@@ -37,7 +52,7 @@ router = APIRouter(prefix="/auth", tags=["auth"])
 def register_business(
     request: Request,
     data: BusinessRegister,
-    service: AuthService = Depends(get_auth_service),
+    service: AbstractRegistrationService = Depends(get_registration_service),
 ) -> UserResponse:
     """Create an organization and its first ``admin`` in a single transaction.
 
@@ -52,7 +67,7 @@ def register_business(
 def register_customer(
     request: Request,
     data: CustomerRegister,
-    service: AuthService = Depends(get_auth_service),
+    service: AbstractRegistrationService = Depends(get_registration_service),
 ) -> UserResponse:
     """Create a marketplace customer (profile + user, no organization)."""
     return service.register_customer(data)
@@ -63,7 +78,7 @@ def register_customer(
 def accept_invitation(
     request: Request,
     data: AcceptInvitation,
-    service: AuthService = Depends(get_auth_service),
+    service: AbstractInvitationService = Depends(get_invitation_service),
 ) -> UserResponse:
     """Accept a staff invitation: sets the password and binds the user to the master."""
     return service.accept_invitation(data)
@@ -74,7 +89,7 @@ def accept_invitation(
 def login(
     request: Request,
     data: UserLogin,
-    service: AuthService = Depends(get_auth_service),
+    service: AbstractSessionService = Depends(get_session_service),
 ) -> TokenPair:
     hit_login_email_limit(data.email)
     return service.login(data)
@@ -83,7 +98,7 @@ def login(
 @router.post("/refresh", response_model=TokenPair)
 def refresh_token(
     data: TokenRefresh,
-    service: AuthService = Depends(get_auth_service),
+    service: AbstractSessionService = Depends(get_session_service),
 ) -> TokenPair:
     return service.refresh(data)
 
@@ -93,21 +108,21 @@ def refresh_token(
 def forgot_password(
     request: Request,
     data: PasswordResetRequest,
-    service: AuthService = Depends(get_auth_service),
-    notifications: NotificationService = Depends(get_notification_service),
+    service: AbstractPasswordResetService = Depends(get_password_reset_service),
+    queue: AbstractMessageQueue = Depends(get_message_queue),
 ) -> dict[str, str]:
     """Queue a password reset e-mail. Always returns 202 to prevent email enumeration."""
     reset_token = service.request_password_reset(data)
     if reset_token:
         reset_link = f"{settings.frontend_url}/reset-password?token={reset_token}"
-        notifications.queue_password_reset(data.email, reset_link, expiry_minutes=60)
+        queue.password_reset(data.email, reset_link, expiry_minutes=60)
     return {"detail": "If the email exists, a password reset link has been sent."}
 
 
 @router.post("/reset-password", status_code=200)
 def reset_password(
     data: PasswordReset,
-    service: AuthService = Depends(get_auth_service),
+    service: AbstractPasswordResetService = Depends(get_password_reset_service),
 ) -> dict[str, str]:
     service.reset_password(data)
     return {"detail": "Password has been reset successfully."}
@@ -124,8 +139,8 @@ def update_current_user(
     request: Request,
     data: UserUpdate,
     user: CurrentUser = Depends(get_current_user),
-    service: AuthService = Depends(get_auth_service),
-    notifications: NotificationService = Depends(get_notification_service),
+    service: AbstractAccountService = Depends(get_account_service),
+    queue: AbstractMessageQueue = Depends(get_message_queue),
 ) -> UserResponse:
     """Change the password (all sessions are revoked) and/or request an e-mail change.
 
@@ -135,14 +150,14 @@ def update_current_user(
     updated, email_token = service.update_account(user.id, data)
     if email_token is not None and data.email is not None:
         link = f"{settings.frontend_url}/confirm-email?token={email_token}"
-        notifications.queue_email_change(data.email, link, EMAIL_CHANGE_EXPIRE_HOURS)
+        queue.email_change(data.email, link, EMAIL_CHANGE_EXPIRE_HOURS)
     return updated
 
 
 @router.post("/me/email/confirm", response_model=UserResponse)
 def confirm_email_change(
     data: EmailChangeConfirm,
-    service: AuthService = Depends(get_auth_service),
+    service: AbstractAccountService = Depends(get_account_service),
 ) -> UserResponse:
     """Open the link sent to the new address: switches the sign-in e-mail, revokes sessions."""
     return service.confirm_email_change(data.token)
@@ -151,7 +166,7 @@ def confirm_email_change(
 @router.delete("/sessions/current", status_code=204)
 def revoke_current_session(
     data: TokenRefresh,
-    service: AuthService = Depends(get_auth_service),
+    service: AbstractSessionService = Depends(get_session_service),
 ) -> None:
     """Logout: revoke the given refresh token (idempotent)."""
     service.logout(data.refresh_token)
@@ -160,7 +175,7 @@ def revoke_current_session(
 @router.post("/sessions/revoke-all", status_code=204)
 def revoke_all_sessions(
     user: CurrentUser = Depends(get_current_user),
-    service: AuthService = Depends(get_auth_service),
+    service: AbstractSessionService = Depends(get_session_service),
 ) -> None:
     """Logout everywhere: revoke every refresh token of the current user."""
     service.logout_everywhere(user.id)
@@ -169,7 +184,7 @@ def revoke_all_sessions(
 @router.delete("/me", status_code=204)
 def delete_current_user_account(
     user: CurrentUser = Depends(get_current_user),
-    service: AuthService = Depends(get_auth_service),
+    service: AbstractAccountService = Depends(get_account_service),
 ) -> None:
     """Close the caller's account.
 

@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import uuid
-from typing import Any, Protocol
+from typing import Any
 from urllib.parse import urlsplit
 
 from core.config import settings
@@ -10,46 +10,50 @@ from services.exceptions import ConflictError, ExternalServiceError, ValidationE
 from services.logging import get_logger
 
 from .images import ALLOWED_TYPES, sniff_image_type, strip_metadata
+from .ports import ObjectStorage
 
 log = get_logger(__name__)
 
 
-class StorageService(Protocol):
-    def presign_upload(self, key: str, content_type: str, max_bytes: int) -> dict[str, Any]: ...
-    def exists(self, key: str) -> bool: ...
-    def get(self, key: str) -> bytes: ...
-    def put(self, key: str, data: bytes, content_type: str) -> None: ...
-    def delete(self, key: str) -> None: ...
-    def url(self, key: str, private: bool = False) -> str: ...
+def _s3_client(endpoint: str | None) -> Any:
+    import boto3
+    from botocore.config import Config
+
+    return boto3.client(
+        "s3",
+        endpoint_url=endpoint,
+        region_name=settings.s3_region,
+        aws_access_key_id=settings.s3_access_key or None,
+        aws_secret_access_key=settings.s3_secret_key or None,
+        config=Config(signature_version="s3v4", s3={"addressing_style": "path"}),
+    )
 
 
-class S3Storage:
+def _cors_rule(origins: list[str]) -> dict[str, Any]:
+    return {
+        "AllowedOrigins": origins,
+        "AllowedMethods": ["GET", "POST", "PUT", "HEAD"],
+        "AllowedHeaders": ["*"],
+        "ExposeHeaders": ["ETag"],
+        "MaxAgeSeconds": 3600,
+    }
+
+
+class S3Storage(ObjectStorage):
     """S3-compatible storage through ``boto3`` (blocking: used from API handlers that are
     sync endpoints, and from the worker)."""
 
     def __init__(self) -> None:
-        import boto3
-        from botocore.config import Config
 
         self._bucket = settings.s3_bucket
         self._bucket_ready = False
 
-        def make_client(endpoint: str | None):
-            return boto3.client(
-                "s3",
-                endpoint_url=endpoint,
-                region_name=settings.s3_region,
-                aws_access_key_id=settings.s3_access_key or None,
-                aws_secret_access_key=settings.s3_secret_key or None,
-                config=Config(signature_version="s3v4", s3={"addressing_style": "path"}),
-            )
-
-        self._client = make_client(settings.s3_endpoint_url or None)
+        self._client = _s3_client(settings.s3_endpoint_url or None)
         # Signed links are opened by the browser, which cannot resolve an in-cluster host such
         # as ``rustfs``. SigV4 binds the host, so they are signed against the public one.
         public = urlsplit(settings.s3_public_base_url)
         self._public_client = (
-            make_client(f"{public.scheme}://{public.netloc}") if public.netloc else self._client
+            _s3_client(f"{public.scheme}://{public.netloc}") if public.netloc else self._client
         )
 
     def _ensure_bucket(self) -> None:
@@ -80,18 +84,7 @@ class S3Storage:
             return
         try:
             self._client.put_bucket_cors(
-                Bucket=self._bucket,
-                CORSConfiguration={
-                    "CORSRules": [
-                        {
-                            "AllowedOrigins": origins,
-                            "AllowedMethods": ["GET", "POST", "PUT", "HEAD"],
-                            "AllowedHeaders": ["*"],
-                            "ExposeHeaders": ["ETag"],
-                            "MaxAgeSeconds": 3600,
-                        }
-                    ]
-                },
+                Bucket=self._bucket, CORSConfiguration={"CORSRules": [_cors_rule(origins)]}
             )
         except ClientError as exc:
             # Managed S3 may manage CORS elsewhere (console / IaC); not fatal here.
@@ -148,24 +141,35 @@ class S3Storage:
         )
 
 
-class UnconfiguredStorage:
-    def __getattr__(self, name: str) -> Any:
-        if name.startswith("_"):
-            raise AttributeError(name)
+class UnconfiguredStorage(ObjectStorage):
+    """Stand-in when S3 credentials are missing: every call is a clear 502."""
 
-        def unavailable(*args: Any, **kwargs: Any) -> Any:
-            raise ExternalServiceError("Object storage is not configured")
+    def presign_upload(self, key: str, content_type: str, max_bytes: int) -> dict[str, Any]:
+        raise ExternalServiceError("Object storage is not configured")
 
-        return unavailable
+    def exists(self, key: str) -> bool:
+        raise ExternalServiceError("Object storage is not configured")
+
+    def get(self, key: str) -> bytes:
+        raise ExternalServiceError("Object storage is not configured")
+
+    def put(self, key: str, data: bytes, content_type: str) -> None:
+        raise ExternalServiceError("Object storage is not configured")
+
+    def delete(self, key: str) -> None:
+        raise ExternalServiceError("Object storage is not configured")
+
+    def url(self, key: str, private: bool = False) -> str:
+        raise ExternalServiceError("Object storage is not configured")
 
 
-def build_storage() -> StorageService:
+def build_storage() -> ObjectStorage:
     if settings.s3_access_key and settings.s3_secret_key:
         return S3Storage()
     return UnconfiguredStorage()
 
 
-def new_upload(prefix: str, content_type: str, storage: StorageService) -> dict[str, Any]:
+def new_upload(prefix: str, content_type: str, storage: ObjectStorage) -> dict[str, Any]:
     """Allocate a key under *prefix* and presign an upload for it."""
     if content_type not in ALLOWED_TYPES:
         raise ValidationError("Only JPEG and PNG images are accepted")
@@ -178,7 +182,7 @@ def new_upload(prefix: str, content_type: str, storage: StorageService) -> dict[
     }
 
 
-def validate_uploaded_image(storage: StorageService, key: str, prefix: str) -> str:
+def validate_uploaded_image(storage: ObjectStorage, key: str, prefix: str) -> str:
     """Check an uploaded object and scrub its metadata in place; returns the content type.
 
     The key must live under *prefix* (nobody can attach somebody else's file), the size

@@ -2,15 +2,17 @@
 from __future__ import annotations
 
 import uuid
-from collections.abc import Callable
 from typing import Any
 
+from services.catalog.base import AbstractCatalogService
 from services.exceptions import NotFoundError
-from services.organizations.service import OrganizationService
+from services.organizations.base import AbstractOrganizationService
 from services.pagination import DEFAULT_LIMIT, Page
+from services.shared.usage_listener import IgnoreUsage, UsageListener
 
 from .models import OfferedService, ServiceCreate
-from .protocols import ServiceStore
+from .records import NewService, ServiceRecord
+from .repository import AbstractServiceRepository
 
 
 def _clean(q: str | None) -> str | None:
@@ -18,26 +20,30 @@ def _clean(q: str | None) -> str | None:
     return q or None
 
 
-class CatalogService:
-    def __init__(self, organizations: OrganizationService, store: ServiceStore) -> None:
+class CatalogService(AbstractCatalogService):
+    def __init__(
+        self,
+        organizations: AbstractOrganizationService,
+        store: AbstractServiceRepository,
+        usage: UsageListener | None = None,
+    ) -> None:
         self._orgs = organizations
         self._store = store
-        self._usage_sync: Callable[[str], None] | None = None
-
-    def set_usage_sync(self, sync: Callable[[str], None]) -> None:
-        """Called after a service is added or retired so the monthly bill can follow."""
-        self._usage_sync = sync
+        # Told after a service is added or retired so the monthly bill can follow.
+        self._usage = usage or IgnoreUsage()
 
     def create(self, data: ServiceCreate) -> OfferedService:
         # Validate that the organization exists.
         self._orgs.get(data.organization_id)
         raw = self._store.add(
-            service_id=uuid.uuid4(),
-            organization_id=uuid.UUID(data.organization_id),
-            name=data.name,
-            duration_minutes=data.duration_minutes,
-            cost=data.cost,
-            currency=data.currency,
+            NewService(
+                id=uuid.uuid4(),
+                organization_id=uuid.UUID(data.organization_id),
+                name=data.name,
+                duration_minutes=data.duration_minutes,
+                cost=data.cost,
+                currency=data.currency,
+            )
         )
         self._notify(data.organization_id)
         return self._to_domain(raw)
@@ -75,8 +81,7 @@ class CatalogService:
         self._notify(existing.organization_id)
 
     def _notify(self, organization_id: str) -> None:
-        if self._usage_sync is not None:
-            self._usage_sync(organization_id)
+        self._usage.usage_changed(organization_id)
 
     def list_all(
         self,
@@ -97,14 +102,14 @@ class CatalogService:
         )
 
     @staticmethod
-    def _to_domain(raw: dict) -> OfferedService:
+    def _to_domain(raw: ServiceRecord) -> OfferedService:
         return OfferedService(
-            id=str(raw["id"]),
-            organization_id=str(raw["organization_id"]),
-            name=raw["name"],
-            duration_minutes=raw["duration_minutes"],
-            cost=raw["cost"],
-            currency=raw.get("currency", "USD"),
-            version=raw.get("version", 1),
-            active=raw.get("active", True),
+            id=str(raw.id),
+            organization_id=str(raw.organization_id),
+            name=raw.name,
+            duration_minutes=raw.duration_minutes,
+            cost=raw.cost,
+            currency=raw.currency,
+            version=raw.version,
+            active=raw.active,
         )

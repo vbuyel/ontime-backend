@@ -5,29 +5,26 @@ from __future__ import annotations
 import uuid
 from typing import Any
 
-from sqlalchemy import func, select
+from sqlalchemy import select
+from sqlalchemy.orm import Session
 
 from database.models.misc import PortfolioItemRow
 from database.models.personnel import PersonnelRow
+from services.portfolio.records import PortfolioItemRecord
+from services.portfolio.repository import AbstractPortfolioRepository
 
-from .base import BaseSqlRepository
+from .base import BaseSqlRepository, to_record
 from .outbox import outbox_event
 
 MAX_ITEMS = 50
 
 
-def _item(r: PortfolioItemRow) -> dict:
-    return {
-        "id": r.id,
-        "personnel_id": r.personnel_id,
-        "storage_key": r.storage_key,
-        "description": r.description,
-        "position": r.position,
-    }
+def _item(r: PortfolioItemRow) -> PortfolioItemRecord:
+    return to_record(PortfolioItemRecord, r)
 
 
-class SqlPortfolioRepository(BaseSqlRepository):
-    def list_items(self, personnel_id: uuid.UUID) -> list[dict]:
+class SqlPortfolioRepository(BaseSqlRepository, AbstractPortfolioRepository):
+    def list_items(self, personnel_id: uuid.UUID) -> list[PortfolioItemRecord]:
         with self._session() as s:
             rows = s.execute(
                 select(PortfolioItemRow)
@@ -36,31 +33,28 @@ class SqlPortfolioRepository(BaseSqlRepository):
             ).scalars()
             return [_item(r) for r in rows]
 
-    def get_item(self, personnel_id: uuid.UUID, item_id: uuid.UUID) -> dict | None:
+    def get_item(self, personnel_id: uuid.UUID, item_id: uuid.UUID) -> PortfolioItemRecord | None:
         with self._session() as s:
             row = s.get(PortfolioItemRow, item_id)
             return _item(row) if row and row.personnel_id == personnel_id else None
 
-    def add_item(self, personnel_id: uuid.UUID, storage_key: str, description: str) -> dict | None:
+    def add_item(
+        self, personnel_id: uuid.UUID, storage_key: str, description: str
+    ) -> PortfolioItemRecord | None:
         """Append; ``None`` when the master already has ``MAX_ITEMS``."""
         with self._transaction() as s:
-            # Serialise appenders of the same master so positions stay gapless.
-            s.execute(
-                select(PersonnelRow.id).where(PersonnelRow.id == personnel_id).with_for_update()
-            )
-            count, last = s.execute(
-                select(func.count(), func.coalesce(func.max(PortfolioItemRow.position), -1)).where(
-                    PortfolioItemRow.personnel_id == personnel_id
-                )
-            ).one()
-            if count >= MAX_ITEMS:
+            # Serialise writers of the same master so positions stay gapless.
+            _lock_master(s, personnel_id)
+            items = _ordered(s, personnel_id)
+            if len(items) >= MAX_ITEMS:
                 return None
+            position = items[-1].position + 1 if items else 0
             row = PortfolioItemRow(
                 id=uuid.uuid4(),
                 personnel_id=personnel_id,
                 storage_key=storage_key,
                 description=description,
-                position=last + 1,
+                position=position,
             )
             s.add(row)
             s.flush()
@@ -68,57 +62,61 @@ class SqlPortfolioRepository(BaseSqlRepository):
 
     def update_item(
         self, personnel_id: uuid.UUID, item_id: uuid.UUID, changes: dict[str, Any]
-    ) -> dict | None:
+    ) -> PortfolioItemRecord | None:
         with self._transaction() as s:
-            s.execute(
-                select(PersonnelRow.id).where(PersonnelRow.id == personnel_id).with_for_update()
-            )
-            rows = list(
-                s.execute(
-                    select(PortfolioItemRow)
-                    .where(PortfolioItemRow.personnel_id == personnel_id)
-                    .order_by(PortfolioItemRow.position)
-                ).scalars()
-            )
-            target = next((r for r in rows if r.id == item_id), None)
+            _lock_master(s, personnel_id)
+            items = _ordered(s, personnel_id)
+            target = next((r for r in items if r.id == item_id), None)
             if target is None:
                 return None
             if "description" in changes:
                 target.description = changes["description"]
             if changes.get("position") is not None:
-                rows.remove(target)
-                rows.insert(min(max(changes["position"], 0), len(rows)), target)
-                for index, row in enumerate(rows):
-                    row.position = index
+                items.remove(target)
+                items.insert(min(max(changes["position"], 0), len(items)), target)
+                _renumber(items)
             s.flush()
             return _item(target)
 
-    def delete_item(self, personnel_id: uuid.UUID, item_id: uuid.UUID, organization_id: uuid.UUID) -> bool:
+    def delete_item(
+        self, personnel_id: uuid.UUID, item_id: uuid.UUID, organization_id: uuid.UUID
+    ) -> bool:
         """Delete, close the gap and queue the S3 object removal (outbox)."""
         with self._transaction() as s:
-            s.execute(
-                select(PersonnelRow.id).where(PersonnelRow.id == personnel_id).with_for_update()
-            )
+            _lock_master(s, personnel_id)
             row = s.get(PortfolioItemRow, item_id)
             if row is None or row.personnel_id != personnel_id:
                 return False
-            key = row.storage_key
             s.delete(row)
             s.flush()
-            rest = s.execute(
-                select(PortfolioItemRow)
-                .where(PortfolioItemRow.personnel_id == personnel_id)
-                .order_by(PortfolioItemRow.position)
-            ).scalars()
-            for index, other in enumerate(rest):
-                other.position = index
-            s.add(
-                outbox_event(
-                    aggregate_type="portfolio_item",
-                    aggregate_id=item_id,
-                    organization_id=organization_id,
-                    event_type="storage.object_deleted",
-                    payload={"storage_key": key},
-                )
-            )
+            _renumber(_ordered(s, personnel_id))
+            s.add(_object_deleted(item_id, organization_id, row.storage_key))
             return True
+
+
+def _lock_master(s: Session, personnel_id: uuid.UUID) -> None:
+    s.execute(select(PersonnelRow.id).where(PersonnelRow.id == personnel_id).with_for_update())
+
+
+def _ordered(s: Session, personnel_id: uuid.UUID) -> list[PortfolioItemRow]:
+    stmt = (
+        select(PortfolioItemRow)
+        .where(PortfolioItemRow.personnel_id == personnel_id)
+        .order_by(PortfolioItemRow.position)
+    )
+    return list(s.execute(stmt).scalars())
+
+
+def _renumber(items: list[PortfolioItemRow]) -> None:
+    for index, row in enumerate(items):
+        row.position = index
+
+
+def _object_deleted(item_id: uuid.UUID, organization_id: uuid.UUID, key: str) -> Any:
+    return outbox_event(
+        aggregate_type="portfolio_item",
+        aggregate_id=item_id,
+        organization_id=organization_id,
+        event_type="storage.object_deleted",
+        payload={"storage_key": key},
+    )

@@ -325,7 +325,7 @@ def test_known_name_and_phone_do_not_reveal_the_email(client, make_tenant, make_
     assert probe["items"] == []
 
     # Once the person books with this business, the address becomes visible to it.
-    client.app.state.services["customers"].ensure_linked(
+    client.app.state.services.customers.ensure_linked(
         business["organization"]["id"], body["id"]
     )
     assert client.get(f"{API}/customers/{body['id']}", headers=h).json()["email"] == account["email"]

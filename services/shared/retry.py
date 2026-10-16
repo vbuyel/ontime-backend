@@ -1,6 +1,7 @@
 """Retry policy shared by every at-least-once queue (outbox, e-mail, Telegram)."""
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import timedelta
 
@@ -39,3 +40,19 @@ class BatchResult:
     @property
     def total(self) -> int:
         return self.done + self.retried + self.dead
+
+    def __add__(self, other: BatchResult) -> BatchResult:
+        return BatchResult(
+            done=self.done + other.done,
+            retried=self.retried + other.retried,
+            dead=self.dead + other.dead,
+        )
+
+
+@dataclass(frozen=True)
+class RetryPolicy:
+    """How one queue pass works: batch size, attempts before dead-letter, back-off."""
+
+    limit: int
+    max_attempts: int
+    backoff: Callable[[int], timedelta] = exponential_backoff

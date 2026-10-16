@@ -6,6 +6,8 @@ from decimal import Decimal
 
 import pytest
 
+from services.ai.ports import ImageProvider, PromptRewriter, RegionParser
+
 # Minimal JPEG: APP0 then the start-of-scan marker the scrubber stops at.
 JPEG = b"\xff\xd8\xff\xe0\x00\x10" + b"JFIF\x00" + b"\x00" * 9 + b"\xff\xda\x00\x02\xff\xd9"
 JPEG_WITH_EXIF = (
@@ -171,7 +173,7 @@ def test_ai_text_only_goes_to_the_model_as_written(client, make_customer_user, a
     created = client.post("/api/v1/ai/generations", headers=user["headers"],
                           json={"prompt": "a bob haircut"})
     assert created.status_code == 202, created.text
-    assert client.app.state.services["ai"].process_queue() == 1
+    assert client.app.state.services.ai_worker.process_queue() == 1
     # no photo: nothing is wrapped or added to the client's words
     assert adapters.image_provider.calls == [("a bob haircut", False)]
 
@@ -245,7 +247,7 @@ def test_ai_generation_is_queued_and_processed(client, make_customer_user, adapt
     assert body["status"] == "queued"
     assert body["result_url"] is None
 
-    assert client.app.state.services["ai"].process_queue() == 1
+    assert client.app.state.services.ai_worker.process_queue() == 1
     done = client.get(f"/api/v1/ai/generations/{body['id']}", headers=user["headers"]).json()
     assert done["status"] == "succeeded"
     assert done["result_url"].endswith(f"ai/{cid}/{body['id']}.png")
@@ -285,7 +287,7 @@ def test_ai_quota_and_rejection(client, make_customer_user, adapters, run_worker
     third = client.post("/api/v1/ai/generations", headers=headers,
                         json=photo_job(client, adapters, user, "layered cut"))
     assert third.status_code == 202
-    client.app.state.services["ai"].process_queue()
+    client.app.state.services.ai_worker.process_queue()
     done = client.get(f"/api/v1/ai/generations/{third.json()['id']}", headers=headers).json()
     assert done["status"] == "failed"
     assert "rejected" in done["error"]
@@ -384,18 +386,19 @@ def test_cloudflare_provider_error_mapping():
 def test_fallback_provider_skips_unavailable_but_not_rejections():
     import pytest
 
-    from services.ai.provider import FallbackProvider, GeneratedImage, PromptRejected
+    from services.ai.ports import GeneratedImage
+    from services.ai.provider import FallbackProvider, PromptRejected
     from services.exceptions import ExternalServiceError
 
-    class Down:
+    class Down(ImageProvider):
         def generate(self, prompt, source_image, references=()):
             raise ExternalServiceError("down")
 
-    class Ok:
+    class Ok(ImageProvider):
         def generate(self, prompt, source_image, references=()):
             return GeneratedImage(b"img", Decimal("0"))
 
-    class Reject:
+    class Reject(ImageProvider):
         def generate(self, prompt, source_image, references=()):
             raise PromptRejected("safety")
 
@@ -442,7 +445,7 @@ def test_ai_global_daily_limit_falls_back_to_non_free_provider(
     from core.config import settings
     from services.ai.provider import FallbackProvider
 
-    class Free:
+    class Free(ImageProvider):
         free_tier = True
 
         def generate(self, prompt, source_image, references=()):
@@ -491,7 +494,7 @@ def test_ai_generation_takes_only_the_chosen_elements(client, make_customer_user
     assert created.status_code == 202, created.text
     assert created.json()["prompt"] == ""
 
-    assert client.app.state.services["ai"].process_queue() == 1
+    assert client.app.state.services.ai_worker.process_queue() == 1
     assert adapters.image_provider.references == [2]
     [(prompt, with_photo)] = adapters.image_provider.calls
     assert with_photo
@@ -552,7 +555,7 @@ def test_ai_reference_photos_are_checked(client, make_customer_user, adapters, r
     assert twice.status_code == 422
 
 
-class _Rewriter:
+class _Rewriter(PromptRewriter):
     def __init__(self, answer: str | None) -> None:
         self.answer = answer
         self.calls: list[str] = []
@@ -574,12 +577,12 @@ def test_ai_prompt_is_rewritten_for_the_model(client, make_customer_user, adapte
     user = make_customer_user()
     subscribe(client, run_worker, user, adapters)
     rewriter = _Rewriter(answer)
-    monkeypatch.setattr(client.app.state.services["ai"], "_rewriter", rewriter)
+    monkeypatch.setattr(client.app.state.services.ai_worker, "_rewriter", rewriter)
 
     created = client.post("/api/v1/ai/generations", headers=user["headers"],
                           json=photo_job(client, adapters, user, "Кроп"))
     assert created.status_code == 202, created.text
-    assert client.app.state.services["ai"].process_queue() == 1
+    assert client.app.state.services.ai_worker.process_queue() == 1
 
     assert rewriter.calls == ["Кроп"]
     [(prompt, _)] = adapters.image_provider.calls
@@ -655,7 +658,7 @@ def test_cloudflare_provider_sends_reference_photos():
 
 
 def test_prompt_is_kept_as_is_without_a_photo():
-    from services.ai.service import compose_prompt
+    from services.ai.prompts import compose_prompt
 
     assert compose_prompt("a bob haircut", False) == "a bob haircut"
     # references and elements cannot apply without a photo
@@ -663,7 +666,7 @@ def test_prompt_is_kept_as_is_without_a_photo():
 
 
 def test_compose_prompt_lists_exactly_what_may_change():
-    from services.ai.service import compose_prompt
+    from services.ai.prompts import compose_prompt
 
     plain = compose_prompt("black hair", True)
     assert "Change ONLY this: black hair" in plain and "Keep everything else" in plain
@@ -679,7 +682,7 @@ def test_compose_prompt_lists_exactly_what_may_change():
 
 
 def test_guard_elements_only_when_the_request_is_fully_described():
-    from services.ai.service import guard_elements
+    from services.ai.prompts import guard_elements
 
     # free words alone: we do not know which part of the photo they touch
     assert guard_elements("make it nicer", [], []) == []
@@ -692,7 +695,7 @@ def test_guard_elements_only_when_the_request_is_fully_described():
 HAIR = 13
 
 
-class _ColourParser:
+class _ColourParser(RegionParser):
     """Stands in for the face parser: a pixel is "hair" when its red channel is high."""
 
     def __init__(self) -> None:
@@ -771,7 +774,7 @@ def test_guard_gives_no_guarantee_it_cannot_back():
 def test_ai_job_restores_the_rest_of_the_photo(client, make_customer_user, adapters, run_worker,
                                                monkeypatch):
     from core.config import settings
-    from services.ai.provider import GeneratedImage
+    from services.ai.ports import GeneratedImage
 
     class Drawn:
         free_tier = False
@@ -780,7 +783,7 @@ def test_ai_job_restores_the_rest_of_the_photo(client, make_customer_user, adapt
             return GeneratedImage(_drawn(), Decimal("0"))
 
     monkeypatch.setattr(settings, "stripe_ai_price_id", "price_ai")
-    ai = client.app.state.services["ai"]
+    ai = client.app.state.services.ai_worker
     monkeypatch.setattr(ai, "_provider", Drawn())
     monkeypatch.setattr(ai, "_region_parser", _ColourParser())
     user = make_customer_user()
@@ -807,7 +810,7 @@ def test_ai_job_restores_the_rest_of_the_photo(client, make_customer_user, adapt
 def test_ai_job_survives_a_parser_outage_unless_it_is_required(client, make_customer_user,
                                                                adapters, run_worker, monkeypatch):
     from core.config import settings
-    from services.ai.provider import GeneratedImage
+    from services.ai.ports import GeneratedImage
     from services.exceptions import ExternalServiceError
 
     class Drawn:
@@ -816,12 +819,12 @@ def test_ai_job_survives_a_parser_outage_unless_it_is_required(client, make_cust
         def generate(self, prompt, source_image, references=()):
             return GeneratedImage(_drawn(), Decimal("0"))
 
-    class Down:
+    class Down(RegionParser):
         def parse(self, image):
             raise ExternalServiceError("down")
 
     monkeypatch.setattr(settings, "stripe_ai_price_id", "price_ai")
-    ai = client.app.state.services["ai"]
+    ai = client.app.state.services.ai_worker
     monkeypatch.setattr(ai, "_provider", Drawn())
     monkeypatch.setattr(ai, "_region_parser", Down())
     user = make_customer_user()

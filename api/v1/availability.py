@@ -7,8 +7,8 @@ from datetime import date
 from fastapi import APIRouter, Depends, Query
 
 from api.dependencies import get_availability_service
+from services.availability.base import AbstractAvailabilityService
 from services.availability.models import Slot
-from services.availability.service import AvailabilityService
 
 router = APIRouter(prefix="/availability", tags=["availability"])
 
@@ -17,7 +17,7 @@ router = APIRouter(prefix="/availability", tags=["availability"])
 def list_slots(
     service_id: uuid.UUID,
     day: date = Query(description="Calendar day in the organization's timezone"),
-    service: AvailabilityService = Depends(get_availability_service),
+    service: AbstractAvailabilityService = Depends(get_availability_service),
 ) -> list[Slot]:
     """Free slots of a day in the organization's timezone.
 

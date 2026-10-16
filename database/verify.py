@@ -20,7 +20,9 @@ from __future__ import annotations
 import sys
 import traceback
 import uuid
-from datetime import UTC, date, datetime, time
+from datetime import UTC, date, datetime, time, timedelta
+from decimal import Decimal
+from typing import Any
 
 from fastapi import HTTPException
 from sqlalchemy import select
@@ -35,9 +37,13 @@ from database import (
     SqlOrganizationRepository,
     SqlPersonnelRepository,
     SqlServiceRepository,
+    SqlSessionRepository,
     SqlUserRepository,
 )
 from database.models import DomainOutboxRow
+from services.audit.records import AuditRecord
+from services.bookings.records import BookingPayment, NewBooking, StatusChange
+from services.catalog.records import NewService
 from services.exceptions import SlotConflictError, StateTransitionError
 
 # ---------------------------------------------------------------------------
@@ -104,10 +110,10 @@ def check_organization():
     global org_id
     org_id = uuid.uuid4()
     raw = org_repo.add(org_id, org_name, "Europe/Kyiv")
-    assert raw["id"] == org_id, "id mismatch"
+    assert raw.id == org_id, "id mismatch"
     fetched = org_repo.get(org_id)
     assert fetched is not None, "get returned None"
-    assert fetched["name"] == org_name, "name mismatch"
+    assert fetched.name == org_name, "name mismatch"
     return f"org_id={org_id}"
 
 
@@ -121,15 +127,17 @@ def check_service():
     global svc_id
     svc_id = uuid.uuid4()
     raw = svc_repo.add(
-        service_id=svc_id,
-        organization_id=org_id,
-        name=f"Haircut-{run_tag}",
-        duration_minutes=60,
-        cost=50.0,
-        currency="USD",
+        NewService(
+            id=svc_id,
+            organization_id=org_id,
+            name=f"Haircut-{run_tag}",
+            duration_minutes=60,
+            cost=50.0,
+            currency="USD",
+        )
     )
-    assert raw["id"] == svc_id
-    assert raw["duration_minutes"] == 60
+    assert raw.id == svc_id
+    assert raw.duration_minutes == 60
     fetched = svc_repo.get(svc_id)
     assert fetched is not None
     return f"svc_id={svc_id}"
@@ -140,6 +148,13 @@ def check_service():
 # ---------------------------------------------------------------------------
 
 pers_id = uuid.uuid4()
+
+
+def _next_monday() -> date:
+    """Today when it is a Monday, else the coming Monday."""
+    today = date.today()
+    return today + timedelta(days=(0 - today.weekday()) % 7)
+
 
 def check_personnel():
     global pers_id
@@ -152,19 +167,12 @@ def check_personnel():
         work_start=time(9, 0),
         work_end=time(18, 0),
     )
-    assert raw["id"] == pers_id
+    assert raw.id == pers_id
     # Eligible query on a Monday (weekday=0) — working hours always exist
     # for Mon–Fri, so this must succeed regardless of the real today.
-    from datetime import date
-    monday = date.today()
-    # Walk forward to find the next Monday (or use today if it is Monday).
-    days_ahead = (7 - monday.weekday()) % 7
-    if monday.weekday() != 0:
-        days_ahead = (0 - monday.weekday()) % 7 or 7
-        from datetime import timedelta
-        monday = monday + timedelta(days=days_ahead)
+    monday = _next_monday()
     eligible = pers_repo.eligible(svc_id, day=monday)
-    found = any(e["id"] == pers_id for e in eligible)
+    found = any(e.id == pers_id for e in eligible)
     assert found, f"Personnel not found in eligible list for Monday {monday}"
     return f"pers_id={pers_id}, eligible for service"
 
@@ -185,8 +193,8 @@ def check_customer():
         phone=phone,
         email=f"bob-{run_tag}@test.com",
     )
-    assert raw["id"] == cust_id
-    assert raw["phone"] == phone
+    assert raw.id == cust_id
+    assert raw.phone == phone
     return f"cust_id={cust_id}"
 
 
@@ -195,6 +203,48 @@ def check_customer():
 # ---------------------------------------------------------------------------
 
 booking_id: uuid.UUID | None = None
+
+
+_ON_SITE_PAYMENT = BookingPayment(
+    payment_type="on_site",
+    service_amount=Decimal("50.00"),
+    platform_fee_amount=Decimal("0.00"),
+    total_amount=Decimal("0.00"),
+    payment_status="pending",
+    remember_card=False,
+)
+
+
+def _new_booking(new_id: uuid.UUID, starts_at: datetime, ends_at: datetime) -> NewBooking:
+    return NewBooking(
+        id=new_id,
+        organization_id=org_id,
+        customer_id=cust_id,
+        service_id=svc_id,
+        personnel_id=pers_id,
+        starts_at=starts_at,
+        ends_at=ends_at,
+        price_amount=Decimal("50.00"),
+        price_currency="USD",
+        service_version=1,
+        status="held",
+        held_until=ends_at,
+        payment=_ON_SITE_PAYMENT,
+    )
+
+
+def _audit_entry(event: str, now: datetime) -> AuditRecord:
+    return AuditRecord(
+        id=uuid.uuid4(),
+        event=event,
+        data={"booking_id": str(booking_id)},
+        occurred_at=now,
+        organization_id=org_id,
+    )
+
+
+def _change(new_status: str, allowed_from: str) -> StatusChange:
+    return StatusChange(new_status=new_status, allowed_from=frozenset({allowed_from}))
 
 def check_booking_creation():
     global booking_id
@@ -206,21 +256,9 @@ def check_booking_creation():
     slot_end = datetime(target.year, target.month, target.day, 11, 0, 0, tzinfo=UTC)
 
     booking_id = uuid.uuid4()
-    raw = booking_repo.add(
-        booking_id=booking_id,
-        organization_id=org_id,
-        customer_id=cust_id,
-        service_id=svc_id,
-        personnel_id=pers_id,
-        starts_at=slot_start,
-        ends_at=slot_end,
-        price_amount=50.0,
-        price_currency="USD",
-        service_version=1,
-        initial_status="held",
-    )
-    assert raw["id"] == booking_id
-    assert raw["status"] == "held"
+    raw = booking_repo.add(_new_booking(booking_id, slot_start, slot_end))
+    assert raw.id == booking_id
+    assert raw.status == "held"
 
     # Verify outbox event was persisted in the same transaction.
     with SessionFactory() as s:
@@ -248,19 +286,7 @@ def check_double_booking():
     slot_end = datetime(target.year, target.month, target.day, 11, 0, 0, tzinfo=UTC)
 
     try:
-        booking_repo.add(
-            booking_id=uuid.uuid4(),
-            organization_id=org_id,
-            customer_id=cust_id,
-            service_id=svc_id,
-            personnel_id=pers_id,
-            starts_at=slot_start,
-            ends_at=slot_end,
-            price_amount=50.0,
-            price_currency="USD",
-            service_version=1,
-            initial_status="held",
-        )
+        booking_repo.add(_new_booking(uuid.uuid4(), slot_start, slot_end))
         return None  # Should NOT reach here.
     except (HTTPException, SlotConflictError):
         return "EXCLUDE constraint raised SlotConflictError as expected"
@@ -276,79 +302,82 @@ def check_state_machine_and_audit():
     assert booking_id is not None, "booking_id not set (check 6 failed)"
 
     # confirmed ← held
-    confirmed = booking_repo.set_status(booking_id, "confirmed", {"held"})
-    assert confirmed["status"] == "confirmed"
+    confirmed = booking_repo.set_status(booking_id, _change("confirmed", "held"))
+    assert confirmed.status == "confirmed"
 
     # completed ← confirmed
-    completed = booking_repo.set_status(booking_id, "completed", {"confirmed"})
-    assert completed["status"] == "completed"
+    completed = booking_repo.set_status(booking_id, _change("completed", "confirmed"))
+    assert completed.status == "completed"
 
     # Invalid transition: held ← completed must fail.
     try:
-        booking_repo.set_status(booking_id, "held", {"held"})  # wrong allowed_from
+        booking_repo.set_status(booking_id, _change("held", "held"))  # wrong allowed_from
         raise AssertionError("Invalid transition was allowed")
     except (HTTPException, StateTransitionError):
         pass
 
     # Write two audit entries and verify they persist.
     now = datetime.now(UTC)
-    audit_repo.add(uuid.uuid4(), "booking.confirmed", {"booking_id": str(booking_id)}, now, org_id)
-    audit_repo.add(uuid.uuid4(), "booking.completed", {"booking_id": str(booking_id)}, now, org_id)
+    for event in ("booking.confirmed", "booking.completed"):
+        audit_repo.add(_audit_entry(event, now))
     entries, _ = audit_repo.list_all(organization_id=org_id)
-    mine = [e for e in entries if str(booking_id) in str(e.get("data", {}))]
+    mine = [e for e in entries if str(booking_id) in str(e.data)]
     assert len(mine) >= 2, f"Expected ≥2 audit entries, found {len(mine)}"
 
     return f"held→confirmed→completed, invalid transition blocked, {len(mine)} audit entries"
 
 
 def check_user_auth_and_hashing() -> str:
-    from services.auth.models import BusinessRegister, UserLogin
-    from services.auth.security import verify_password
-    from services.auth.service import AuthService
+    from services.auth.models import UserLogin
+    from services.auth.registration import RegistrationService
+    from services.auth.sessions import SessionService
     from services.exceptions import ValidationError
-    from services.organizations.models import Address
 
-    user_repo = SqlUserRepository(SessionFactory)
-    auth_service = AuthService(user_repo)
-
+    users = SqlUserRepository(SessionFactory)
+    sessions = SessionService(users, SqlSessionRepository(SessionFactory))
     test_email = f"verified_user_{uuid.uuid4().hex[:6]}@example.com"
     plain_password = "SecretPassword2026!"
-
-    # 1. Register: stores hashed password in database
-    _ = auth_service.register_business(
-        BusinessRegister(
-            organization_name="Auth Verification Clinic",
-            timezone="Europe/London",
-            email=test_email,
-            password=plain_password,
-            legal_form="legal_entity",
-            unp="190000001",
-            legal_address=Address(country="GB", city="London", street="Baker St", building="221B"),
-            registration_date=date(2020, 1, 15),
-            address=Address(country="GB", city="London", street="Baker St", building="221B"),
-        )
-    )
-
-    # Directly inspect database row to verify password is NOT stored in plain text
-    raw_user = user_repo.get_by_email(test_email)
-    assert raw_user is not None
-    assert raw_user["hashed_password"] != plain_password
-    assert raw_user["hashed_password"].startswith("$2b$") or raw_user["hashed_password"].startswith("$2a$")
-    assert verify_password(plain_password, raw_user["hashed_password"]) is True
-
-    # 2. Login: compares hashed password and issues JWT tokens
-    tokens = auth_service.login(UserLogin(email=test_email, password=plain_password))
-    assert tokens.access_token is not None
-    assert tokens.refresh_token is not None
-
-    # 3. Login with invalid password: rejected
+    RegistrationService(users).register_business(_business(test_email, plain_password))
+    _check_password_hashed(users, test_email, plain_password)
+    # Login compares the hash and issues JWT tokens; a wrong password is rejected.
+    tokens = sessions.login(UserLogin(email=test_email, password=plain_password))
+    assert tokens.access_token is not None and tokens.refresh_token is not None
     try:
-        auth_service.login(UserLogin(email=test_email, password="WrongPassword!"))
+        sessions.login(UserLogin(email=test_email, password="WrongPassword!"))
         raise AssertionError("Login with invalid password succeeded unexpectedly")
     except ValidationError:
         pass
-
     return f"bcrypt hashed in DB, compared on login, JWT issued for {test_email}"
+
+
+def _business(email: str, password: str) -> Any:
+    from services.auth.models import BusinessRegister
+    from services.organizations.models import Address
+
+    address = Address(country="GB", city="London", street="Baker St", building="221B")
+    return BusinessRegister(
+        organization_name="Auth Verification Clinic",
+        timezone="Europe/London",
+        email=email,
+        password=password,
+        legal_form="legal_entity",
+        unp="190000001",
+        legal_address=address,
+        registration_date=date(2020, 1, 15),
+        address=address,
+    )
+
+
+def _check_password_hashed(users: SqlUserRepository, email: str, plain: str) -> None:
+    """The stored value is a bcrypt hash, never the plain password."""
+    from services.auth.security import verify_password
+
+    raw_user = users.get_by_email(email)
+    assert raw_user is not None
+    hashed = raw_user.require_password()
+    assert hashed != plain
+    assert hashed.startswith("$2b$") or hashed.startswith("$2a$")
+    assert verify_password(plain, hashed) is True
 
 
 # ---------------------------------------------------------------------------

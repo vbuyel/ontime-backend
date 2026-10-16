@@ -1,5 +1,5 @@
 from .models import Organization, OrganizationCreate, OrganizationUpdate
-from .protocols import OrganizationStore
+from .repository import AbstractOrganizationRepository
 from .service import OrganizationService
 
 __all__ = [
@@ -7,5 +7,5 @@ __all__ = [
     "OrganizationCreate",
     "OrganizationService",
     "OrganizationUpdate",
-    "OrganizationStore",
+    "AbstractOrganizationRepository",
 ]

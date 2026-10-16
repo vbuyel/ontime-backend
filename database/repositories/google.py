@@ -10,30 +10,24 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from database.models.features import GoogleOAuthStateRow, GoogleOAuthTokenRow
 from database.models.user import UserRow
+from services.integrations.google_repository import AbstractGoogleTokenRepository
+from services.integrations.records import GoogleTokenRecord, GoogleUserRecord
 
-from .base import BaseSqlRepository
-
-_COLUMNS = (
-    "id",
-    "user_id",
-    "organization_id",
-    "personnel_id",
-    "access_token_encrypted",
-    "refresh_token_encrypted",
-    "expires_at",
-    "scopes",
-    "revoked_at",
-)
+from .base import BaseSqlRepository, to_record
 
 
-def _tok(row: GoogleOAuthTokenRow) -> dict:
-    return {c: getattr(row, c) for c in _COLUMNS}
+def _tok(row: GoogleOAuthTokenRow) -> GoogleTokenRecord:
+    return to_record(GoogleTokenRecord, row)
 
 
-class SqlGoogleTokenRepository(BaseSqlRepository):
+class SqlGoogleTokenRepository(BaseSqlRepository, AbstractGoogleTokenRepository):
     def create_state(self, state: str, user_id: uuid.UUID, expires_at: datetime) -> None:
         with self._transaction() as s:
-            s.execute(delete(GoogleOAuthStateRow).where(GoogleOAuthStateRow.expires_at < datetime.now(UTC)))
+            s.execute(
+                delete(GoogleOAuthStateRow).where(
+                    GoogleOAuthStateRow.expires_at < datetime.now(UTC)
+                )
+            )
             s.add(GoogleOAuthStateRow(state=state, user_id=user_id, expires_at=expires_at))
 
     def consume_state(self, state: str) -> uuid.UUID | None:
@@ -46,20 +40,14 @@ class SqlGoogleTokenRepository(BaseSqlRepository):
             s.delete(row)
             return user_id if expires_at > datetime.now(UTC) else None
 
-    def get_user(self, user_id: uuid.UUID) -> dict | None:
+    def get_user(self, user_id: uuid.UUID) -> GoogleUserRecord | None:
         with self._session() as s:
             row = s.get(UserRow, user_id)
             if row is None or not row.is_active:
                 return None
-            return {
-                "id": row.id,
-                "email": row.email,
-                "role": row.role,
-                "organization_id": row.organization_id,
-                "personnel_id": row.personnel_id,
-            }
+            return to_record(GoogleUserRecord, row)
 
-    def upsert_token(self, **fields: Any) -> dict:
+    def upsert_token(self, **fields: Any) -> GoogleTokenRecord:
         fields.setdefault("id", uuid.uuid4())
         update_cols = {k: v for k, v in fields.items() if k not in ("id", "user_id")}
         update_cols["revoked_at"] = None
@@ -74,14 +62,14 @@ class SqlGoogleTokenRepository(BaseSqlRepository):
             ).scalar_one()
             return _tok(row)
 
-    def get_by_user(self, user_id: uuid.UUID) -> dict | None:
+    def get_by_user(self, user_id: uuid.UUID) -> GoogleTokenRecord | None:
         with self._session() as s:
             row = s.execute(
                 select(GoogleOAuthTokenRow).where(GoogleOAuthTokenRow.user_id == user_id)
             ).scalar_one_or_none()
             return _tok(row) if row else None
 
-    def get_personal(self, personnel_id: uuid.UUID) -> dict | None:
+    def get_personal(self, personnel_id: uuid.UUID) -> GoogleTokenRecord | None:
         """The master's own calendar. The business calendar (``personnel_id`` null) is not it."""
         with self._session() as s:
             row = s.execute(
@@ -92,7 +80,9 @@ class SqlGoogleTokenRepository(BaseSqlRepository):
             ).scalar_one_or_none()
             return _tok(row) if row else None
 
-    def list_for_booking(self, organization_id: uuid.UUID, personnel_id: uuid.UUID) -> list[dict]:
+    def list_for_booking(
+        self, organization_id: uuid.UUID, personnel_id: uuid.UUID
+    ) -> list[GoogleTokenRecord]:
         """A.12: the business calendar (admin, ``personnel_id IS NULL``) sees every master, a
         master's own calendar only that master's bookings."""
         with self._session() as s:
@@ -108,7 +98,9 @@ class SqlGoogleTokenRepository(BaseSqlRepository):
             ).scalars()
             return [_tok(r) for r in rows]
 
-    def update_access(self, token_id: uuid.UUID, access_encrypted: str, expires_at: datetime) -> None:
+    def update_access(
+        self, token_id: uuid.UUID, access_encrypted: str, expires_at: datetime
+    ) -> None:
         with self._transaction() as s:
             row = s.get(GoogleOAuthTokenRow, token_id)
             if row is not None:

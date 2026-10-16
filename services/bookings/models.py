@@ -1,6 +1,8 @@
 """Booking domain models."""
 from __future__ import annotations
 
+from collections.abc import Sequence
+from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal
 from enum import StrEnum
@@ -99,3 +101,15 @@ class PaymentInstructions(BaseModel):
 
 class BookingCreated(Booking):
     payment: PaymentInstructions | None = None
+
+
+@dataclass(frozen=True, kw_only=True)
+class BookingQuery:
+    """Filters of a booking list, as the API receives them."""
+
+    organization_id: str | None = None
+    customer_id: str | None = None
+    personnel_id: str | None = None
+    statuses: Sequence[BookingStatus] | None = None
+    starts_from: datetime | None = None
+    starts_to: datetime | None = None

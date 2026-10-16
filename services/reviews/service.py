@@ -13,15 +13,17 @@ from datetime import UTC, datetime, timedelta
 from services.bookings.models import Booking, BookingStatus
 from services.exceptions import NotFoundError, ValidationError
 from services.pagination import DEFAULT_LIMIT, Page
+from services.reviews.base import AbstractReviewService
 
 from .models import PublicReview, Review, ReviewCreate, ReviewStatus
-from .protocols import ReviewStore
+from .records import NewReview, ReviewRecord
+from .repository import AbstractReviewRepository
 
 REVIEW_WINDOW = timedelta(days=2)
 
 
-class ReviewService:
-    def __init__(self, store: ReviewStore) -> None:
+class ReviewService(AbstractReviewService):
+    def __init__(self, store: AbstractReviewRepository) -> None:
         self._store = store
 
     def create(self, booking: Booking, data: ReviewCreate) -> Review:
@@ -33,13 +35,15 @@ class ReviewService:
                 f"Reviews are accepted for {REVIEW_WINDOW.days} days after the visit"
             )
         raw = self._store.add(
-            review_id=uuid.uuid4(),
-            organization_id=uuid.UUID(booking.organization_id),
-            booking_id=uuid.UUID(booking.id),
-            customer_id=uuid.UUID(booking.customer_id),
-            personnel_id=uuid.UUID(booking.personnel_id),
-            rating=data.rating,
-            comment=(data.comment or "").strip() or None,
+            NewReview(
+                id=uuid.uuid4(),
+                organization_id=uuid.UUID(booking.organization_id),
+                booking_id=uuid.UUID(booking.id),
+                customer_id=uuid.UUID(booking.customer_id),
+                personnel_id=uuid.UUID(booking.personnel_id),
+                rating=data.rating,
+                comment=(data.comment or "").strip() or None,
+            )
         )
         return self._to_domain(raw)
 
@@ -57,7 +61,7 @@ class ReviewService:
         """Tenant-scoped lookup: another organization's review is a 404."""
         pk = self._parse(review_id)
         raw = self._store.get(pk) if pk else None
-        if raw is None or str(raw["organization_id"]) != organization_id:
+        if raw is None or str(raw.organization_id) != organization_id:
             raise NotFoundError("Review not found")
         return self._to_domain(raw)
 
@@ -76,20 +80,8 @@ class ReviewService:
         if pk is None:
             raise NotFoundError("Personnel not found")
         items, next_cursor = self._store.list_for_personnel(pk, cursor=cursor, limit=limit)
-        return Page(
-            items=[
-                PublicReview(
-                    id=str(r["id"]),
-                    rating=r["rating"],
-                    comment=r["comment"],
-                    author=r.get("author"),
-                    created_at=r["created_at"],
-                )
-                for r in items
-            ],
-            next_cursor=next_cursor,
-            limit=limit,
-        )
+        reviews = [PublicReview(**r.to_api_dict()) for r in items]
+        return Page(items=reviews, next_cursor=next_cursor, limit=limit)
 
     @staticmethod
     def _parse(value: str) -> uuid.UUID | None:
@@ -99,13 +91,13 @@ class ReviewService:
             return None
 
     @staticmethod
-    def _to_domain(raw: dict) -> Review:
+    def _to_domain(raw: ReviewRecord) -> Review:
         return Review(
-            id=str(raw["id"]),
-            booking_id=str(raw["booking_id"]),
-            personnel_id=str(raw["personnel_id"]),
-            rating=raw["rating"],
-            comment=raw["comment"],
-            status=ReviewStatus(raw["status"]),
-            created_at=raw["created_at"],
+            id=str(raw.id),
+            booking_id=str(raw.booking_id),
+            personnel_id=str(raw.personnel_id),
+            rating=raw.rating,
+            comment=raw.comment,
+            status=ReviewStatus(raw.status),
+            created_at=raw.created_at,
         )

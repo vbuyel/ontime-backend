@@ -69,7 +69,7 @@ def preferences(client, user: dict) -> dict:
 
 def customer_with_account(client, make_customer_user, setup) -> dict:
     user = make_customer_user()
-    client.app.state.services["customers"].ensure_linked(
+    client.app.state.services.customers.ensure_linked(
         setup["organization"]["id"], user["user"]["customer_id"]
     )
     return user
@@ -514,7 +514,7 @@ def test_reminders_go_to_telegram_too(
     from datetime import datetime
 
     start = datetime.fromisoformat(booking["start"])
-    notifications = client.app.state.services["notifications"]
+    notifications = client.app.state.services.reminders
     queued = notifications.queue_reminders(now=start - timedelta(hours=23, minutes=50))
     assert queued == 2  # e-mail + Telegram
     run_worker()
@@ -555,7 +555,7 @@ def test_retention_purges_stale_routing_and_updates(
     run_worker()
     db_execute("UPDATE telegram_message_map SET created_at = now() - interval '40 days'")
     db_execute("UPDATE telegram_updates SET received_at = now() - interval '40 days'")
-    removed = client.app.state.services["telegram"].purge()
+    removed = client.app.state.services.telegram.purge()
     assert removed >= 2
     assert db_query("SELECT count(*) FROM telegram_message_map")[0][0] == 0
 

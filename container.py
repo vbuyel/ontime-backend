@@ -1,13 +1,14 @@
 """Composition root shared by the API process (``main``) and the worker (``workers``).
 
-Everything is wired here once: repositories -> services -> event subscriptions.
-The only thing the caller supplies is the mail transport.
+Everything is wired here once, by constructor injection only (no setters, no
+late binding): repositories -> services -> event subscriptions. The only things the
+caller supplies are the mail transport and, optionally, the third-party adapters.
 """
 from __future__ import annotations
 
-import uuid
+from collections.abc import Callable
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import timedelta
 from typing import Any
 
 from core.config import settings
@@ -21,6 +22,7 @@ from database import (
     SqlCalendarSyncRepository,
     SqlCustomerRepository,
     SqlGoogleTokenRepository,
+    SqlInvitationRepository,
     SqlMessagingRepository,
     SqlNotificationRepository,
     SqlOrganizationRepository,
@@ -28,63 +30,93 @@ from database import (
     SqlPaymentRepository,
     SqlPersonnelRepository,
     SqlPortfolioRepository,
+    SqlResetTokenRepository,
     SqlReviewRepository,
     SqlServiceRepository,
+    SqlSessionRepository,
     SqlUserRepository,
 )
-from services.ai.guard import RegionParser, build_region_parser
-from services.ai.provider import ImageProvider, build_provider
-from services.ai.rewriter import PromptRewriter, build_rewriter
+from database.repositories.base import SessionMaker
+from services.ai.capacity import AiCapacity
+from services.ai.guard import build_region_parser
+from services.ai.ports import ImageProvider, PromptRewriter, RegionParser
+from services.ai.provider import build_provider
+from services.ai.rewriter import build_rewriter
 from services.ai.service import AiService
+from services.ai.subscriptions import AiSubscriptionService
+from services.ai.worker import AiModels, GenerationWorker
 from services.analytics import AnalyticsService
 from services.audit import AuditService
-from services.auth import AuthService
-from services.availability import AvailabilityService, Slot
-from services.availability.models import CalendarUnavailable
+from services.auth import (
+    AccountService,
+    InvitationService,
+    PasswordResetService,
+    RegistrationService,
+    SessionService,
+)
+from services.availability import AvailabilityService
+from services.billing.admin_notices import AdminNotifier
+from services.billing.connect import ConnectService
+from services.billing.guard import SubscriptionBookingGuard
+from services.billing.overdue import OverdueProcessor
+from services.billing.plan import StripePlan
+from services.billing.provisioning import SubscriptionProvisioner
 from services.billing.service import BillingService
-from services.bookings import BookingService
+from services.billing.usage import UsageSynchronizer
+from services.billing.webhooks import BillingWebhookConsumer
+from services.bookings import (
+    BookingCatalog,
+    BookingOccupancy,
+    BookingService,
+    CompositeBookingPolicy,
+)
 from services.catalog import CatalogService
 from services.customers import CustomerService
 from services.email import EmailService
-from services.email.protocols import EmailSender
+from services.email.ports import EmailSender
 from services.integrations import IntegrationService
-from services.integrations.google import (
-    GoogleApiError,
-    GoogleCalendarApi,
-    GoogleCalendarService,
-    HttpGoogleCalendarApi,
-    InvalidGrant,
-)
+from services.integrations.google import GoogleCalendarService
+from services.integrations.google_api import HttpGoogleCalendarApi
+from services.integrations.google_busy import GoogleBusyCalendar
+from services.integrations.google_sync import GoogleCalendarSync, GoogleEventLabels
+from services.integrations.google_tokens import GoogleTokenKeeper
+from services.integrations.ports import GoogleCalendarApi
+from services.messaging.ports import TelegramApi
 from services.messaging.service import MessagingService
-from services.messaging.telegram import (
-    EVENT_UPDATE,
-    HttpTelegramApi,
-    TelegramApi,
-    TelegramSupportService,
+from services.messaging.telegram import HttpTelegramApi, TelegramSupportService
+from services.notifications import (
+    AccountNotifier,
+    BookingContext,
+    BookingNotifier,
+    ContactBook,
+    Courier,
+    EmailChannel,
+    MessageQueue,
+    NotificationChannel,
+    NotificationDispatcher,
+    NotificationService,
+    ReminderScheduler,
+    TelegramChannel,
 )
-from services.notifications import NotificationService
 from services.organizations import OrganizationService
 from services.outbox import OutboxRelay
-from services.payments.protocols import PaymentGateway
-from services.payments.service import PaymentService
+from services.payments.cards import CardService
+from services.payments.charges import ChargeCollaborators, ChargeService
+from services.payments.guard import OnlinePaymentsBookingGuard
+from services.payments.ports import PaymentGateway
+from services.payments.refunds import RefundService
 from services.payments.stripe_client import build_gateway
+from services.payments.support import CustomerNotices, StripeCustomers
 from services.payments.webhooks import StripeWebhookService
+from services.payments.webhooks_base import StripeEventConsumer
 from services.personnel import PersonnelService
 from services.portfolio.service import PortfolioService
+from services.registry import Services
 from services.reviews import ReviewService
 from services.shared import EventBus
-from services.storage.service import StorageService, build_storage
-
-# Booking lifecycle events fanned out to the secondary modules by the outbox relay.
-BOOKING_EVENTS = (
-    "booking.held",
-    "booking.confirmed",
-    "booking.rescheduled",
-    "booking.cancelled",
-    "booking.completed",
-    "booking.no_show",
-    "booking.expired",
-)
+from services.shared.base_event_handler import EventHandlingService
+from services.storage.ports import ObjectStorage
+from services.storage.service import build_storage
 
 
 @dataclass
@@ -92,7 +124,7 @@ class Adapters:
     """Third-party edges. Production values come from ``default_adapters``; tests swap them."""
 
     gateway: PaymentGateway
-    storage: StorageService
+    storage: ObjectStorage
     image_provider: ImageProvider
     google_api: GoogleCalendarApi
     telegram: TelegramApi | None = None
@@ -102,203 +134,247 @@ class Adapters:
 
 
 def default_adapters() -> Adapters:
+    # Notifications need only the token; the support chat is optional.
+    token = settings.telegram_bot_token
     return Adapters(
         gateway=build_gateway(),
         storage=build_storage(),
         image_provider=build_provider(),
         google_api=HttpGoogleCalendarApi(),
-        # Notifications need only the token; the support chat is optional.
-        telegram=HttpTelegramApi(settings.telegram_bot_token)
-        if settings.telegram_bot_token
-        else None,
+        telegram=HttpTelegramApi(token) if token else None,
         prompt_rewriter=build_rewriter(),
         region_parser=build_region_parser(),
     )
 
 
-class _NoTelegram:
+class _NoTelegram(TelegramApi):
     """Placeholder so the webhook answers cleanly when the bot is not configured."""
 
-    def forward_message(self, *args: Any, **kwargs: Any) -> int:
+    def forward_message(self, to_chat: str, from_chat: int, message_id: int) -> int:
         raise RuntimeError("Telegram is not configured")
 
-    def send_message(self, *args: Any, **kwargs: Any) -> None:
+    def send_message(self, chat_id: int | str, text: str) -> None:
         raise RuntimeError("Telegram is not configured")
 
 
-def build_services(email_sender: EmailSender, adapters: Adapters | None = None) -> dict[str, Any]:
-    """Create every domain service; returns them keyed by name."""
-    adapters = adapters or default_adapters()
-    org_repo = SqlOrganizationRepository(SessionFactory)
-    svc_repo = SqlServiceRepository(SessionFactory)
-    cust_repo = SqlCustomerRepository(SessionFactory)
-    pers_repo = SqlPersonnelRepository(SessionFactory)
-    booking_repo = SqlBookingRepository(SessionFactory)
-    notif_repo = SqlNotificationRepository(SessionFactory)
-    cal_repo = SqlCalendarSyncRepository(SessionFactory)
-    audit_repo = SqlAuditRepository(SessionFactory)
-    user_repo = SqlUserRepository(SessionFactory)
-    outbox_repo = SqlOutboxRepository(SessionFactory)
-    review_repo = SqlReviewRepository(SessionFactory)
-    analytics_repo = SqlAnalyticsRepository(SessionFactory)
-    payment_repo = SqlPaymentRepository(SessionFactory)
-    billing_repo = SqlBillingRepository(SessionFactory)
-    google_repo = SqlGoogleTokenRepository(SessionFactory)
-    messaging_repo = SqlMessagingRepository(SessionFactory)
-    portfolio_repo = SqlPortfolioRepository(SessionFactory)
-    ai_repo = SqlAiRepository(SessionFactory)
+@dataclass(frozen=True)
+class Repositories:
+    """One PostgreSQL repository per aggregate, sharing the session factory."""
 
-    events = EventBus()
-    organizations = OrganizationService(org_repo)
-    catalog = CatalogService(organizations, svc_repo)
-    personnel = PersonnelService(organizations, pers_repo)
-    customers = CustomerService(cust_repo)
-    auth = AuthService(user_repo, personnel)
-    email = EmailService(email_sender)
+    organizations: SqlOrganizationRepository
+    services: SqlServiceRepository
+    customers: SqlCustomerRepository
+    personnel: SqlPersonnelRepository
+    bookings: SqlBookingRepository
+    notifications: SqlNotificationRepository
+    calendar_sync: SqlCalendarSyncRepository
+    audit: SqlAuditRepository
+    users: SqlUserRepository
+    sessions: SqlSessionRepository
+    reset_tokens: SqlResetTokenRepository
+    invitations: SqlInvitationRepository
+    outbox: SqlOutboxRepository
+    reviews: SqlReviewRepository
+    analytics: SqlAnalyticsRepository
+    payments: SqlPaymentRepository
+    billing: SqlBillingRepository
+    google: SqlGoogleTokenRepository
+    messaging: SqlMessagingRepository
+    portfolio: SqlPortfolioRepository
+    ai: SqlAiRepository
 
-    availability: AvailabilityService
+    @classmethod
+    def create(cls, session_factory: SessionMaker) -> Repositories:
+        return cls(**{name: kind(session_factory) for name, kind in _REPOSITORY_TYPES.items()})
 
-    def validate_slot(
-        service_id: str,
-        personnel_id: str,
-        start: datetime,
-        *,
-        exclude_booking_id: str | None = None,
-    ) -> Slot:
-        return availability.require_slot(
-            service_id, personnel_id, start, exclude_booking_id=exclude_booking_id
+
+# name -> class; the fields of ``Repositories`` give each one its precise type.
+_REPOSITORY_TYPES: dict[str, Callable[[SessionMaker], Any]] = {
+    "organizations": SqlOrganizationRepository,
+    "services": SqlServiceRepository,
+    "customers": SqlCustomerRepository,
+    "personnel": SqlPersonnelRepository,
+    "bookings": SqlBookingRepository,
+    "notifications": SqlNotificationRepository,
+    "calendar_sync": SqlCalendarSyncRepository,
+    "audit": SqlAuditRepository,
+    "users": SqlUserRepository,
+    "sessions": SqlSessionRepository,
+    "reset_tokens": SqlResetTokenRepository,
+    "invitations": SqlInvitationRepository,
+    "outbox": SqlOutboxRepository,
+    "reviews": SqlReviewRepository,
+    "analytics": SqlAnalyticsRepository,
+    "payments": SqlPaymentRepository,
+    "billing": SqlBillingRepository,
+    "google": SqlGoogleTokenRepository,
+    "messaging": SqlMessagingRepository,
+    "portfolio": SqlPortfolioRepository,
+    "ai": SqlAiRepository,
+}
+
+
+class ServiceWiring:
+    """Builds the object graph one subsystem at a time; ``build`` returns the registry."""
+
+    def __init__(self, email_sender: EmailSender, adapters: Adapters, repos: Repositories) -> None:
+        self._sender = email_sender
+        self._a = adapters
+        self._r = repos
+        self._built: dict[str, Any] = {}
+        self._handlers: list[EventHandlingService] = []
+
+    def build(self) -> Services:
+        self._scheduling()
+        self._accounts()
+        self._bookings()
+        self._notifications()
+        self._payments()
+        self._billing()
+        self._integrations()
+        self._ai()
+        self._events()
+        return Services(**self._built)
+
+    def _scheduling(self) -> None:
+        r = self._r
+        self.plan = StripePlan(r.billing, self._a.gateway)
+        usage = UsageSynchronizer(r.billing, self._a.gateway, self.plan)
+        self.organizations = OrganizationService(r.organizations)
+        self.catalog = CatalogService(self.organizations, r.services, usage)
+        self.personnel = PersonnelService(self.organizations, r.personnel, usage)
+        self.customers = CustomerService(r.customers)
+        self.queue = MessageQueue(r.notifications)
+        self.google_tokens = GoogleTokenKeeper(r.google, self._a.google_api, self.queue)
+        self._built.update(
+            organizations=self.organizations,
+            catalog=self.catalog,
+            personnel=self.personnel,
+            customers=self.customers,
+            reviews=ReviewService(r.reviews),
+            analytics=AnalyticsService(self.organizations, r.analytics),
         )
 
-    bookings = BookingService(
-        catalog=catalog,
-        customers=customers,
-        personnel=personnel,
-        validate_slot=validate_slot,
-        store=booking_repo,
-    )
-    availability = AvailabilityService(
-        catalog,
-        personnel,
-        organizations,
-        bookings.get_occupied_intervals,
-    )
-    notifications = NotificationService(
-        notif_repo,
-        email_service=email,
-        bookings=bookings,
-        customers=customers,
-        catalog=catalog,
-        personnel=personnel,
-        organizations=organizations,
-        messaging=messaging_repo,
-        telegram=adapters.telegram,
-    )
-    integrations = IntegrationService(cal_repo)
-    audit = AuditService(audit_repo)
-    reviews = ReviewService(review_repo)
-    analytics = AnalyticsService(organizations, analytics_repo)
+    def _accounts(self) -> None:
+        r = self._r
+        self._built.update(
+            registration=RegistrationService(r.users),
+            invitations=InvitationService(r.invitations, r.users, self.personnel),
+            sessions=SessionService(r.users, r.sessions),
+            passwords=PasswordResetService(r.users, r.reset_tokens, r.sessions),
+            accounts=AccountService(r.users, r.sessions),
+        )
 
-    # --- Phase 5 ---
-    payments = PaymentService(payment_repo, adapters.gateway, bookings, notifications)
-    billing = BillingService(billing_repo, adapters.gateway, organizations, notifications)
-    ai = AiService(
-        ai_repo,
-        adapters.gateway,
-        adapters.storage,
-        adapters.image_provider,
-        adapters.prompt_rewriter,
-        adapters.region_parser,
-    )
-    stripe_webhooks = StripeWebhookService(
-        payment_repo, adapters.gateway, payments, billing, ai
-    )
-    google = GoogleCalendarService(
-        google_repo,
-        adapters.google_api,
-        bookings,
-        catalog,
-        customers,
-        personnel,
-        notifications,
-    )
-    messaging = MessagingService(messaging_repo)
-    telegram = TelegramSupportService(messaging_repo, adapters.telegram or _NoTelegram())
-    portfolio = PortfolioService(personnel, portfolio_repo, adapters.storage)
+    def _bookings(self) -> None:
+        r = self._r
+        busy = GoogleBusyCalendar(r.google, self._a.google_api, self.google_tokens)
+        availability = AvailabilityService(
+            self.catalog, self.personnel, self.organizations, BookingOccupancy(r.bookings), busy
+        )
+        policy = CompositeBookingPolicy(
+            [SubscriptionBookingGuard(r.billing), OnlinePaymentsBookingGuard(r.payments)]
+        )
+        refs = BookingCatalog(self.catalog, self.customers, self.personnel)
+        self.bookings = BookingService(refs, availability, policy, r.bookings)
+        self._built.update(availability=availability, bookings=self.bookings)
 
-    def booking_gate(org_id: Any, payment_type: str) -> None:
-        billing.ensure_can_book(org_id, payment_type)
-        payments.require_online_payments(org_id)
+    def _notifications(self) -> None:
+        r = self._r
+        email = EmailService(self._sender)
+        contacts = ContactBook(r.messaging)
+        context = BookingContext(self.catalog, self.personnel, self.organizations)
+        courier = Courier(self.queue, telegram_configured=self._a.telegram is not None)
+        notifier = BookingNotifier(
+            self.queue, self.bookings, self.customers, contacts, context, courier
+        )
+        reminders = ReminderScheduler(self.bookings, self.customers, contacts, context, courier)
+        self._handlers += [notifier, AccountNotifier(self.queue)]
+        self._built.update(
+            email=email,
+            notifications=NotificationService(r.notifications),
+            message_queue=self.queue,
+            notification_dispatcher=NotificationDispatcher(r.notifications, self._channels(email)),
+            reminders=reminders,
+            messaging=MessagingService(r.messaging),
+        )
 
-    bookings.set_gate(booking_gate)
+    def _channels(self, email: EmailService) -> list[NotificationChannel]:
+        channels: list[NotificationChannel] = [EmailChannel(email)]
+        if self._a.telegram is not None:
+            channels.append(TelegramChannel(self._a.telegram, self._r.messaging))
+        return channels
 
-    def sync_org_bill(org_id: str) -> None:
-        billing.sync_usage(uuid.UUID(org_id))
+    def _payments(self) -> None:
+        store, gateway = self._r.payments, self._a.gateway
+        customers = StripeCustomers(store, gateway)
+        notices = CustomerNotices(store, self.queue)
+        refunds = RefundService(store, gateway, notices)
+        cards = CardService(store, gateway, self.bookings, customers)
+        collaborators = ChargeCollaborators(cards, refunds, customers, notices)
+        charges = ChargeService(store, gateway, self.bookings, collaborators)
+        self.stripe_consumers: list[StripeEventConsumer] = [charges, cards]
+        self._handlers.append(refunds)
+        self._built.update(cards=cards, charges=charges, refunds=refunds)
 
-    catalog.set_usage_sync(sync_org_bill)
-    personnel.set_usage_sync(sync_org_bill)
+    def _billing(self) -> None:
+        store, gateway = self._r.billing, self._a.gateway
+        connect = ConnectService(store, gateway)
+        admins = AdminNotifier(store, self.queue)
+        self.stripe_consumers += [connect, BillingWebhookConsumer(store, gateway)]
+        self._handlers.append(SubscriptionProvisioner(store, gateway, self.plan))
+        self._built.update(
+            billing=BillingService(store, gateway, self.plan),
+            connect=connect,
+            overdue=OverdueProcessor(store, gateway, self.organizations, admins),
+        )
 
-    def external_busy(personnel_id: str, start: datetime, end: datetime, tz: Any):
-        try:
-            return google.external_busy(personnel_id, start, end, tz)
-        except (GoogleApiError, InvalidGrant, PermissionError) as exc:
-            raise CalendarUnavailable(str(exc)) from exc
+    def _integrations(self) -> None:
+        r, api = self._r, self._a.google_api
+        labels = GoogleEventLabels(self.catalog, self.customers, self.personnel)
+        sync = GoogleCalendarSync(r.google, api, self.google_tokens, self.bookings, labels)
+        integrations = IntegrationService(r.calendar_sync)
+        audit = AuditService(r.audit)
+        telegram = TelegramSupportService(r.messaging, self._a.telegram or _NoTelegram())
+        portfolio = PortfolioService(self.personnel, r.portfolio, self._a.storage)
+        self._handlers += [sync, integrations, audit, telegram, portfolio]
+        self._built.update(
+            google=GoogleCalendarService(r.google, api),
+            integrations=integrations,
+            audit=audit,
+            telegram=telegram,
+            portfolio=portfolio,
+            storage=self._a.storage,
+        )
 
-    availability.set_external_busy(external_busy)
+    def _ai(self) -> None:
+        store, storage = self._r.ai, self._a.storage
+        capacity = AiCapacity(store, self._a.image_provider)
+        subscriptions = AiSubscriptionService(store, self._a.gateway)
+        models = AiModels(self._a.image_provider, self._a.prompt_rewriter, self._a.region_parser)
+        self.stripe_consumers.append(subscriptions)
+        self._built.update(
+            ai=AiService(store, storage, subscriptions, capacity),
+            ai_subscriptions=subscriptions,
+            ai_worker=GenerationWorker(store, storage, models, capacity),
+        )
 
-    # Handlers run ONLY in the relay (worker process), never inside a request, and
-    # must be idempotent — see EventBus.
-    for event_name in BOOKING_EVENTS:
-        events.subscribe(event_name, notifications.handle)
-        events.subscribe(event_name, integrations.handle)
-        events.subscribe(event_name, audit.handle)
-    for event_name in ("booking.cancelled", "booking.expired"):
-        events.subscribe(event_name, payments.handle)
-    for event_name in (
-        "booking.confirmed",
-        "booking.rescheduled",
-        "booking.cancelled",
-        "booking.expired",
-    ):
-        events.subscribe(event_name, google.handle)
-    events.subscribe("organization.registered", billing.handle)
-    events.subscribe("stripe.event", stripe_webhooks.handle)
-    events.subscribe("storage.object_deleted", portfolio.handle)
-    events.subscribe("user.registered", notifications.handle)
-    events.subscribe(EVENT_UPDATE, telegram.handle_event)
-    # Integration clean-up (Stripe, Google, S3 — phase 5) will subscribe here as well.
-    events.subscribe("organization.deleted", audit.handle)
+    def _events(self) -> None:
+        """Handlers run ONLY in the relay (worker process) and must be idempotent."""
+        webhooks = StripeWebhookService(self._r.payments, self._a.gateway, self.stripe_consumers)
+        events = EventBus()
+        for handler in [*self._handlers, webhooks]:
+            events.register(handler)
+        outbox = OutboxRelay(
+            self._r.outbox,
+            events,
+            batch_size=settings.outbox_batch_size,
+            max_attempts=settings.outbox_max_attempts,
+            retention=timedelta(days=settings.outbox_retention_days),
+        )
+        self._built.update(stripe_webhooks=webhooks, events=events, outbox=outbox)
 
-    outbox = OutboxRelay(
-        outbox_repo,
-        events,
-        batch_size=settings.outbox_batch_size,
-        max_attempts=settings.outbox_max_attempts,
-        retention=timedelta(days=settings.outbox_retention_days),
-    )
 
-    return {
-        "organizations": organizations,
-        "catalog": catalog,
-        "customers": customers,
-        "personnel": personnel,
-        "availability": availability,
-        "bookings": bookings,
-        "notifications": notifications,
-        "integrations": integrations,
-        "audit": audit,
-        "reviews": reviews,
-        "analytics": analytics,
-        "payments": payments,
-        "billing": billing,
-        "stripe_webhooks": stripe_webhooks,
-        "google": google,
-        "messaging": messaging,
-        "telegram": telegram,
-        "portfolio": portfolio,
-        "ai": ai,
-        "storage": adapters.storage,
-        "auth": auth,
-        "email": email,
-        "events": events,
-        "outbox": outbox,
-    }
+def build_services(email_sender: EmailSender, adapters: Adapters | None = None) -> Services:
+    """Create every domain service and wire the event subscriptions."""
+    repos = Repositories.create(SessionFactory)
+    return ServiceWiring(email_sender, adapters or default_adapters(), repos).build()

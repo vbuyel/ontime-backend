@@ -6,19 +6,21 @@ from datetime import UTC, datetime
 from typing import Any
 
 from services.exceptions import NotFoundError
+from services.organizations.base import AbstractOrganizationService
 from services.pagination import DEFAULT_LIMIT, Page
 
 from .models import Address, Organization, OrganizationCreate, OrganizationSettingsUpdate
-from .protocols import OrganizationStore
+from .records import OrganizationRecord
+from .repository import AbstractOrganizationRepository
 
 
-class OrganizationService:
+class OrganizationService(AbstractOrganizationService):
     """
     Single-responsibility: manages the organization lifecycle.
     Receives its storage dependency via constructor (DIP).
     """
 
-    def __init__(self, store: OrganizationStore) -> None:
+    def __init__(self, store: AbstractOrganizationRepository) -> None:
         self._store = store
 
     def create(self, data: OrganizationCreate) -> Organization:
@@ -76,18 +78,18 @@ class OrganizationService:
         )
 
     @staticmethod
-    def _to_domain(raw: dict) -> Organization:
+    def _to_domain(raw: OrganizationRecord) -> Organization:
         return Organization(
-            id=str(raw["id"]),
-            name=raw["name"],
-            timezone=raw["timezone"],
-            slot_step_minutes=raw.get("slot_step_minutes", 15),
-            min_lead_minutes=raw.get("min_lead_minutes", 0),
-            address=Address.model_validate(raw["address"]) if raw.get("address") else None,
-            legal_form=raw.get("legal_form"),
-            unp=raw.get("unp"),
+            id=str(raw.id),
+            name=raw.name,
+            timezone=raw.timezone,
+            slot_step_minutes=raw.slot_step_minutes,
+            min_lead_minutes=raw.min_lead_minutes,
+            address=Address.model_validate(raw.address) if raw.address else None,
+            legal_form=raw.legal_form,
+            unp=raw.unp,
             legal_address=(
-                Address.model_validate(raw["legal_address"]) if raw.get("legal_address") else None
+                Address.model_validate(raw.legal_address) if raw.legal_address else None
             ),
-            registration_date=raw.get("registration_date"),
+            registration_date=raw.registration_date,
         )

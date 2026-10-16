@@ -11,6 +11,7 @@ from .repositories import (
     SqlCalendarSyncRepository,
     SqlCustomerRepository,
     SqlGoogleTokenRepository,
+    SqlInvitationRepository,
     SqlMessagingRepository,
     SqlNotificationRepository,
     SqlOrganizationRepository,
@@ -18,8 +19,10 @@ from .repositories import (
     SqlPaymentRepository,
     SqlPersonnelRepository,
     SqlPortfolioRepository,
+    SqlResetTokenRepository,
     SqlReviewRepository,
     SqlServiceRepository,
+    SqlSessionRepository,
     SqlUserRepository,
 )
 
@@ -45,6 +48,9 @@ __all__ = [
     "SqlCalendarSyncRepository",
     "SqlAuditRepository",
     "SqlUserRepository",
+    "SqlInvitationRepository",
+    "SqlResetTokenRepository",
+    "SqlSessionRepository",
     "SqlReviewRepository",
     "SqlAnalyticsRepository",
 ]

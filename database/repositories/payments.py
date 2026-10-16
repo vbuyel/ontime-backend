@@ -12,54 +12,33 @@ from database.models.customer import CustomerRow
 from database.models.features import StripeEventRow
 from database.models.misc import PaymentTransactionRow
 from database.models.organization import OrganizationRow
+from services.payments.records import (
+    BookingPaymentRecord,
+    OrganizationStripeRecord,
+    PaymentCustomerRecord,
+    TransactionRecord,
+    WebhookEventRecord,
+)
+from services.payments.repository import AbstractPaymentRepository
 
-from .base import BaseSqlRepository
+from .base import BaseSqlRepository, to_record
 from .outbox import outbox_event
 
-_TX_COLUMNS = (
-    "id",
-    "booking_id",
-    "customer_id",
-    "organization_id",
-    "amount",
-    "currency",
-    "status",
-    "kind",
-    "idempotency_key",
-    "provider_reference",
-    "stripe_payment_intent_id",
-    "platform_fee_amount",
-)
+
+def _tx_record(row: PaymentTransactionRow) -> TransactionRecord:
+    return to_record(TransactionRecord, row)
 
 
-def _tx_dict(row: PaymentTransactionRow) -> dict:
-    return {c: getattr(row, c) for c in _TX_COLUMNS}
+def booking_payment_record(r: BookingRow) -> BookingPaymentRecord:
+    return to_record(BookingPaymentRecord, r)
 
 
-def booking_payment_dict(r: BookingRow) -> dict:
-    return {
-        "id": r.id,
-        "organization_id": r.organization_id,
-        "customer_id": r.customer_id,
-        "status": r.status,
-        "starts_at": r.starts_at,
-        "price_currency": r.price_currency,
-        "payment_type": r.payment_type,
-        "service_amount": r.service_amount,
-        "platform_fee_amount": r.platform_fee_amount,
-        "total_amount": r.total_amount,
-        "payment_status": r.payment_status,
-        "stripe_payment_method_id": r.stripe_payment_method_id,
-        "remember_card": r.remember_card,
-    }
-
-
-class SqlPaymentRepository(BaseSqlRepository):
+class SqlPaymentRepository(BaseSqlRepository, AbstractPaymentRepository):
     # --- bookings -----------------------------------------------------------
-    def get_booking(self, booking_id: uuid.UUID) -> dict | None:
+    def get_booking(self, booking_id: uuid.UUID) -> BookingPaymentRecord | None:
         with self._session() as s:
             row = s.get(BookingRow, booking_id)
-            return booking_payment_dict(row) if row else None
+            return booking_payment_record(row) if row else None
 
     def update_booking_payment(
         self,
@@ -70,31 +49,29 @@ class SqlPaymentRepository(BaseSqlRepository):
         expected_from: set[str] | None = None,
     ) -> bool:
         """Compare-and-set on ``payment_status``; ``False`` when the guard did not match."""
-        values: dict[str, Any] = {}
-        if payment_status is not None:
-            values["payment_status"] = payment_status
-        if payment_method_id is not None:
-            values["stripe_payment_method_id"] = payment_method_id
+        given = {"payment_status": payment_status, "stripe_payment_method_id": payment_method_id}
+        values = {column: value for column, value in given.items() if value is not None}
         if not values:
             return True
         stmt = update(BookingRow).where(BookingRow.id == booking_id)
         if expected_from is not None:
             stmt = stmt.where(BookingRow.payment_status.in_(expected_from))
         with self._transaction() as s:
-            return (s.execute(stmt.values(**values)).rowcount or 0) > 0  # type: ignore[attr-defined]
+            result = s.execute(stmt.values(**values))
+            return (result.rowcount or 0) > 0  # type: ignore[attr-defined]
 
     # --- customers / organizations -----------------------------------------
-    def get_customer(self, customer_id: uuid.UUID) -> dict | None:
+    def get_customer(self, customer_id: uuid.UUID) -> PaymentCustomerRecord | None:
         with self._session() as s:
             row = s.get(CustomerRow, customer_id)
             if row is None:
                 return None
-            return {
-                "id": row.id,
-                "name": f"{row.first_name} {row.last_name}".strip(),
-                "email": row.email,
-                "stripe_customer_id": row.stripe_customer_id,
-            }
+            return PaymentCustomerRecord(
+                id=row.id,
+                name=f"{row.first_name} {row.last_name}".strip(),
+                email=row.email,
+                stripe_customer_id=row.stripe_customer_id,
+            )
 
     def set_customer_stripe_id(self, customer_id: uuid.UUID, stripe_id: str) -> str:
         """First writer wins; returns the id that is stored afterwards."""
@@ -106,19 +83,21 @@ class SqlPaymentRepository(BaseSqlRepository):
                 row.stripe_customer_id = stripe_id
             return row.stripe_customer_id
 
-    def get_organization_stripe(self, organization_id: uuid.UUID) -> dict | None:
+    def get_organization_stripe(
+        self, organization_id: uuid.UUID
+    ) -> OrganizationStripeRecord | None:
         with self._session() as s:
             row = s.get(OrganizationRow, organization_id)
             if row is None:
                 return None
-            return {
-                "stripe_account_id": row.stripe_account_id,
-                "charges_enabled": row.stripe_charges_enabled,
-                "payouts_enabled": row.stripe_payouts_enabled,
-            }
+            return OrganizationStripeRecord(
+                stripe_account_id=row.stripe_account_id,
+                charges_enabled=row.stripe_charges_enabled,
+                payouts_enabled=row.stripe_payouts_enabled,
+            )
 
     # --- transactions --------------------------------------------------------
-    def upsert_transaction(self, **fields: Any) -> dict:
+    def upsert_transaction(self, **fields: Any) -> TransactionRecord:
         """Insert by ``idempotency_key``; an existing row is returned untouched."""
         key = fields["idempotency_key"]
         fields.setdefault("id", uuid.uuid4())
@@ -131,9 +110,9 @@ class SqlPaymentRepository(BaseSqlRepository):
             row = s.execute(
                 select(PaymentTransactionRow).where(PaymentTransactionRow.idempotency_key == key)
             ).scalar_one()
-            return _tx_dict(row)
+            return _tx_record(row)
 
-    def update_transaction(self, idempotency_key: str, **fields: Any) -> dict | None:
+    def update_transaction(self, idempotency_key: str, **fields: Any) -> TransactionRecord | None:
         with self._transaction() as s:
             row = s.execute(
                 select(PaymentTransactionRow)
@@ -145,18 +124,18 @@ class SqlPaymentRepository(BaseSqlRepository):
             for k, v in fields.items():
                 setattr(row, k, v)
             s.flush()
-            return _tx_dict(row)
+            return _tx_record(row)
 
-    def get_transaction(self, idempotency_key: str) -> dict | None:
+    def get_transaction(self, idempotency_key: str) -> TransactionRecord | None:
         with self._session() as s:
             row = s.execute(
                 select(PaymentTransactionRow).where(
                     PaymentTransactionRow.idempotency_key == idempotency_key
                 )
             ).scalar_one_or_none()
-            return _tx_dict(row) if row else None
+            return _tx_record(row) if row else None
 
-    def get_transaction_by_intent(self, intent_id: str) -> dict | None:
+    def get_transaction_by_intent(self, intent_id: str) -> TransactionRecord | None:
         with self._session() as s:
             row = s.execute(
                 select(PaymentTransactionRow)
@@ -166,7 +145,7 @@ class SqlPaymentRepository(BaseSqlRepository):
                 )
                 .limit(1)
             ).scalar_one_or_none()
-            return _tx_dict(row) if row else None
+            return _tx_record(row) if row else None
 
     # --- webhook intake ------------------------------------------------------
     def record_event(self, event_id: str, event_type: str, payload: dict[str, Any]) -> bool:
@@ -194,17 +173,12 @@ class SqlPaymentRepository(BaseSqlRepository):
             )
             return True
 
-    def get_event(self, event_id: str) -> dict | None:
+    def get_event(self, event_id: str) -> WebhookEventRecord | None:
         with self._session() as s:
             row = s.get(StripeEventRow, event_id)
             if row is None:
                 return None
-            return {
-                "id": row.id,
-                "type": row.type,
-                "payload": row.payload,
-                "processed_at": row.processed_at,
-            }
+            return to_record(WebhookEventRecord, row)
 
     def mark_event_processed(self, event_id: str) -> None:
         with self._transaction() as s:

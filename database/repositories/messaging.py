@@ -9,6 +9,7 @@ from typing import Any
 from sqlalchemy import delete, or_, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session
 
 from database.models.features import (
     NotificationPreferenceRow,
@@ -18,30 +19,25 @@ from database.models.features import (
     TelegramUpdateRow,
 )
 from database.models.user import UserRow
+from services.messaging.records import NO_CONTACT, ContactRecord, PreferencesRecord
+from services.messaging.repository import AbstractMessagingRepository
 from services.messaging.telegram import LinkResult
 
 from .base import BaseSqlRepository
 from .outbox import outbox_event
 
 # A customer profile without an account (a walk-in client): e-mail only, via the profile.
-_NO_CONTACT: dict[str, Any] = {
-    "user_id": None,
-    "email": None,
-    "chat_id": None,
-    "email_enabled": True,
-    "telegram_enabled": False,
-}
 
 
-class SqlMessagingRepository(BaseSqlRepository):
+class SqlMessagingRepository(BaseSqlRepository, AbstractMessagingRepository):
     # --- Preferences -------------------------------------------------------
-    def get_preferences(self, user_id: uuid.UUID) -> dict[str, bool]:
+    def get_preferences(self, user_id: uuid.UUID) -> PreferencesRecord:
         with self._session() as s:
             prefs = s.get(NotificationPreferenceRow, user_id)
-            return {
-                "email_enabled": prefs.email_enabled if prefs else True,
-                "telegram_enabled": prefs.telegram_enabled if prefs else True,
-            }
+            return PreferencesRecord(
+                email_enabled=prefs.email_enabled if prefs else True,
+                telegram_enabled=prefs.telegram_enabled if prefs else True,
+            )
 
     def set_preferences(
         self, user_id: uuid.UUID, email_enabled: bool, telegram_enabled: bool
@@ -110,15 +106,8 @@ class SqlMessagingRepository(BaseSqlRepository):
         """
         try:
             with self._transaction() as s:
-                row = s.get(TelegramLinkTokenRow, token_hash, with_for_update=True)
-                if row is None:
-                    return LinkResult.INVALID
-                user_id, expires_at = row.user_id, row.expires_at
-                s.delete(row)
-                if expires_at <= datetime.now(UTC):
-                    return LinkResult.INVALID
-                user = s.get(UserRow, user_id)
-                if user is None or not user.is_active:
+                user_id = _take_link_token(s, token_hash)
+                if user_id is None:
                     return LinkResult.INVALID
                 owner = s.execute(
                     select(TelegramBindingRow.user_id)
@@ -127,14 +116,7 @@ class SqlMessagingRepository(BaseSqlRepository):
                 ).scalar_one_or_none()
                 if owner is not None and owner != user_id:
                     return LinkResult.CONFLICT
-                s.execute(
-                    pg_insert(TelegramBindingRow)
-                    .values(user_id=user_id, chat_id=chat_id)
-                    .on_conflict_do_update(
-                        index_elements=["user_id"],
-                        set_={"chat_id": chat_id, "linked_at": datetime.now(UTC)},
-                    )
-                )
+                _bind_chat(s, user_id, chat_id)
                 return LinkResult.LINKED
         except IntegrityError:
             # Another transaction bound this chat to a different user in between.
@@ -208,41 +190,36 @@ class SqlMessagingRepository(BaseSqlRepository):
     # --- Contact directory (notification fan-out) --------------------------
     @staticmethod
     def _contact(user: UserRow, binding: TelegramBindingRow | None,
-                 prefs: NotificationPreferenceRow | None) -> dict[str, Any]:
-        return {
-            "user_id": str(user.id),
-            "email": user.email,
-            "role": user.role,
-            "chat_id": binding.chat_id if binding else None,
-            "email_enabled": prefs.email_enabled if prefs else True,
-            "telegram_enabled": prefs.telegram_enabled if prefs else True,
-        }
+                 prefs: NotificationPreferenceRow | None) -> ContactRecord:
+        return ContactRecord(
+            user_id=str(user.id),
+            email=user.email,
+            role=user.role,
+            chat_id=binding.chat_id if binding else None,
+            email_enabled=prefs.email_enabled if prefs else True,
+            telegram_enabled=prefs.telegram_enabled if prefs else True,
+        )
 
-    def customer_contact(self, customer_id: uuid.UUID) -> dict[str, Any]:
+    def customer_contact(self, customer_id: uuid.UUID) -> ContactRecord:
         """Channels of the account behind a customer profile (none for a walk-in client)."""
         with self._session() as s:
             row = s.execute(
-                select(UserRow, TelegramBindingRow, NotificationPreferenceRow)
-                .outerjoin(TelegramBindingRow, TelegramBindingRow.user_id == UserRow.id)
-                .outerjoin(NotificationPreferenceRow, NotificationPreferenceRow.user_id == UserRow.id)
-                .where(UserRow.customer_id == customer_id, UserRow.is_active.is_(True))
+                _contacts().where(UserRow.customer_id == customer_id, UserRow.is_active.is_(True))
             ).first()
             if row is None:
-                return dict(_NO_CONTACT)
+                return NO_CONTACT
             return self._contact(*row)
 
     def staff_contacts(
         self, organization_id: uuid.UUID, personnel_id: uuid.UUID | None
-    ) -> list[dict[str, Any]]:
+    ) -> list[ContactRecord]:
         """The booking's master and every admin of the organization — one entry per user."""
         who = UserRow.role == "admin"
         if personnel_id is not None:
             who = or_(who, UserRow.personnel_id == personnel_id)
         with self._session() as s:
             rows = s.execute(
-                select(UserRow, TelegramBindingRow, NotificationPreferenceRow)
-                .outerjoin(TelegramBindingRow, TelegramBindingRow.user_id == UserRow.id)
-                .outerjoin(NotificationPreferenceRow, NotificationPreferenceRow.user_id == UserRow.id)
+                _contacts()
                 .where(
                     UserRow.organization_id == organization_id,
                     UserRow.is_active.is_(True),
@@ -252,3 +229,36 @@ class SqlMessagingRepository(BaseSqlRepository):
                 .order_by(UserRow.created_at, UserRow.id)
             ).all()
             return [self._contact(*r) for r in rows]
+
+
+def _contacts() -> Any:
+    """Users with their Telegram binding and notification preferences (both optional)."""
+    return (
+        select(UserRow, TelegramBindingRow, NotificationPreferenceRow)
+        .outerjoin(TelegramBindingRow, TelegramBindingRow.user_id == UserRow.id)
+        .outerjoin(NotificationPreferenceRow, NotificationPreferenceRow.user_id == UserRow.id)
+    )
+
+
+def _take_link_token(s: Session, token_hash: str) -> uuid.UUID | None:
+    """Delete the token; the active user who minted it, or ``None`` (unknown / expired)."""
+    row = s.get(TelegramLinkTokenRow, token_hash, with_for_update=True)
+    if row is None:
+        return None
+    user_id, expires_at = row.user_id, row.expires_at
+    s.delete(row)
+    if expires_at <= datetime.now(UTC):
+        return None
+    user = s.get(UserRow, user_id)
+    return user_id if user is not None and user.is_active else None
+
+
+def _bind_chat(s: Session, user_id: uuid.UUID, chat_id: int) -> None:
+    s.execute(
+        pg_insert(TelegramBindingRow)
+        .values(user_id=user_id, chat_id=chat_id)
+        .on_conflict_do_update(
+            index_elements=["user_id"],
+            set_={"chat_id": chat_id, "linked_at": datetime.now(UTC)},
+        )
+    )

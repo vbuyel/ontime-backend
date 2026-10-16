@@ -18,12 +18,12 @@ from __future__ import annotations
 import io
 from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import Protocol
 
 import httpx
 from PIL import Image, ImageChops, ImageDraw, ImageFilter, UnidentifiedImageError
 
 from core.config import settings
+from services.ai.ports import RegionParser
 from services.exceptions import ExternalServiceError
 from services.logging import get_logger
 
@@ -65,13 +65,7 @@ REGIONS: dict[str, Region | None] = {
 }
 
 
-class RegionParser(Protocol):
-    def parse(self, image: bytes) -> bytes:
-        """PNG label map (see ``LABELS``) of the same size as ``image``."""
-        ...
-
-
-class LocalRegionParser:
+class LocalRegionParser(RegionParser):
     """The ``/parse`` endpoint of the self-hosted ``gpu_image_service``."""
 
     def __init__(self, base_url: str, token: str, timeout: float = 60.0) -> None:
@@ -162,6 +156,18 @@ def _soften(mask: Image.Image) -> Image.Image:
     return wide.filter(ImageFilter.GaussianBlur(max(1, grow // 3)))
 
 
+def _label_maps(
+    original: Image.Image, drawn: Image.Image, parser: RegionParser
+) -> list[Image.Image]:
+    """Face-parse both images at a reduced size (``PARSE_EDGE``)."""
+    scale = min(1.0, PARSE_EDGE / max(original.size))
+    small = (max(1, round(original.width * scale)), max(1, round(original.height * scale)))
+    return [
+        _labels(parser.parse(_png(image.resize(small, Image.Resampling.LANCZOS))), small)
+        for image in (original, drawn)
+    ]
+
+
 def enforce(
     source: bytes, result: bytes, elements: Sequence[str], parser: RegionParser
 ) -> bytes | None:
@@ -181,12 +187,7 @@ def enforce(
     if drawn.size != original.size:
         drawn = drawn.resize(original.size, Image.Resampling.LANCZOS)
 
-    scale = min(1.0, PARSE_EDGE / max(original.size))
-    small = (max(1, round(original.width * scale)), max(1, round(original.height * scale)))
-    maps = [
-        _labels(parser.parse(_png(image.resize(small, Image.Resampling.LANCZOS))), small)
-        for image in (original, drawn)
-    ]
+    maps = _label_maps(original, drawn, parser)
     mask = _allowed(maps, [r for r in regions if r is not None])
     if mask is None:
         log.info("ai.guard_no_region", elements=list(elements))

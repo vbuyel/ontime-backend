@@ -1,9 +1,9 @@
 from .models import AuditEntry
-from .protocols import AuditStore
+from .repository import AbstractAuditRepository
 from .service import AuditService
 
 __all__ = [
     "AuditEntry",
     "AuditService",
-    "AuditStore",
+    "AbstractAuditRepository",
 ]

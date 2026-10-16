@@ -10,6 +10,7 @@ from database.models.booking import BookingRow
 from database.models.catalog import ServiceRow
 from database.models.personnel import PersonnelRow, PersonnelServiceRow
 from database.models.user import PasswordResetTokenRow, RefreshTokenRow
+from services.availability.ports import AbstractOccupancy
 from services.availability.service import AvailabilityService
 from services.catalog.models import OfferedService
 from services.organizations.models import Organization
@@ -102,21 +103,22 @@ def test_availability_service_batch_query_execution() -> None:
 
     calls = 0
 
-    def fake_get_occupied_intervals(pids, start, end, exclude_booking_id=None):
-        nonlocal batch_called, calls
-        batch_called = True
-        calls += 1
-        assert p1_id in pids and p2_id in pids
-        return {
-            p1_id: [(b_start, b_end)],
-            p2_id: [],
-        }
+    class FakeOccupancy(AbstractOccupancy):
+        def occupied(self, personnel_ids, start, end, exclude_booking_id=None):
+            nonlocal batch_called, calls
+            batch_called = True
+            calls += 1
+            assert p1_id in personnel_ids and p2_id in personnel_ids
+            return {
+                p1_id: [(b_start, b_end)],
+                p2_id: [],
+            }
 
     service = AvailabilityService(
         catalog=catalog,
         personnel=personnel,
         organizations=organizations,
-        get_occupied_intervals=fake_get_occupied_intervals,
+        occupancy=FakeOccupancy(),
         clock=lambda: datetime(2026, 9, 1, tzinfo=UTC),
     )
 
@@ -143,15 +145,15 @@ def test_availability_service_batch_query_execution() -> None:
 
 
 def test_revoke_user_tokens_bulk_update_statement() -> None:
-    """Verify SqlUserRepository.revoke_user_tokens executes a bulk UPDATE statement."""
-    from database.repositories.user import SqlUserRepository
+    """Verify SqlSessionRepository.revoke_user_tokens executes a bulk UPDATE statement."""
+    from database.repositories.session import SqlSessionRepository
 
     mock_session = MagicMock()
     mock_session_factory = MagicMock()
     mock_session_factory.return_value.__enter__.return_value = mock_session
     mock_session.begin.return_value.__enter__.return_value = mock_session
 
-    repo = SqlUserRepository(mock_session_factory)
+    repo = SqlSessionRepository(mock_session_factory)
     test_user_id = uuid.uuid4()
     repo.revoke_user_tokens(test_user_id)
 

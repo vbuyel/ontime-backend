@@ -12,15 +12,14 @@ import hashlib
 import hmac
 import json
 import uuid
+from dataclasses import dataclass
 from decimal import Decimal
 from typing import Any
 
-from core.config import settings
-from services.exceptions import ExternalServiceError
 from services.logging import get_logger
 
 from .money import money, to_minor
-from .protocols import Intent, InvalidSignature
+from .ports import Intent, InvalidSignature
 from .scenarios import SplitReceiver
 
 log = get_logger(__name__)
@@ -43,68 +42,25 @@ class BePaidGateway:
         self.api_base_url = api_base_url
 
     # --- Hold (Two-step Authorization) ---
-    def create_hold(
-        self,
-        *,
-        amount: Decimal,
-        currency: str,
-        customer_email: str | None,
-        customer_name: str | None,
-        description: str,
-        return_url: str,
-        notification_url: str,
-        metadata: dict[str, str],
-        idempotency_key: str,
-    ) -> Intent:
+    def create_hold(self, request: HoldRequest) -> Intent:
         """Create a two-step payment hold (authorization) on the client's card.
 
-        BePaid payload structure:
-        {
-          "request": {
-            "amount": 200, // in minor units (kopecks)
-            "currency": "BYN",
-            "description": "Booking hold",
-            "tracking_id": "booking:uuid",
-            "operation_type": "authorization", // HOLD
-            "customer": {"email": "...", "name": "..."},
-            "return_url": "...",
-            "notification_url": "...",
-            "additional_data": metadata
-          }
-        }
+        BePaid payload structure (``_hold_payload``):
+        {"request": {"amount": 200, "currency": "BYN", "description": "Booking hold",
+                     "tracking_id": "booking:uuid", "operation_type": "authorization",
+                     "customer": {"email": "...", "name": "..."}, "return_url": "...",
+                     "notification_url": "...", "additional_data": metadata}}
         """
-        amount_cents = to_minor(money(amount))
-        payload = {
-            "request": {
-                "amount": amount_cents,
-                "currency": currency.upper(),
-                "description": description,
-                "tracking_id": idempotency_key,
-                "operation_type": "authorization",
-                "customer": {
-                    "email": customer_email or "",
-                    "name": customer_name or "",
-                },
-                "return_url": return_url,
-                "notification_url": notification_url,
-                "additional_data": metadata,
-            }
-        }
+        self._submit("payments", _hold_payload(request))
         log.info(
             "bepaid.hold_created",
-            amount=str(amount),
-            currency=currency,
-            idempotency_key=idempotency_key,
+            amount=str(request.amount),
+            currency=request.currency,
+            idempotency_key=request.idempotency_key,
         )
-        # Mock token / client URL generator for the blank
+        # Mock token for the blank (checkout URL: .../v2/checkout?token=<token>).
         token = f"bepaid_token_{uuid.uuid4().hex[:12]}"
-        checkout_url = f"https://checkout.bepaid.by/v2/checkout?token={token}"
-        return Intent(
-            id=token,
-            status="requires_payment_method",
-            client_secret=token,
-            error=None,
-        )
+        return Intent(id=token, status="requires_payment_method", client_secret=token, error=None)
 
     # --- Capture with Split Parameters ---
     def capture_split(
@@ -116,71 +72,23 @@ class BePaidGateway:
         receivers: list[SplitReceiver] | list[dict[str, Any]],
         idempotency_key: str,
     ) -> Intent:
-        """Capture the held amount and split between receivers (Salon and Platform).
+        """Capture the held amount and split it between receivers (Salon and Platform).
 
-        BePaid Split Capture payload structure:
-        {
-          "request": {
-            "parent_uid": "hold_token_123",
-            "amount": 11000, // 110.00 BYN
-            "currency": "BYN",
-            "tracking_id": "capture:booking_id",
-            "split": [
-              {
-                "receiver_id": "SALON_IBAN",
-                "amount": 10000, // 100.00 BYN
-                "fee": 0, // 0.00 BYN
-                "fee_payer": false
-              },
-              {
-                "receiver_id": "PLATFORM_IBAN",
-                "amount": 1000, // 10.00 BYN
-                "fee": 275, // 2.75 BYN
-                "fee_payer": true
-              }
-            ]
-          }
-        }
+        BePaid split capture payload: {"request": {"parent_uid": "<hold token>",
+        "amount": 11000, "currency": "BYN", "tracking_id": "capture:<booking>",
+        "split": [{"receiver_id": "SALON_IBAN", "amount": 10000, "fee": 0, "fee_payer": false},
+                  {"receiver_id": "PLATFORM_IBAN", "amount": 1000, "fee": 275, "fee_payer": true}]}}
         """
-        amount_cents = to_minor(money(amount))
-        split_items = []
-        for r in receivers:
-            if isinstance(r, SplitReceiver):
-                split_items.append(r.to_bepaid_receiver())
-            else:
-                split_items.append(
-                    {
-                        "id": r.get("receiver_id"),
-                        "type": r.get("receiver_type", "salon"),
-                        "amount": to_minor(money(r["amount"])),
-                        "fee": to_minor(money(r.get("fee", 0))),
-                        "fee_payer": r.get("fee_payer", False),
-                        "description": r.get("description", ""),
-                    }
-                )
+        split = [_split_item(r) for r in receivers]
+        self._submit(
+            "captures", _capture_payload(hold_token, amount, currency, idempotency_key, split)
+        )
+        _log_capture(hold_token, amount, currency, len(split))
+        return Intent(id=f"cap_{uuid.uuid4().hex[:12]}", status="succeeded", client_secret=None)
 
-        payload = {
-            "request": {
-                "parent_uid": hold_token,
-                "amount": amount_cents,
-                "currency": currency.upper(),
-                "tracking_id": idempotency_key,
-                "split": split_items,
-            }
-        }
-        log.info(
-            "bepaid.capture_split_executed",
-            hold_token=hold_token,
-            amount=str(amount),
-            currency=currency,
-            receivers_count=len(split_items),
-        )
-        return Intent(
-            id=f"cap_{uuid.uuid4().hex[:12]}",
-            status="succeeded",
-            client_secret=None,
-            error=None,
-        )
+    def _submit(self, endpoint: str, payload: dict[str, Any]) -> None:
+        """Send *payload* to ``{api_base_url}/{endpoint}``. The blank does not call BePaid yet."""
+        return None
 
     # --- Void / Release Hold ---
     def void_hold(
@@ -234,3 +142,72 @@ class BePaidGateway:
             return json.loads(payload.decode("utf-8"))
         except Exception as exc:
             raise InvalidSignature("Malformed webhook JSON") from exc
+
+
+@dataclass(frozen=True, kw_only=True)
+class HoldRequest:
+    amount: Decimal
+    currency: str
+    customer_email: str | None
+    customer_name: str | None
+    description: str
+    return_url: str
+    notification_url: str
+    metadata: dict[str, str]
+    idempotency_key: str
+
+
+def _hold_payload(request: HoldRequest) -> dict[str, Any]:
+    return {
+        "request": {
+            "amount": to_minor(money(request.amount)),
+            "currency": request.currency.upper(),
+            "description": request.description,
+            "tracking_id": request.idempotency_key,
+            "operation_type": "authorization",
+            "customer": {
+                "email": request.customer_email or "",
+                "name": request.customer_name or "",
+            },
+            "return_url": request.return_url,
+            "notification_url": request.notification_url,
+            "additional_data": request.metadata,
+        }
+    }
+
+
+def _capture_payload(
+    hold_token: str, amount: Decimal, currency: str, key: str, split: list[dict[str, Any]]
+) -> dict[str, Any]:
+    return {
+        "request": {
+            "parent_uid": hold_token,
+            "amount": to_minor(money(amount)),
+            "currency": currency.upper(),
+            "tracking_id": key,
+            "split": split,
+        }
+    }
+
+
+def _split_item(receiver: SplitReceiver | dict[str, Any]) -> dict[str, Any]:
+    if isinstance(receiver, SplitReceiver):
+        return receiver.to_bepaid_receiver()
+    return {
+        "id": receiver.get("receiver_id"),
+        "type": receiver.get("receiver_type", "salon"),
+        "amount": to_minor(money(receiver["amount"])),
+        "fee": to_minor(money(receiver.get("fee", 0))),
+        "fee_payer": receiver.get("fee_payer", False),
+        "description": receiver.get("description", ""),
+    }
+
+
+def _log_capture(hold_token: str, amount: Decimal, currency: str, receivers: int) -> None:
+    log.info(
+        "bepaid.capture_split_executed",
+        hold_token=hold_token,
+        amount=str(amount),
+        currency=currency,
+        receivers_count=receivers,
+    )

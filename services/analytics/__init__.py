@@ -1,9 +1,10 @@
 from .models import BookingsReport, DashboardStats, RevenueReport
-from .service import AnalyticsService, AnalyticsStore
+from .repository import AbstractAnalyticsRepository
+from .service import AnalyticsService
 
 __all__ = [
     "AnalyticsService",
-    "AnalyticsStore",
+    "AbstractAnalyticsRepository",
     "BookingsReport",
     "DashboardStats",
     "RevenueReport",

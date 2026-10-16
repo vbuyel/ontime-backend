@@ -1,10 +1,10 @@
 from .models import OfferedService, ServiceCreate
-from .protocols import ServiceStore
+from .repository import AbstractServiceRepository
 from .service import CatalogService
 
 __all__ = [
     "CatalogService",
     "OfferedService",
     "ServiceCreate",
-    "ServiceStore",
+    "AbstractServiceRepository",
 ]

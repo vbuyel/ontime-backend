@@ -4,15 +4,13 @@ Belarusian acquiring blank, and Platform Financial structure rules.
 """
 from decimal import Decimal
 
-from core.config import settings
 from services.billing.pricing import organization_quote, pricing_manifest
-from services.payments.belarus_gateway import BePaidGateway
-from services.payments.money import money
-from services.payments.protocols import InvalidSignature
+from services.payments.belarus_gateway import BePaidGateway, HoldRequest
+from services.payments.ports import InvalidSignature
+from services.payments.scenario_plans import calculate_payment_breakdown
 from services.payments.scenarios import (
     PaymentScenario,
     SplitReceiverType,
-    calculate_payment_breakdown,
 )
 
 
@@ -139,15 +137,17 @@ def test_bepaid_gateway_blank_operations():
 
     # 1. Hold
     hold_intent = gateway.create_hold(
-        amount=Decimal("110.00"),
-        currency="BYN",
-        customer_email="client@test.by",
-        customer_name="Ivan Ivanov",
-        description="Booking test",
-        return_url="http://localhost:3000/booking/done",
-        notification_url="http://localhost:8000/api/v1/webhooks/bepaid",
-        metadata={"booking_id": "123"},
-        idempotency_key="hold:123",
+        HoldRequest(
+            amount=Decimal("110.00"),
+            currency="BYN",
+            customer_email="client@test.by",
+            customer_name="Ivan Ivanov",
+            description="Booking test",
+            return_url="http://localhost:3000/booking/done",
+            notification_url="http://localhost:8000/api/v1/webhooks/bepaid",
+            metadata={"booking_id": "123"},
+            idempotency_key="hold:123",
+        )
     )
     assert hold_intent.id.startswith("bepaid_token_")
     assert hold_intent.status == "requires_payment_method"
