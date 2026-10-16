@@ -125,6 +125,14 @@ Rules:
 
 `main.py` calls `build_services(SmtpEmailSender(), default_adapters())` and stores the result on `app.state.services`. Route handlers receive services through `Depends` providers in `api/dependencies.py`. Tests pass fake adapters via `Adapters`.
 
+#### Single responsibility, typed values, constructor injection
+
+- **One reason to change per class.** A domain that grew past one job is split into small collaborators behind the same public service. `notifications` has `BookingNotifier`, `AccountNotifier`, `NotificationDispatcher`, `reminders.py` and per-channel senders; `billing` has `plan.py`, `pricing.py`, `penalty.py`, `overdue.py`, `connect.py`, `provisioning.py` and the Stripe webhook consumers; `payments` has `cards.py`, `charges.py`, `refunds.py`, `webhooks.py` and `scenarios.py`. The public `*Service` only delegates.
+- **Open for extension.** New behaviour is a new class that is registered, not an `if` in an existing one: a `NotificationChannel` for a new channel, a `StripeEventConsumer` (`payments/webhooks_base.py`) for a new Stripe event.
+- **Repositories return typed values, not `dict`.** Each domain has `records.py` with frozen dataclasses that inherit `services/shared/base_record.py:BaseRecord` (`to_dict()` / `to_api_dict()` for the API edge). The domain reads attributes, so a typo is a type error, not a `KeyError`.
+- **No setter injection.** Every collaborator is a required constructor argument, so an object is never half-built. Cycles are broken with a small abstract port, not with `service.attach(other)`.
+- **Function size.** A function is at most 20 lines of code (blank lines, comments and docstrings excluded, nested functions count toward the parent) and a line is at most 100 characters. One statement per line. A function that needs more is split into named helpers.
+
 ### 2.2 What runs in the request vs the worker
 
 Inside a request: validation, the booking state machine, the transactional outbox insert, the SetupIntent that saves a card, the single charge when an admin confirms, and presigned upload URLs.
