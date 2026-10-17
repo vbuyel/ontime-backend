@@ -330,7 +330,9 @@ class ServiceWiring:
 
     def _integrations(self) -> None:
         r, api = self._r, self._a.google_api
-        labels = GoogleEventLabels(self.catalog, self.customers, self.personnel)
+        labels = GoogleEventLabels(
+            self.catalog, self.customers, self.personnel, settings.frontend_url
+        )
         sync = GoogleCalendarSync(r.google, api, self.google_tokens, self.bookings, labels)
         integrations = IntegrationService(r.calendar_sync)
         audit = AuditService(r.audit)

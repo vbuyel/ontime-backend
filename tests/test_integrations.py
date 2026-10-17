@@ -6,6 +6,8 @@ from urllib.parse import parse_qs, urlparse
 from card_confirm import confirm_saved_card
 from cryptography.fernet import Fernet
 
+from core.config import settings
+
 DAY = "2030-01-07"
 
 
@@ -141,6 +143,13 @@ def test_google_syncs_insert_patch_delete(client, run_worker, booking_setup, ada
     assert len(adapters.google_api.events) == 1
     event_id, event = next(iter(adapters.google_api.events.items()))
     assert "Ada Lovelace" in event["summary"]
+    assert booking_setup["service"]["name"] in event["summary"]
+    assert f"Мастер: {booking_setup['personnel']['name']}" in event["description"]
+    link = f"{settings.frontend_url.rstrip('/')}/visits/{booking['id']}"
+    assert link in event["description"]
+    assert event["source"] == {"title": "Открыть в OnTime", "url": link}
+    assert event["start"]["dateTime"].startswith(f"{DAY}T10:00")
+    assert event["end"]["dateTime"].startswith(f"{DAY}T11:00")  # 60-min service
     run_worker()  # redelivery must not duplicate
     assert len(adapters.google_api.events) == 1
 

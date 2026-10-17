@@ -99,23 +99,36 @@ class GoogleCalendarSync(EventHandlingService):
 
 
 class GoogleEventLabels:
-    """Title and description of a booking's calendar event."""
+    """Title and description of a booking's calendar event.
+
+    Title: the service and the client's name. Description: the master and a link to the
+    booking in OnTime (``/visits/<id>`` opens it for the admin and for its own master).
+    The link is also the event's ``source``, which Google shows as a button.
+    """
 
     def __init__(
         self,
         catalog: AbstractCatalogService,
         customers: AbstractCustomerService,
         personnel: AbstractPersonnelService,
+        frontend_url: str,
     ) -> None:
         self._catalog = catalog
         self._customers = customers
         self._personnel = personnel
+        self._frontend_url = frontend_url.rstrip("/")
+
+    def booking_url(self, booking: Booking) -> str:
+        return f"{self._frontend_url}/visits/{booking.id}"
 
     def event_body(self, booking: Booking) -> dict[str, Any]:
         service, master, who = self._names(booking)
+        link = self.booking_url(booking)
+        lines = [f"Мастер: {master}" if master else "", f"Запись в OnTime: {link}"]
         return {
             "summary": f"{service} — {who}".strip(" —"),
-            "description": f"Master: {master}\nOnTime booking {booking.id}",
+            "description": "\n".join(line for line in lines if line),
+            "source": {"title": "Открыть в OnTime", "url": link},
             "start": {"dateTime": booking.start.astimezone(UTC).isoformat(), "timeZone": "UTC"},
             "end": {"dateTime": booking.end.astimezone(UTC).isoformat(), "timeZone": "UTC"},
         }
