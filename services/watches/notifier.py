@@ -36,7 +36,7 @@ log = get_logger(__name__)
 KIND = "watch.slot_free"
 EVENTS = ("booking.cancelled", "booking.expired", "booking.rescheduled")
 BATCH = 500
-SUBJECT = "Освободилось нужное вам время"
+SUBJECT = "Освободилось нужное Вам время"
 CALL_TO_BOOK = "Успейте записаться, пока окно не заняли:"
 
 
@@ -102,7 +102,6 @@ class SlotWatchNotifier(AbstractWatchNotifier):
         customer = self._lookups.customers.get(str(watch.customer_id))
         contact = self._contacts.customer(customer.id)
         summary, link = self._summary(watch, slot), _booking_link(watch, slot)
-        # body = f"{summary}\n{CALL_TO_BOOK}\n{link}"
         body = f"{summary}\n{CALL_TO_BOOK}"
         email = self._delivery(watch, "email").email(
             customer.email or "", EmailTemplate.NOTICE, {"subject": SUBJECT, "message": body}
