@@ -13,6 +13,7 @@ from __future__ import annotations
 import httpx
 
 from core.config import settings
+from services.ai.cloudflare import chat_answer, run_url
 from services.ai.ports import PromptRewriter
 from services.logging import get_logger
 
@@ -59,9 +60,7 @@ class CloudflarePromptRewriter(PromptRewriter):
     """A Workers AI chat model; shares the account (and free allowance) with image edits."""
 
     def __init__(self, account_id: str, api_token: str, model: str, timeout: float = 30.0) -> None:
-        self._url = (
-            f"https://api.cloudflare.com/client/v4/accounts/{account_id}/ai/run/{model}"
-        )
+        self._url = run_url(account_id, model)
         self._headers = {"Authorization": f"Bearer {api_token}"}
         self._http = httpx.Client(timeout=timeout)
 
@@ -69,7 +68,7 @@ class CloudflarePromptRewriter(PromptRewriter):
         try:
             resp = self._http.post(self._url, headers=self._headers, json=_chat(prompt))
             resp.raise_for_status()
-            text = _answer(resp.json())
+            text = chat_answer(resp.json())
         except (httpx.HTTPError, httpx.InvalidURL, ValueError, KeyError, TypeError) as exc:
             log.warning("ai.prompt_rewrite_failed", error=str(exc))
             return None
@@ -105,11 +104,3 @@ def build_rewriter() -> PromptRewriter | None:
         settings.cloudflare_api_token,
         settings.cloudflare_text_model,
     )
-
-
-def _answer(body: dict) -> str:
-    result = body["result"]
-    # Classic Workers AI models answer ``response``; OpenAI-compatible ones ``choices``.
-    if isinstance(result.get("response"), str):
-        return result["response"]
-    return result["choices"][0]["message"]["content"]

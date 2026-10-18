@@ -1,10 +1,11 @@
-"""Ports of the AI domain: image generation, prompt rewriting and face-region parsing."""
+"""Ports of the AI domain: image generation, prompt rewriting, face-region parsing and chat."""
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from collections.abc import Sequence
 from dataclasses import dataclass
 from decimal import Decimal
+from typing import Any
 
 
 @dataclass(frozen=True)
@@ -14,7 +15,7 @@ class GeneratedImage:
 
 
 class ImageProvider(ABC):
-    """An image-generation backend (Cloudflare, local GPU, OpenAI, ...)."""
+    """An image-generation backend (a hosted API: Cloudflare, OpenAI, ...)."""
 
     #: Runs on a free allowance; skipped when the caller asks for a paid model.
     free_tier: bool = False
@@ -36,3 +37,12 @@ class RegionParser(ABC):
     @abstractmethod
     def parse(self, image: bytes) -> bytes:
         """PNG label map (see ``guard.LABELS``) of the same size as ``image``."""
+
+
+class TextModel(ABC):
+    """A hosted chat model that answers with one JSON object (used by the Telegram assistant)."""
+
+    @abstractmethod
+    def complete_json(self, system: str, user: str) -> dict[str, Any] | None:
+        """The answer parsed as a JSON object; ``None`` when the model is unavailable or its
+        answer is not a JSON object. Never raises for provider trouble."""

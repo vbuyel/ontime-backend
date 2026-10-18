@@ -109,7 +109,7 @@ Every service, repository and adapter inherits an abstract base class (`abc.ABC`
 | `services/shared/base_repository.py` | `BaseRepository` (root of all storage contracts) | every `Abstract*Repository` |
 | `services/<domain>/repository.py` | `Abstract<Domain>Repository` | `database/repositories/<domain>.py` |
 | `database/repositories/base.py` | `BaseSqlRepository` (sessions and transactions) | every `Sql*Repository` |
-| `services/<domain>/ports.py` | third-party ports: `PaymentGateway`, `ObjectStorage`, `ImageProvider`, `PromptRewriter`, `RegionParser`, `GoogleCalendarApi`, `TelegramApi`, `EmailSender` | Stripe, S3, AI providers, Google, Telegram and SMTP adapters, plus the test fakes |
+| `services/<domain>/ports.py` | third-party ports: `PaymentGateway`, `ObjectStorage`, `ImageProvider`, `PromptRewriter`, `RegionParser`, `TextModel`, `GoogleCalendarApi`, `TelegramApi`, `EmailSender` | Stripe, S3, AI providers, Google, Telegram and SMTP adapters, plus the test fakes |
 
 ```text
 BaseService                          BaseRepository                 BaseSqlRepository
@@ -186,7 +186,8 @@ Credentials are kept out of logs and error columns: `core.privacy.scrub_secrets`
 | `S3Storage` (`ObjectStorage`) | Portfolio and AI images. Compose runs RustFS on port 9000. Missing keys yield `UnconfiguredStorage`. |
 | Google Calendar | OAuth tokens encrypted with `TOKEN_ENCRYPTION_KEY`. |
 | Telegram Bot API | Notifications, account linking and tech support. Constructed only when `TELEGRAM_BOT_TOKEN` is set. Called only by the worker. |
-| OpenAI image provider | `httpx` client behind `ImageProvider`. The worker runs generations, not the API process. |
+| Image providers | Cloudflare Workers AI and OpenAI, `httpx` clients behind `ImageProvider`; `AI_PROVIDER=auto` tries Cloudflare first. Hosted APIs only: there is no self-hosted model. The worker runs generations, not the API process. |
+| Text models | Cloudflare / OpenAI chat behind `TextModel` (`complete_json`), built from the same keys (`services/ai/text.py`). Used by the Telegram assistant; provider trouble returns `None`, never an exception. |
 
 ---
 

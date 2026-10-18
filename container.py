@@ -40,11 +40,12 @@ from database import (
 from database.repositories.base import SessionMaker
 from services.ai.capacity import AiCapacity
 from services.ai.guard import build_region_parser
-from services.ai.ports import ImageProvider, PromptRewriter, RegionParser
+from services.ai.ports import ImageProvider, PromptRewriter, RegionParser, TextModel
 from services.ai.provider import build_provider
 from services.ai.rewriter import build_rewriter
 from services.ai.service import AiService
 from services.ai.subscriptions import AiSubscriptionService
+from services.ai.text import build_text_model
 from services.ai.worker import AiModels, GenerationWorker
 from services.analytics import AnalyticsService
 from services.audit import AuditService
@@ -135,6 +136,7 @@ class Adapters:
     telegram: TelegramApi | None = None
     prompt_rewriter: PromptRewriter | None = None
     region_parser: RegionParser | None = None
+    text_model: TextModel | None = None
     extras: dict[str, Any] = field(default_factory=dict)
 
 
@@ -149,6 +151,7 @@ def default_adapters() -> Adapters:
         telegram=HttpTelegramApi(token) if token else None,
         prompt_rewriter=build_rewriter(),
         region_parser=build_region_parser(),
+        text_model=build_text_model(),
     )
 
 

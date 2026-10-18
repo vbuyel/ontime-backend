@@ -106,9 +106,12 @@ class Settings(BaseSettings):
     upload_url_ttl_seconds: int = Field(default=600, ge=60)
 
     # --- AI Result ---
-    # auto | local | cloudflare | openai. "auto" chains every configured provider: Cloudflare -> local -> OpenAI.
+    # auto | cloudflare | openai. "auto" chains every configured provider: Cloudflare -> OpenAI.
+    # Everything runs through hosted APIs; there is no self-hosted model.
     ai_provider: str = "auto"
     openai_api_key: str = ""
+    # Chat model for the Telegram assistant when OpenAI is the text provider.
+    openai_text_model: str = "gpt-4o-mini"
     # Cloudflare Workers AI (free allowance 10,000 neurons/day; FLUX.2 klein 4B edits photos).
     cloudflare_account_id: str = ""
     cloudflare_api_token: str = ""
@@ -117,18 +120,14 @@ class Settings(BaseSettings):
     # Chat model that turns the client's few words into an English edit instruction
     # (services/ai/rewriter.py). Empty disables the rewrite; the words then go as typed.
     cloudflare_text_model: str = "@cf/meta/llama-3.3-70b-instruct-fp8-fast"
-    # Self-hosted GPU service (gpu_image_service/). Empty URL disables it.
-    local_image_url: str = ""
-    local_image_token: str = ""
-    # Seconds per request. A GPU answers in seconds; the CPU-only Docker build takes minutes.
-    local_image_timeout: float = Field(default=180.0, gt=0)
     # Account-wide cap per UTC day for the free allowance (0 = unlimited).
     ai_global_daily_limit: int = Field(default=0, ge=0)
     # Development only: unlocks paid features without Stripe (AI Camera, bookings,
     # org subscription guards). Ignored when APP_ENV=production.
     development_mode: bool = False
-    # Restoring the untouched parts of a photo needs the GPU service's /parse. When it is down
-    # the result is returned as drawn; set true to fail (and retry) the job instead.
+    # Restoring the untouched parts of a photo needs a RegionParser (services/ai/guard.py).
+    # None is configured today, so the result is returned as drawn; set true to fail the job
+    # instead of returning an unguarded photo.
     ai_guard_required: bool = False
     ai_image_model: str = "gpt-image-1"
     ai_monthly_quota: int = Field(default=70, ge=0)  # A.15
@@ -137,8 +136,10 @@ class Settings(BaseSettings):
     @field_validator("ai_provider")
     @classmethod
     def _known_provider(cls, value: str) -> str:
-        if value.lower() not in {"auto", "local", "cloudflare", "openai"}:
-            raise ValueError("AI_PROVIDER must be auto, local, cloudflare or openai")
+        if value.lower() == "local":
+            raise ValueError("AI_PROVIDER=local was removed: use auto, cloudflare or openai")
+        if value.lower() not in {"auto", "cloudflare", "openai"}:
+            raise ValueError("AI_PROVIDER must be auto, cloudflare or openai")
         return value
 
     @field_validator("cors_origins", mode="before")

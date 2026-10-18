@@ -1,9 +1,10 @@
 """Hard guard: nothing outside the requested part of the photo may change.
 
 The prompt only *asks* the model to keep the rest of the photo. This module makes it a
-guarantee for the parts it can locate: a face-parsing model (``gpu_image_service`` ``/parse``)
-outlines where each element is on the client's photo and on the generated result, and every
-pixel outside those regions is copied back from the original.
+guarantee for the parts it can locate: a face-parsing model (a ``RegionParser``) outlines where
+each element is on the client's photo and on the generated result, and every pixel outside
+those regions is copied back from the original. No parser is configured today (the self-hosted
+one was removed with the GPU service); plug a hosted one into ``build_region_parser``.
 
 * hairstyle / hair colour: where hair is on the original or on the result (a new cut may
   cover the neck or uncover an ear, so both are allowed);
@@ -19,10 +20,8 @@ import io
 from collections.abc import Sequence
 from dataclasses import dataclass
 
-import httpx
 from PIL import Image, ImageChops, ImageDraw, ImageFilter, UnidentifiedImageError
 
-from core.config import settings
 from services.ai.ports import RegionParser
 from services.exceptions import ExternalServiceError
 from services.logging import get_logger
@@ -30,7 +29,7 @@ from services.logging import get_logger
 log = get_logger(__name__)
 
 # The parser answers a single-channel image whose pixel value is an index into this tuple
-# (CelebAMask-HQ classes). ``gpu_image_service/app.py`` keeps its own copy: keep them in step.
+# (CelebAMask-HQ classes), which is the label map every parser must answer.
 LABELS: tuple[str, ...] = (
     "background", "skin", "nose", "eye_g", "r_eye", "l_eye", "r_brow", "l_brow", "r_ear",
     "l_ear", "mouth", "u_lip", "l_lip", "hair", "hat", "ear_r", "neck_l", "neck", "cloth",
@@ -65,32 +64,8 @@ REGIONS: dict[str, Region | None] = {
 }
 
 
-class LocalRegionParser(RegionParser):
-    """The ``/parse`` endpoint of the self-hosted ``gpu_image_service``."""
-
-    def __init__(self, base_url: str, token: str, timeout: float = 60.0) -> None:
-        self._url = base_url.rstrip("/") + "/parse"
-        self._headers = {"Authorization": f"Bearer {token}"} if token else {}
-        self._http = httpx.Client(timeout=timeout)
-
-    def parse(self, image: bytes) -> bytes:
-        try:
-            resp = self._http.post(
-                self._url,
-                headers=self._headers,
-                files={"image": ("image.png", image, "application/octet-stream")},
-            )
-        except (httpx.HTTPError, httpx.InvalidURL) as exc:
-            raise ExternalServiceError("Region parser unreachable") from exc
-        if resp.status_code != 200 or not resp.content:
-            raise ExternalServiceError(f"Region parser answered {resp.status_code}")
-        return resp.content
-
-
 def build_region_parser() -> RegionParser | None:
-    """Available whenever the GPU service is configured (it hosts the parser)."""
-    if settings.local_image_url.startswith(("http://", "https://")):
-        return LocalRegionParser(settings.local_image_url, settings.local_image_token)
+    """The configured hosted face-parsing API, or ``None`` (the result is then left as drawn)."""
     return None
 
 
