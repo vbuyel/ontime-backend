@@ -1,6 +1,7 @@
 """Repositories subpackage — concrete PostgreSQL storage implementations."""
 from .ai import SqlAiRepository
 from .analytics import SqlAnalyticsRepository
+from .attendance import SqlAttendanceRepository
 from .audit import SqlAuditRepository
 from .base import BaseSqlRepository, SessionMaker
 from .billing import SqlBillingRepository
@@ -24,6 +25,7 @@ from .user import SqlUserRepository
 
 __all__ = [
     "SqlAiRepository",
+    "SqlAttendanceRepository",
     "SqlBillingRepository",
     "SqlGoogleTokenRepository",
     "SqlMessagingRepository",

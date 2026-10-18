@@ -23,13 +23,21 @@ class AbstractMessagingRepository(BaseRepository):
 
     @abstractmethod
     def set_preferences(
-        self, user_id: uuid.UUID, email_enabled: bool, telegram_enabled: bool
+        self,
+        user_id: uuid.UUID,
+        email_enabled: bool,
+        telegram_enabled: bool,
+        reminder_leads: tuple[int, ...] | None = None,
     ) -> None:
-        ...
+        """Upsert the consent flags; ``reminder_leads=None`` keeps the stored choice."""
 
     @abstractmethod
     def chat_for_user(self, user_id: uuid.UUID) -> int | None:
         ...
+
+    @abstractmethod
+    def customer_for_user(self, user_id: uuid.UUID) -> uuid.UUID | None:
+        """The client profile behind a customer account (``None`` for staff)."""
 
     @abstractmethod
     def user_for_chat(self, chat_id: int) -> uuid.UUID | None:

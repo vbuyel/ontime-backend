@@ -236,6 +236,9 @@ class FakeTelegram(TelegramApi):
     def __init__(self) -> None:
         self.forwarded: list[tuple[str, int, int]] = []
         self.sent: list[tuple[Any, str]] = []
+        self.keyboards: list[tuple[Any, str, Any]] = []  # (chat, text, buttons) of keyboards sent
+        self.answers: list[tuple[str, str | None]] = []  # answered callback queries
+        self.edits: list[tuple[int, int, str, Any]] = []  # (chat, message, text, buttons)
         self._next = 5000
         self.fail = False  # a transient Bot API outage
         self.blocked: set[int] = set()  # chats whose user blocked the bot (HTTP 403)
@@ -247,7 +250,7 @@ class FakeTelegram(TelegramApi):
         self.forwarded.append((to_chat, from_chat, message_id))
         return self._next
 
-    def send_message(self, chat_id: Any, text: str) -> None:
+    def send_message(self, chat_id: Any, text: str, buttons: Any = None) -> None:
         if int(chat_id) in self.blocked:
             raise TelegramSendError(
                 "sendMessage: 403 Forbidden: bot was blocked by the user", permanent=True
@@ -255,6 +258,14 @@ class FakeTelegram(TelegramApi):
         if self.fail:
             raise TelegramSendError("sendMessage: 502 Bad Gateway")
         self.sent.append((chat_id, text))
+        if buttons:
+            self.keyboards.append((chat_id, text, buttons))
+
+    def answer_callback(self, callback_id: str, text: str | None = None) -> None:
+        self.answers.append((callback_id, text))
+
+    def edit_message(self, chat_id: int, message_id: int, text: str, buttons: Any = None) -> None:
+        self.edits.append((chat_id, message_id, text, buttons))
 
 
 class FakeImageProvider(ImageProvider):

@@ -16,6 +16,7 @@ from database import (
     SessionFactory,
     SqlAiRepository,
     SqlAnalyticsRepository,
+    SqlAttendanceRepository,
     SqlAuditRepository,
     SqlBillingRepository,
     SqlBookingRepository,
@@ -81,7 +82,9 @@ from services.integrations.google_busy import GoogleBusyCalendar
 from services.integrations.google_sync import GoogleCalendarSync, GoogleEventLabels
 from services.integrations.google_tokens import GoogleTokenKeeper
 from services.integrations.ports import GoogleCalendarApi
-from services.messaging.ports import TelegramApi
+from services.messaging.callbacks import CallbackDispatcher
+from services.messaging.callbacks_base import CallbackHandler
+from services.messaging.ports import Keyboard, TelegramApi
 from services.messaging.service import MessagingService
 from services.messaging.telegram import HttpTelegramApi, TelegramSupportService
 from services.notifications import (
@@ -95,8 +98,10 @@ from services.notifications import (
     NotificationChannel,
     NotificationDispatcher,
     NotificationService,
+    ReminderReplies,
     ReminderScheduler,
     TelegramChannel,
+    VisitWatch,
 )
 from services.organizations import OrganizationService
 from services.outbox import OutboxRelay
@@ -153,7 +158,17 @@ class _NoTelegram(TelegramApi):
     def forward_message(self, to_chat: str, from_chat: int, message_id: int) -> int:
         raise RuntimeError("Telegram is not configured")
 
-    def send_message(self, chat_id: int | str, text: str) -> None:
+    def send_message(
+        self, chat_id: int | str, text: str, buttons: Keyboard | None = None
+    ) -> None:
+        raise RuntimeError("Telegram is not configured")
+
+    def answer_callback(self, callback_id: str, text: str | None = None) -> None:
+        raise RuntimeError("Telegram is not configured")
+
+    def edit_message(
+        self, chat_id: int, message_id: int, text: str, buttons: Keyboard | None = None
+    ) -> None:
         raise RuntimeError("Telegram is not configured")
 
 
@@ -182,6 +197,7 @@ class Repositories:
     messaging: SqlMessagingRepository
     portfolio: SqlPortfolioRepository
     ai: SqlAiRepository
+    attendance: SqlAttendanceRepository
 
     @classmethod
     def create(cls, session_factory: SessionMaker) -> Repositories:
@@ -211,6 +227,7 @@ _REPOSITORY_TYPES: dict[str, Callable[[SessionMaker], Any]] = {
     "messaging": SqlMessagingRepository,
     "portfolio": SqlPortfolioRepository,
     "ai": SqlAiRepository,
+    "attendance": SqlAttendanceRepository,
 }
 
 
@@ -223,6 +240,7 @@ class ServiceWiring:
         self._r = repos
         self._built: dict[str, Any] = {}
         self._handlers: list[EventHandlingService] = []
+        self._callbacks: list[CallbackHandler] = []
 
     def build(self) -> Services:
         self._scheduling()
@@ -289,12 +307,19 @@ class ServiceWiring:
         )
         reminders = ReminderScheduler(self.bookings, self.customers, contacts, context, courier)
         self._handlers += [notifier, AccountNotifier(self.queue)]
+        self._callbacks.append(
+            ReminderReplies(self.bookings, self.customers, r.attendance, r.messaging, context)
+        )
         self._built.update(
             email=email,
             notifications=NotificationService(r.notifications),
             message_queue=self.queue,
             notification_dispatcher=NotificationDispatcher(r.notifications, self._channels(email)),
             reminders=reminders,
+            visit_watch=VisitWatch(
+                self.bookings, self.customers, contacts, context, courier,
+                r.attendance, r.notifications,
+            ),
             messaging=MessagingService(r.messaging),
         )
 
@@ -363,8 +388,11 @@ class ServiceWiring:
     def _events(self) -> None:
         """Handlers run ONLY in the relay (worker process) and must be idempotent."""
         webhooks = StripeWebhookService(self._r.payments, self._a.gateway, self.stripe_consumers)
+        telegram = CallbackDispatcher(
+            self._r.messaging, self._a.telegram or _NoTelegram(), self._callbacks
+        )
         events = EventBus()
-        for handler in [*self._handlers, webhooks]:
+        for handler in [*self._handlers, telegram, webhooks]:
             events.register(handler)
         outbox = OutboxRelay(
             self._r.outbox,

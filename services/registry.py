@@ -40,6 +40,7 @@ from services.notifications.base import (
     AbstractNotificationDispatcher,
     AbstractNotificationService,
     AbstractReminderScheduler,
+    AbstractVisitWatch,
 )
 from services.organizations.base import AbstractOrganizationService
 from services.outbox.base import AbstractOutboxRelay
@@ -74,6 +75,7 @@ class Services:
     message_queue: AbstractMessageQueue
     notification_dispatcher: AbstractNotificationDispatcher
     reminders: AbstractReminderScheduler
+    visit_watch: AbstractVisitWatch
     email: AbstractEmailService
     messaging: AbstractMessagingService
     telegram: AbstractTelegramSupportService

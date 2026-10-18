@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from services.email.base import AbstractEmailService
 from services.email.models import EmailTemplate
-from services.messaging.ports import TelegramApi
+from services.messaging.ports import TelegramApi, keyboard_from_json
 from services.messaging.repository import AbstractMessagingRepository
 from services.messaging.telegram import TelegramSendError
 from services.shared.retry import PermanentDeliveryError
@@ -39,7 +39,8 @@ class TelegramChannel(NotificationChannel):
     def send(self, row: QueuedMessageRecord) -> None:
         chat_id = int(str(row.recipient))
         try:
-            self._api.send_message(chat_id, str(row.payload["text"]))
+            buttons = keyboard_from_json(row.payload.get("buttons"))
+            self._api.send_message(chat_id, str(row.payload["text"]), buttons or None)
         except TelegramSendError as exc:
             if not exc.permanent:
                 raise

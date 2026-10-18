@@ -190,7 +190,8 @@ An anonymised profile frees the number. `payment_transactions` use `ON DELETE RE
 | `ai_generations` | Queue: `queued | running | succeeded | failed`. Partial index on queued rows. |
 | `google_oauth_tokens` | Fernet-encrypted access and refresh tokens. One row per user. `personnel_id` null means the business calendar. |
 | `google_oauth_states` | Short-lived OAuth `state`. |
-| `notification_preferences` | Per user (any role): `email_enabled`, `telegram_enabled`. No row means both on. |
+| `notification_preferences` | Per user (any role): `email_enabled`, `telegram_enabled`, `reminder_leads` (`integer[]`, minutes before a visit; `NULL` = 24 h). No row means both on. |
+| `booking_attendance` | One row per booking whose client pressed «Приду» under a reminder. Deleted with the booking. |
 | `telegram_bindings` | One Telegram chat per user (`user_id` PK) and one user per chat (`chat_id` unique). Its presence is the Telegram opt-in. |
 | `telegram_link_tokens` | One-time deep-link tokens, stored as a SHA-256 hash. One pending token per user, 15 minutes. |
 | `telegram_updates` | Seen Telegram `update_id` values: Telegram redelivers until it gets a 2xx. |

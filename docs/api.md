@@ -270,7 +270,7 @@ Filters, all combinable with `limit` and `cursor`: `status` (repeat the paramete
 | Method | Path | Who |
 | --- | --- | --- |
 | `GET` | `/notifications` | `admin`. In-app log for the organization. |
-| `GET` / `PUT` | `/notifications/preferences` | Any signed-in user (`admin`, `staff`, `customer`). `email_enabled`, `telegram_enabled`. The response also has `telegram_linked`. |
+| `GET` / `PUT` | `/notifications/preferences` | Any signed-in user (`admin`, `staff`, `customer`). `email_enabled`, `telegram_enabled`, `reminder_leads` (minutes before a visit to be reminded at: any of `4320`, `1440`, `720`, `180`, `60`, 1 to 3 values, default `[1440]`; omit on `PUT` to keep the choice; 422 otherwise). The response also has `telegram_linked`. |
 | `POST` | `/notifications/telegram/link` | Any signed-in user. Returns `{deep_link, expires_in}`: an `https://t.me/<bot>?start=<token>` link, valid for 15 minutes and for one use. 409 when the bot is not configured. |
 | `DELETE` | `/notifications/telegram/link` | Any signed-in user. Unlinks the Telegram chat. 204. |
 

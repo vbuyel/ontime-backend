@@ -59,3 +59,31 @@ def staff_message(kind: str, context: Mapping[str, str]) -> tuple[str, str]:
         f"{_when(context)}"
     )
     return title, body
+
+
+REPLY_CONFIRMED = "Спасибо, ждём вас! ✅"
+REPLY_ASK_CANCEL = "Отменить запись?"
+REPLY_CANCELLED = "Запись отменена ❌"
+REPLY_INACTIVE = "Эта запись уже неактивна."
+REPLY_STALE = "Эта кнопка больше не работает."
+
+
+def visit_summary(title: str, context: Mapping[str, str]) -> str:
+    """A visit under a heading: the text that replaces a pressed reminder."""
+    return (
+        f"{title}\n"
+        f"{context['service_name']} — {context['personnel_name']}\n"
+        f"{_when(context)}"
+    )
+
+
+def unconfirmed_message(context: Mapping[str, str]) -> tuple[str, str]:
+    """``(subject, body)`` for staff: the client did not answer the reminder."""
+    title = "Клиент не подтвердил визит"
+    body = (
+        f"{title}\n"
+        f"Клиент: {context['customer_name']}\n"
+        f"{context['service_name']} — {context['personnel_name']}\n"
+        f"{_when(context)}"
+    )
+    return title, body
