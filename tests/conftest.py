@@ -83,6 +83,7 @@ def _pin_environment_settings(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(settings, "app_env", "test")
     monkeypatch.setattr(settings, "ai_global_daily_limit", 0)
     monkeypatch.setattr(settings, "ai_monthly_quota", 70)
+    monkeypatch.setattr(settings, "frontend_url", "http://localhost:3000")
     monkeypatch.setattr(settings, "ai_daily_quota", 10)
     for name in ("google_client_id", "google_client_secret", "token_encryption_key"):
         monkeypatch.setattr(settings, name, "")

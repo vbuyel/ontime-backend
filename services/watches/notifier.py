@@ -37,6 +37,7 @@ KIND = "watch.slot_free"
 EVENTS = ("booking.cancelled", "booking.expired", "booking.rescheduled")
 BATCH = 500
 SUBJECT = "Освободилось нужное вам время"
+CALL_TO_BOOK = "Успейте записаться, пока окно не заняли:"
 
 
 class WatchLookups:
@@ -100,13 +101,17 @@ class SlotWatchNotifier(AbstractWatchNotifier):
     def _tell(self, watch: SlotWatchRecord, slot: Slot) -> None:
         customer = self._lookups.customers.get(str(watch.customer_id))
         contact = self._contacts.customer(customer.id)
-        subject, body = self._text(watch, slot)
-        link = _booking_link(watch, slot)
+        summary, link = self._summary(watch, slot), _booking_link(watch, slot)
+        # body = f"{summary}\n{CALL_TO_BOOK}\n{link}"
+        body = f"{summary}\n{CALL_TO_BOOK}"
         email = self._delivery(watch, "email").email(
-            customer.email or "", EmailTemplate.NOTICE, {"subject": subject, "message": body}
+            customer.email or "", EmailTemplate.NOTICE, {"subject": SUBJECT, "message": body}
         )
         self._courier.email(contact, email)
-        self._courier.telegram(contact, self._delivery(watch, "telegram"), body, _buttons(link))
+        buttons = _buttons(link)
+        # In Telegram the "Записаться" button carries the link; the text names the visit only.
+        text = summary if buttons else body
+        self._courier.telegram(contact, self._delivery(watch, "telegram"), text, buttons)
 
     @staticmethod
     def _delivery(watch: SlotWatchRecord, channel: str) -> Delivery:
@@ -116,17 +121,12 @@ class SlotWatchNotifier(AbstractWatchNotifier):
             dedupe_key=f"watch:{watch.id}:{channel}",
         )
 
-    def _text(self, watch: SlotWatchRecord, slot: Slot) -> tuple[str, str]:
+    def _summary(self, watch: SlotWatchRecord, slot: Slot) -> str:
         lookups = self._lookups
         service = lookups.catalog.get(str(watch.service_id), include_deleted=True).name
         master = lookups.personnel.get(slot.personnel_id, include_deleted=True).name
         tz = ZoneInfo(lookups.organizations.get(str(watch.organization_id)).timezone)
-        local = slot.start.astimezone(tz)
-        body = (
-            f"{SUBJECT}\n{service} — {master}\n{local:%Y-%m-%d %H:%M}\n"
-            f"Успейте записаться, пока окно не заняли:\n{_booking_link(watch, slot)}"
-        )
-        return SUBJECT, body
+        return f"{SUBJECT}\n{service} — {master}\n{slot.start.astimezone(tz):%Y-%m-%d %H:%M}"
 
 
 def _booking_link(watch: SlotWatchRecord, slot: Slot) -> str:

@@ -233,3 +233,21 @@ def test_watch_sweep_is_scheduled(client):
 
     jobs = {job.name: job for job in build_jobs(client.app.state.services)}
     assert jobs["check_slot_watches"].interval == timedelta(minutes=5)
+
+
+def test_with_an_https_site_telegram_has_a_button_instead_of_the_link(
+    client, run_worker, adapters, email_sender, watcher, monkeypatch
+):
+    from core.config import settings
+
+    monkeypatch.setattr(settings, "frontend_url", "https://on-time.by")
+    create(client, watcher)
+    free_up(client, run_worker, watcher["busy"])
+    chat, text, buttons = adapters.telegram.keyboards[-1]
+    assert chat == 7001 and "Освободилось" in text
+    assert "http" not in text and "Успейте" not in text
+    [[button]] = buttons
+    assert button.text == "Записаться"
+    assert button.url.startswith("https://on-time.by/book?org=")
+    # The e-mail keeps the link.
+    assert "https://on-time.by/book?org=" in told_by_email(email_sender)[0].html_body
