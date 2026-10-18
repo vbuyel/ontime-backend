@@ -37,6 +37,7 @@ from .user import (
     RefreshTokenRow,
     UserRow,
 )
+from .watch import SlotWatchRow
 
 __all__ = [
     "AiGenerationRow",
@@ -70,6 +71,7 @@ __all__ = [
     "PortfolioItemRow",
     "PaymentTransactionRow",
     "ReviewRow",
+    "SlotWatchRow",
     "EmailChangeTokenRow",
     "UserRow",
     "RefreshTokenRow",

@@ -191,6 +191,7 @@ An anonymised profile frees the number. `payment_transactions` use `ON DELETE RE
 | `google_oauth_tokens` | Fernet-encrypted access and refresh tokens. One row per user. `personnel_id` null means the business calendar. |
 | `google_oauth_states` | Short-lived OAuth `state`. |
 | `notification_preferences` | Per user (any role): `email_enabled`, `telegram_enabled`, `reminder_leads` (`integer[]`, minutes before a visit; `NULL` = 24 h). No row means both on. |
+| `slot_watches` | A client's wish for a busy date and time: service, optional master, `window_start`..`window_end`, `status` `active` → `notified` / `cancelled` / `expired`. Deleted with the client profile or organization. |
 | `booking_attendance` | One row per booking whose client pressed «Приду» under a reminder. Deleted with the booking. |
 | `telegram_bindings` | One Telegram chat per user (`user_id` PK) and one user per chat (`chat_id` unique). Its presence is the Telegram opt-in. |
 | `telegram_link_tokens` | One-time deep-link tokens, stored as a SHA-256 hash. One pending token per user, 15 minutes. |

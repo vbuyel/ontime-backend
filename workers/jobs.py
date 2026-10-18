@@ -19,6 +19,7 @@ PROCESS_OVERDUE = 6
 AI_GENERATIONS = 7
 PURGE_TELEGRAM = 8
 FLAG_UNCONFIRMED = 9
+CHECK_SLOT_WATCHES = 10
 
 
 # (name, advisory-lock key, interval, the service method to run)
@@ -34,6 +35,8 @@ _SCHEDULE: tuple[tuple[str, int, timedelta, Callable[[Services], Callable[[], An
     ("purge_telegram", PURGE_TELEGRAM, timedelta(days=1), lambda s: s.telegram.purge),
     ("flag_unconfirmed_visits", FLAG_UNCONFIRMED, timedelta(minutes=15),
      lambda s: s.visit_watch.flag_unconfirmed),
+    ("check_slot_watches", CHECK_SLOT_WATCHES, timedelta(minutes=5),
+     lambda s: s.watch_notifier.check),
 )
 
 

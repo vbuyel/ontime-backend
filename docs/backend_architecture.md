@@ -37,6 +37,7 @@ Each worker cycle, in order: relay a batch of outbox events, deliver queued e-ma
 | --- | --- | --- |
 | `expire_held_bookings` | 1 min | `held` bookings past `held_until` are cancelled (`confirmation_timeout`) |
 | `send_reminders` | 5 min | Queue reminders at the times each client chose (default 24 h; e-mail and Telegram) |
+| `check_slot_watches` | 5 min | Notify clients whose watched date and time became free (also runs right after `booking.cancelled` / `expired` / `rescheduled`) |
 | `flag_unconfirmed_visits` | 15 min | Alert staff once per visit starting within 3 h whose client got a Telegram reminder but did not press «Приду» |
 | `cleanup_expired_tokens` | 1 day | Drop expired auth tokens |
 | `purge_outbox` | 1 day | Delete delivered outbox rows past retention |

@@ -25,11 +25,13 @@ from .repositories import (
     SqlServiceRepository,
     SqlSessionRepository,
     SqlUserRepository,
+    SqlWatchRepository,
 )
 
 __all__ = [
     "SqlAiRepository",
     "SqlAttendanceRepository",
+    "SqlWatchRepository",
     "SqlBillingRepository",
     "SqlGoogleTokenRepository",
     "SqlMessagingRepository",

@@ -36,6 +36,7 @@ from database import (
     SqlServiceRepository,
     SqlSessionRepository,
     SqlUserRepository,
+    SqlWatchRepository,
 )
 from database.repositories.base import SessionMaker
 from services.ai.capacity import AiCapacity
@@ -123,6 +124,12 @@ from services.shared import EventBus
 from services.shared.base_event_handler import EventHandlingService
 from services.storage.ports import ObjectStorage
 from services.storage.service import build_storage
+from services.watches import (
+    SlotWatchNotifier,
+    WatchLookups,
+    WatchService,
+    WindowFinder,
+)
 
 
 @dataclass
@@ -201,6 +208,7 @@ class Repositories:
     portfolio: SqlPortfolioRepository
     ai: SqlAiRepository
     attendance: SqlAttendanceRepository
+    watches: SqlWatchRepository
 
     @classmethod
     def create(cls, session_factory: SessionMaker) -> Repositories:
@@ -231,6 +239,7 @@ _REPOSITORY_TYPES: dict[str, Callable[[SessionMaker], Any]] = {
     "portfolio": SqlPortfolioRepository,
     "ai": SqlAiRepository,
     "attendance": SqlAttendanceRepository,
+    "watches": SqlWatchRepository,
 }
 
 
@@ -289,15 +298,15 @@ class ServiceWiring:
     def _bookings(self) -> None:
         r = self._r
         busy = GoogleBusyCalendar(r.google, self._a.google_api, self.google_tokens)
-        availability = AvailabilityService(
+        self.availability = AvailabilityService(
             self.catalog, self.personnel, self.organizations, BookingOccupancy(r.bookings), busy
         )
         policy = CompositeBookingPolicy(
             [SubscriptionBookingGuard(r.billing), OnlinePaymentsBookingGuard(r.payments)]
         )
         refs = BookingCatalog(self.catalog, self.customers, self.personnel)
-        self.bookings = BookingService(refs, availability, policy, r.bookings)
-        self._built.update(availability=availability, bookings=self.bookings)
+        self.bookings = BookingService(refs, self.availability, policy, r.bookings)
+        self._built.update(availability=self.availability, bookings=self.bookings)
 
     def _notifications(self) -> None:
         r = self._r
@@ -324,6 +333,19 @@ class ServiceWiring:
                 r.attendance, r.notifications,
             ),
             messaging=MessagingService(r.messaging),
+        )
+        self._watches(contacts, courier)
+
+    def _watches(self, contacts: ContactBook, courier: Courier) -> None:
+        """"Tell me when this time is free": clients' watches and the worker that serves them."""
+        r = self._r
+        finder = WindowFinder(self.availability, self.catalog, self.organizations)
+        lookups = WatchLookups(self.catalog, self.personnel, self.organizations, self.customers)
+        notifier = SlotWatchNotifier(r.watches, finder, lookups, contacts, courier)
+        self._handlers.append(notifier)
+        self._built.update(
+            watches=WatchService(r.watches, self.catalog, self.personnel, self.customers, finder),
+            watch_notifier=notifier,
         )
 
     def _channels(self, email: EmailService) -> list[NotificationChannel]:

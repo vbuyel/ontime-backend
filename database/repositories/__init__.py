@@ -22,10 +22,12 @@ from .reset_token import SqlResetTokenRepository
 from .review import SqlReviewRepository
 from .session import SqlSessionRepository
 from .user import SqlUserRepository
+from .watch import SqlWatchRepository
 
 __all__ = [
     "SqlAiRepository",
     "SqlAttendanceRepository",
+    "SqlWatchRepository",
     "SqlBillingRepository",
     "SqlGoogleTokenRepository",
     "SqlMessagingRepository",

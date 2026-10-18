@@ -413,3 +413,19 @@ Missing or invalid token → 401. Wrong role → 403. Another tenant's resource 
 | `POST /auth/register/*`, `POST /auth/accept-invitation` | 10/minute per IP |
 
 The default counter store is in-memory per process. Use one API worker, or set `RATE_LIMIT_STORAGE_URI` to Redis. Behind a proxy, run uvicorn with `--proxy-headers` and `FORWARDED_ALLOW_IPS` set to the proxy address.
+
+
+## Slot watches ("tell me when this time is free")
+
+A client who wants a date and time that is already taken asks to be told when it frees up.
+
+| Method | Path | Who | Notes |
+| --- | --- | --- | --- |
+| `POST` | `/slot-watches` | `customer` | `service_id`, optional `personnel_id`, `window_start`, `window_end` (timezone-aware; equal for one exact slot, at most 24 h apart for a range). 201 `SlotWatch`; 409 when a slot in the window is free right now (book it instead); 422 for a past / reversed / too long / more than 60 days ahead window; 429 after 10 active watches. |
+| `GET` | `/slot-watches` | `customer` | Own watches, newest first: `id`, `service_id`, `personnel_id`, `window_start`, `window_end`, `status` (`active` / `notified` / `cancelled` / `expired`), `created_at`, `notified_at`. |
+| `DELETE` | `/slot-watches/{id}` | `customer` | Stop waiting. 204; 404 for somebody else's or a finished watch. |
+
+When a bookable slot appears inside the window (a booking was cancelled, expired or moved, or the
+schedule changed), the worker sends one Telegram message (if a chat is linked and Telegram is on)
+and one e-mail with a link to `/book?org=&service=&personnel=`, and the watch becomes `notified`.
+A window that passes becomes `expired`.
