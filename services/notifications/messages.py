@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from services.email.models import EmailTemplate
+from services.messaging.ports import Keyboard
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -43,6 +44,7 @@ class OutgoingEmail(Delivery):
 class OutgoingTelegram(Delivery):
     chat_id: int
     text: str
+    buttons: Keyboard = ()
 
 
 @dataclass(frozen=True, kw_only=True)

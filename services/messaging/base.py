@@ -18,8 +18,13 @@ class AbstractMessagingService(BaseService):
 
     @abstractmethod
     def set_preferences(
-        self, user_id: str, email_enabled: bool, telegram_enabled: bool
-    ) -> None: ...
+        self,
+        user_id: str,
+        email_enabled: bool,
+        telegram_enabled: bool,
+        reminder_leads: list[int] | None = None,
+    ) -> None:
+        """Save channel consent; ``reminder_leads`` (minutes before a visit) is optional."""
 
     @abstractmethod
     def link_url(self, user_id: str) -> dict[str, str]:

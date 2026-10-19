@@ -5,6 +5,7 @@ import uuid
 from typing import Any
 
 from services.email.models import EmailTemplate
+from services.messaging.ports import keyboard_to_json
 
 from .base import AbstractMessageQueue
 from .messages import Delivery, Notice, OutgoingEmail, OutgoingTelegram
@@ -26,11 +27,11 @@ class MessageQueue(AbstractMessageQueue):
         )
 
     def telegram(self, message: OutgoingTelegram) -> bool:
+        payload: dict[str, Any] = {"text": message.text}
+        if message.buttons:
+            payload["buttons"] = keyboard_to_json(message.buttons)
         return self._add(
-            message,
-            channel="telegram",
-            recipient=str(message.chat_id),
-            payload={"text": message.text},
+            message, channel="telegram", recipient=str(message.chat_id), payload=payload
         )
 
     def record(self, kind: str, organization_id: uuid.UUID | None, booking_id: uuid.UUID,

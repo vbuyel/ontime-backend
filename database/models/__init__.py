@@ -2,7 +2,7 @@
 from database.base import Base
 
 from .audit import AuditLogRow
-from .booking import BookingRow, DomainOutboxRow
+from .booking import BookingAttendanceRow, BookingRow, DomainOutboxRow
 from .catalog import ServiceRow
 from .customer import CustomerRow, OrganizationCustomerRow
 from .features import (
@@ -37,6 +37,7 @@ from .user import (
     RefreshTokenRow,
     UserRow,
 )
+from .watch import SlotWatchRow
 
 __all__ = [
     "AiGenerationRow",
@@ -61,6 +62,7 @@ __all__ = [
     "CustomerRow",
     "OrganizationCustomerRow",
     "InvitationRow",
+    "BookingAttendanceRow",
     "BookingRow",
     "DomainOutboxRow",
     "NotificationRow",
@@ -69,6 +71,7 @@ __all__ = [
     "PortfolioItemRow",
     "PaymentTransactionRow",
     "ReviewRow",
+    "SlotWatchRow",
     "EmailChangeTokenRow",
     "UserRow",
     "RefreshTokenRow",

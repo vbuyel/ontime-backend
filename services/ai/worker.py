@@ -100,7 +100,11 @@ class GenerationWorker(AbstractGenerationWorker):
 
     def _guard(self, source: bytes, result: bytes, elements: Sequence[str]) -> bytes:
         """Restore everything outside the requested elements from the client's photo."""
-        if self._region_parser is None or not elements:
+        if not elements:
+            return result
+        if self._region_parser is None:
+            if settings.ai_guard_required:
+                raise ExternalServiceError("No region parser is configured")
             return result
         try:
             guarded = enforce(source, result, elements, self._region_parser)

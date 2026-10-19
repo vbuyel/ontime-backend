@@ -33,10 +33,13 @@ def list_notifications(
 class NotificationPreferences(BaseModel):
     email_enabled: bool = True
     telegram_enabled: bool = True
+    # Minutes before a visit (any of 4320, 1440, 720, 180, 60; up to 3). Omit to keep.
+    reminder_leads: list[int] | None = None
 
 
 class NotificationPreferencesOut(NotificationPreferences):
     telegram_linked: bool
+    reminder_leads: list[int]
 
 
 class TelegramLink(BaseModel):
@@ -59,7 +62,9 @@ def put_preferences(
     messaging: AbstractMessagingService = Depends(get_messaging_service),
 ) -> dict:
     """Channel consent. Telegram is only used once a chat has been linked."""
-    messaging.set_preferences(user.id, data.email_enabled, data.telegram_enabled)
+    messaging.set_preferences(
+        user.id, data.email_enabled, data.telegram_enabled, data.reminder_leads
+    )
     return messaging.preferences(user.id)
 
 

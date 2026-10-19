@@ -5,6 +5,7 @@ from .repositories import (
     BaseSqlRepository,
     SqlAiRepository,
     SqlAnalyticsRepository,
+    SqlAttendanceRepository,
     SqlAuditRepository,
     SqlBillingRepository,
     SqlBookingRepository,
@@ -24,10 +25,13 @@ from .repositories import (
     SqlServiceRepository,
     SqlSessionRepository,
     SqlUserRepository,
+    SqlWatchRepository,
 )
 
 __all__ = [
     "SqlAiRepository",
+    "SqlAttendanceRepository",
+    "SqlWatchRepository",
     "SqlBillingRepository",
     "SqlGoogleTokenRepository",
     "SqlMessagingRepository",

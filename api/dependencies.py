@@ -34,6 +34,7 @@ from services.personnel.base import AbstractPersonnelService
 from services.portfolio.base import AbstractPortfolioService
 from services.registry import Services
 from services.reviews.base import AbstractReviewService
+from services.watches.base import AbstractWatchService
 
 _bearer_scheme = HTTPBearer(auto_error=False)
 
@@ -185,3 +186,7 @@ def get_ai_service(request: Request) -> AbstractAiService:
 
 def get_ai_subscription_service(request: Request) -> AbstractAiSubscriptionService:
     return _services(request).ai_subscriptions
+
+
+def get_watch_service(request: Request) -> AbstractWatchService:
+    return _services(request).watches

@@ -40,6 +40,7 @@ from services.notifications.base import (
     AbstractNotificationDispatcher,
     AbstractNotificationService,
     AbstractReminderScheduler,
+    AbstractVisitWatch,
 )
 from services.organizations.base import AbstractOrganizationService
 from services.outbox.base import AbstractOutboxRelay
@@ -50,6 +51,7 @@ from services.portfolio.base import AbstractPortfolioService
 from services.reviews.base import AbstractReviewService
 from services.shared.events import EventBus
 from services.storage.ports import ObjectStorage
+from services.watches.base import AbstractWatchNotifier, AbstractWatchService
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -74,6 +76,9 @@ class Services:
     message_queue: AbstractMessageQueue
     notification_dispatcher: AbstractNotificationDispatcher
     reminders: AbstractReminderScheduler
+    visit_watch: AbstractVisitWatch
+    watches: AbstractWatchService
+    watch_notifier: AbstractWatchNotifier
     email: AbstractEmailService
     messaging: AbstractMessagingService
     telegram: AbstractTelegramSupportService

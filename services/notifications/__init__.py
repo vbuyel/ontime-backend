@@ -4,6 +4,7 @@ from .base import (
     AbstractNotificationDispatcher,
     AbstractNotificationService,
     AbstractReminderScheduler,
+    AbstractVisitWatch,
     NotificationChannel,
 )
 from .booking_notifier import BookingNotifier
@@ -15,8 +16,10 @@ from .messages import Delivery, Notice, OutgoingEmail, OutgoingTelegram
 from .models import Notification
 from .queue import MessageQueue
 from .reminders import ReminderScheduler
+from .replies import ReminderReplies
 from .repository import AbstractNotificationRepository
 from .service import NotificationService
+from .visit_watch import VisitWatch
 
 __all__ = [
     "AbstractMessageQueue",
@@ -24,6 +27,7 @@ __all__ = [
     "AbstractNotificationRepository",
     "AbstractNotificationService",
     "AbstractReminderScheduler",
+    "AbstractVisitWatch",
     "AccountNotifier",
     "BookingContext",
     "BookingNotifier",
@@ -39,6 +43,8 @@ __all__ = [
     "NotificationService",
     "OutgoingEmail",
     "OutgoingTelegram",
+    "ReminderReplies",
     "ReminderScheduler",
     "TelegramChannel",
+    "VisitWatch",
 ]

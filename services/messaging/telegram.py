@@ -30,7 +30,7 @@ from services.logging import get_logger
 from services.messaging.telegram_base import AbstractTelegramSupportService
 from services.shared.events import DomainEvent
 
-from .ports import TelegramApi
+from .ports import Keyboard, TelegramApi
 
 if TYPE_CHECKING:
     from services.messaging.repository import AbstractMessagingRepository
@@ -38,6 +38,7 @@ if TYPE_CHECKING:
 log = get_logger(__name__)
 
 EVENT_UPDATE = "telegram.update"
+EVENT_CALLBACK = "telegram.callback"
 
 # Retention of the support routing map, seen update ids and expired link tokens.
 RETENTION = timedelta(days=30)
@@ -109,9 +110,25 @@ class HttpTelegramApi(TelegramApi):
             )["message_id"]
         )
 
-    def send_message(self, chat_id: int | str, text: str) -> None:
+    def send_message(
+        self, chat_id: int | str, text: str, buttons: Keyboard | None = None
+    ) -> None:
         # No parse_mode: the text is delivered as plain text.
-        self._call("sendMessage", {"chat_id": chat_id, "text": text})
+        self._call("sendMessage", {"chat_id": chat_id, "text": text, **_markup(buttons)})
+
+    def answer_callback(self, callback_id: str, text: str | None = None) -> None:
+        payload: dict[str, Any] = {"callback_query_id": callback_id}
+        if text:
+            payload["text"] = text[:200]
+        self._call("answerCallbackQuery", payload)
+
+    def edit_message(
+        self, chat_id: int, message_id: int, text: str, buttons: Keyboard | None = None
+    ) -> None:
+        payload = {"chat_id": chat_id, "message_id": message_id, "text": text}
+        # An explicit empty keyboard is what removes the old one.
+        markup = _markup(buttons) or {"reply_markup": {"inline_keyboard": []}}
+        self._call("editMessageText", payload | markup)
 
 
 def valid_secret(header: str | None) -> bool:
@@ -151,12 +168,16 @@ class TelegramSupportService(AbstractTelegramSupportService):
         task = self._classify(update)
         if task is None:
             return False
-        return self._store.accept_update(update_id, EVENT_UPDATE, task)
+        event = EVENT_CALLBACK if task["kind"] == "callback" else EVENT_UPDATE
+        return self._store.accept_update(update_id, event, task)
 
     def _classify(self, update: dict[str, Any]) -> dict[str, Any] | None:
         member = update.get("my_chat_member")
         if isinstance(member, dict):
             return _classify_membership(member)
+        callback = update.get("callback_query")
+        if isinstance(callback, dict):
+            return _classify_callback(callback)
         message = update.get("message")
         if not isinstance(message, dict):
             return None
@@ -268,3 +289,38 @@ def _classify_membership(member: dict[str, Any]) -> dict[str, Any] | None:
     if chat.get("type") == "private" and status in ("kicked", "left"):
         return {"kind": "unlink", "chat_id": chat["id"], "notify": False}
     return None
+
+
+def _classify_callback(callback: dict[str, Any]) -> dict[str, Any] | None:
+    """A pressed inline button. Only buttons in a private chat are served."""
+    message = callback.get("message") or {}
+    chat = message.get("chat") or {}
+    callback_id, data = callback.get("id"), callback.get("data")
+    chat_id, message_id = chat.get("id"), message.get("message_id")
+    if chat.get("type") != "private":
+        return None
+    if not (isinstance(callback_id, str) and isinstance(data, str)):
+        return None
+    if not (isinstance(chat_id, int) and isinstance(message_id, int)):
+        return None
+    return {
+        "kind": "callback",
+        "chat_id": chat_id,
+        "message_id": message_id,
+        "callback_id": callback_id,
+        "data": data,
+    }
+
+
+def _markup(buttons: Keyboard | None) -> dict[str, Any]:
+    """The ``reply_markup`` field of a Bot API call (empty when there is no keyboard)."""
+    if not buttons:
+        return {}
+    rows = [[_inline(b) for b in row] for row in buttons]
+    return {"reply_markup": {"inline_keyboard": rows}}
+
+
+def _inline(button: Any) -> dict[str, str]:
+    if button.data is not None:
+        return {"text": button.text, "callback_data": button.data}
+    return {"text": button.text, "url": button.url}

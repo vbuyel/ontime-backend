@@ -19,7 +19,12 @@ from database.models.features import (
     TelegramUpdateRow,
 )
 from database.models.user import UserRow
-from services.messaging.records import NO_CONTACT, ContactRecord, PreferencesRecord
+from services.messaging.records import (
+    DEFAULT_REMINDER_LEADS,
+    NO_CONTACT,
+    ContactRecord,
+    PreferencesRecord,
+)
 from services.messaging.repository import AbstractMessagingRepository
 from services.messaging.telegram import LinkResult
 
@@ -37,23 +42,27 @@ class SqlMessagingRepository(BaseSqlRepository, AbstractMessagingRepository):
             return PreferencesRecord(
                 email_enabled=prefs.email_enabled if prefs else True,
                 telegram_enabled=prefs.telegram_enabled if prefs else True,
+                reminder_leads=_leads(prefs),
             )
 
     def set_preferences(
-        self, user_id: uuid.UUID, email_enabled: bool, telegram_enabled: bool
+        self,
+        user_id: uuid.UUID,
+        email_enabled: bool,
+        telegram_enabled: bool,
+        reminder_leads: tuple[int, ...] | None = None,
     ) -> None:
+        values: dict[str, Any] = {
+            "email_enabled": email_enabled,
+            "telegram_enabled": telegram_enabled,
+        }
+        if reminder_leads is not None:
+            values["reminder_leads"] = list(reminder_leads)
         with self._transaction() as s:
             s.execute(
                 pg_insert(NotificationPreferenceRow)
-                .values(
-                    user_id=user_id,
-                    email_enabled=email_enabled,
-                    telegram_enabled=telegram_enabled,
-                )
-                .on_conflict_do_update(
-                    index_elements=["user_id"],
-                    set_={"email_enabled": email_enabled, "telegram_enabled": telegram_enabled},
-                )
+                .values(user_id=user_id, **values)
+                .on_conflict_do_update(index_elements=["user_id"], set_=values)
             )
 
     # --- Bindings ----------------------------------------------------------
@@ -61,6 +70,12 @@ class SqlMessagingRepository(BaseSqlRepository, AbstractMessagingRepository):
         with self._session() as s:
             row = s.get(TelegramBindingRow, user_id)
             return row.chat_id if row else None
+
+    def customer_for_user(self, user_id: uuid.UUID) -> uuid.UUID | None:
+        with self._session() as s:
+            return s.execute(
+                select(UserRow.customer_id).where(UserRow.id == user_id)
+            ).scalar_one_or_none()
 
     def user_for_chat(self, chat_id: int) -> uuid.UUID | None:
         with self._session() as s:
@@ -198,6 +213,7 @@ class SqlMessagingRepository(BaseSqlRepository, AbstractMessagingRepository):
             chat_id=binding.chat_id if binding else None,
             email_enabled=prefs.email_enabled if prefs else True,
             telegram_enabled=prefs.telegram_enabled if prefs else True,
+            reminder_leads=_leads(prefs),
         )
 
     def customer_contact(self, customer_id: uuid.UUID) -> ContactRecord:
@@ -229,6 +245,13 @@ class SqlMessagingRepository(BaseSqlRepository, AbstractMessagingRepository):
                 .order_by(UserRow.created_at, UserRow.id)
             ).all()
             return [self._contact(*r) for r in rows]
+
+
+def _leads(prefs: NotificationPreferenceRow | None) -> tuple[int, ...]:
+    """The reminder lead times a user chose (the default until they choose)."""
+    if prefs is None or prefs.reminder_leads is None:
+        return DEFAULT_REMINDER_LEADS
+    return tuple(prefs.reminder_leads)
 
 
 def _contacts() -> Any:

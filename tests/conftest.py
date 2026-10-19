@@ -74,7 +74,7 @@ def pytest_unconfigure(config: pytest.Config) -> None:
 def _pin_environment_settings(monkeypatch: pytest.MonkeyPatch) -> None:
     """A developer's real ``.env`` must not change what the tests assert.
 
-    Integrations that are optional in development (Google, development mode, GPU service) are
+    Integrations that are optional in development (Google, development mode) are
     forced to their "not configured / strict" state; a test that needs one sets it itself.
     """
     from core.config import settings
@@ -82,7 +82,9 @@ def _pin_environment_settings(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(settings, "development_mode", False)
     monkeypatch.setattr(settings, "app_env", "test")
     monkeypatch.setattr(settings, "ai_global_daily_limit", 0)
-    monkeypatch.setattr(settings, "local_image_url", "")
+    monkeypatch.setattr(settings, "ai_monthly_quota", 70)
+    monkeypatch.setattr(settings, "frontend_url", "http://localhost:3000")
+    monkeypatch.setattr(settings, "ai_daily_quota", 10)
     for name in ("google_client_id", "google_client_secret", "token_encryption_key"):
         monkeypatch.setattr(settings, name, "")
 

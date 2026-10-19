@@ -14,6 +14,7 @@ from services.shared.retry import BatchResult
 if TYPE_CHECKING:
     from services.bookings.models import Booking
     from services.customers.models import Customer
+    from services.messaging.ports import Keyboard
     from services.messaging.records import ContactRecord
 
     from .messages import Delivery, Notice, OutgoingEmail, OutgoingTelegram
@@ -85,6 +86,12 @@ class AbstractReminderScheduler(BaseService):
         """Queue due reminders for confirmed bookings; returns how many were new."""
 
 
+class AbstractVisitWatch(BaseService):
+    @abstractmethod
+    def flag_unconfirmed(self, now: datetime | None = None) -> int:
+        """Alert staff to visits soon whose client ignored the reminder; returns how many."""
+
+
 class AbstractContactBook(ABC):
     """Who can be reached on which channel."""
 
@@ -109,4 +116,6 @@ class AbstractCourier(ABC):
     def email(self, contact: ContactRecord, message: OutgoingEmail) -> bool: ...
 
     @abstractmethod
-    def telegram(self, contact: ContactRecord, delivery: Delivery, text: str) -> bool: ...
+    def telegram(
+        self, contact: ContactRecord, delivery: Delivery, text: str, buttons: Keyboard = ()
+    ) -> bool: ...

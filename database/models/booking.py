@@ -114,6 +114,19 @@ class BookingRow(Base):
     )
 
 
+class BookingAttendanceRow(Base):
+    """The client's own "I will come" answer to a reminder (one per booking)."""
+
+    __tablename__ = "booking_attendance"
+
+    booking_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("bookings.id", ondelete="CASCADE"), primary_key=True
+    )
+    confirmed_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=text("now()")
+    )
+
+
 class DomainOutboxRow(Base):
     """
     Events inserted atomically with the booking write.

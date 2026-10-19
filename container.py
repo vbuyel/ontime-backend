@@ -16,6 +16,7 @@ from database import (
     SessionFactory,
     SqlAiRepository,
     SqlAnalyticsRepository,
+    SqlAttendanceRepository,
     SqlAuditRepository,
     SqlBillingRepository,
     SqlBookingRepository,
@@ -35,15 +36,17 @@ from database import (
     SqlServiceRepository,
     SqlSessionRepository,
     SqlUserRepository,
+    SqlWatchRepository,
 )
 from database.repositories.base import SessionMaker
 from services.ai.capacity import AiCapacity
 from services.ai.guard import build_region_parser
-from services.ai.ports import ImageProvider, PromptRewriter, RegionParser
+from services.ai.ports import ImageProvider, PromptRewriter, RegionParser, TextModel
 from services.ai.provider import build_provider
 from services.ai.rewriter import build_rewriter
 from services.ai.service import AiService
 from services.ai.subscriptions import AiSubscriptionService
+from services.ai.text import build_text_model
 from services.ai.worker import AiModels, GenerationWorker
 from services.analytics import AnalyticsService
 from services.audit import AuditService
@@ -81,7 +84,9 @@ from services.integrations.google_busy import GoogleBusyCalendar
 from services.integrations.google_sync import GoogleCalendarSync, GoogleEventLabels
 from services.integrations.google_tokens import GoogleTokenKeeper
 from services.integrations.ports import GoogleCalendarApi
-from services.messaging.ports import TelegramApi
+from services.messaging.callbacks import CallbackDispatcher
+from services.messaging.callbacks_base import CallbackHandler
+from services.messaging.ports import Keyboard, TelegramApi
 from services.messaging.service import MessagingService
 from services.messaging.telegram import HttpTelegramApi, TelegramSupportService
 from services.notifications import (
@@ -95,8 +100,10 @@ from services.notifications import (
     NotificationChannel,
     NotificationDispatcher,
     NotificationService,
+    ReminderReplies,
     ReminderScheduler,
     TelegramChannel,
+    VisitWatch,
 )
 from services.organizations import OrganizationService
 from services.outbox import OutboxRelay
@@ -117,6 +124,12 @@ from services.shared import EventBus
 from services.shared.base_event_handler import EventHandlingService
 from services.storage.ports import ObjectStorage
 from services.storage.service import build_storage
+from services.watches import (
+    SlotWatchNotifier,
+    WatchLookups,
+    WatchService,
+    WindowFinder,
+)
 
 
 @dataclass
@@ -130,6 +143,7 @@ class Adapters:
     telegram: TelegramApi | None = None
     prompt_rewriter: PromptRewriter | None = None
     region_parser: RegionParser | None = None
+    text_model: TextModel | None = None
     extras: dict[str, Any] = field(default_factory=dict)
 
 
@@ -144,6 +158,7 @@ def default_adapters() -> Adapters:
         telegram=HttpTelegramApi(token) if token else None,
         prompt_rewriter=build_rewriter(),
         region_parser=build_region_parser(),
+        text_model=build_text_model(),
     )
 
 
@@ -153,7 +168,17 @@ class _NoTelegram(TelegramApi):
     def forward_message(self, to_chat: str, from_chat: int, message_id: int) -> int:
         raise RuntimeError("Telegram is not configured")
 
-    def send_message(self, chat_id: int | str, text: str) -> None:
+    def send_message(
+        self, chat_id: int | str, text: str, buttons: Keyboard | None = None
+    ) -> None:
+        raise RuntimeError("Telegram is not configured")
+
+    def answer_callback(self, callback_id: str, text: str | None = None) -> None:
+        raise RuntimeError("Telegram is not configured")
+
+    def edit_message(
+        self, chat_id: int, message_id: int, text: str, buttons: Keyboard | None = None
+    ) -> None:
         raise RuntimeError("Telegram is not configured")
 
 
@@ -182,6 +207,8 @@ class Repositories:
     messaging: SqlMessagingRepository
     portfolio: SqlPortfolioRepository
     ai: SqlAiRepository
+    attendance: SqlAttendanceRepository
+    watches: SqlWatchRepository
 
     @classmethod
     def create(cls, session_factory: SessionMaker) -> Repositories:
@@ -211,6 +238,8 @@ _REPOSITORY_TYPES: dict[str, Callable[[SessionMaker], Any]] = {
     "messaging": SqlMessagingRepository,
     "portfolio": SqlPortfolioRepository,
     "ai": SqlAiRepository,
+    "attendance": SqlAttendanceRepository,
+    "watches": SqlWatchRepository,
 }
 
 
@@ -223,6 +252,7 @@ class ServiceWiring:
         self._r = repos
         self._built: dict[str, Any] = {}
         self._handlers: list[EventHandlingService] = []
+        self._callbacks: list[CallbackHandler] = []
 
     def build(self) -> Services:
         self._scheduling()
@@ -268,15 +298,15 @@ class ServiceWiring:
     def _bookings(self) -> None:
         r = self._r
         busy = GoogleBusyCalendar(r.google, self._a.google_api, self.google_tokens)
-        availability = AvailabilityService(
+        self.availability = AvailabilityService(
             self.catalog, self.personnel, self.organizations, BookingOccupancy(r.bookings), busy
         )
         policy = CompositeBookingPolicy(
             [SubscriptionBookingGuard(r.billing), OnlinePaymentsBookingGuard(r.payments)]
         )
         refs = BookingCatalog(self.catalog, self.customers, self.personnel)
-        self.bookings = BookingService(refs, availability, policy, r.bookings)
-        self._built.update(availability=availability, bookings=self.bookings)
+        self.bookings = BookingService(refs, self.availability, policy, r.bookings)
+        self._built.update(availability=self.availability, bookings=self.bookings)
 
     def _notifications(self) -> None:
         r = self._r
@@ -289,13 +319,33 @@ class ServiceWiring:
         )
         reminders = ReminderScheduler(self.bookings, self.customers, contacts, context, courier)
         self._handlers += [notifier, AccountNotifier(self.queue)]
+        self._callbacks.append(
+            ReminderReplies(self.bookings, self.customers, r.attendance, r.messaging, context)
+        )
         self._built.update(
             email=email,
             notifications=NotificationService(r.notifications),
             message_queue=self.queue,
             notification_dispatcher=NotificationDispatcher(r.notifications, self._channels(email)),
             reminders=reminders,
+            visit_watch=VisitWatch(
+                self.bookings, self.customers, contacts, context, courier,
+                r.attendance, r.notifications,
+            ),
             messaging=MessagingService(r.messaging),
+        )
+        self._watches(contacts, courier)
+
+    def _watches(self, contacts: ContactBook, courier: Courier) -> None:
+        """"Tell me when this time is free": clients' watches and the worker that serves them."""
+        r = self._r
+        finder = WindowFinder(self.availability, self.catalog, self.organizations)
+        lookups = WatchLookups(self.catalog, self.personnel, self.organizations, self.customers)
+        notifier = SlotWatchNotifier(r.watches, finder, lookups, contacts, courier)
+        self._handlers.append(notifier)
+        self._built.update(
+            watches=WatchService(r.watches, self.catalog, self.personnel, self.customers, finder),
+            watch_notifier=notifier,
         )
 
     def _channels(self, email: EmailService) -> list[NotificationChannel]:
@@ -363,8 +413,11 @@ class ServiceWiring:
     def _events(self) -> None:
         """Handlers run ONLY in the relay (worker process) and must be idempotent."""
         webhooks = StripeWebhookService(self._r.payments, self._a.gateway, self.stripe_consumers)
+        telegram = CallbackDispatcher(
+            self._r.messaging, self._a.telegram or _NoTelegram(), self._callbacks
+        )
         events = EventBus()
-        for handler in [*self._handlers, webhooks]:
+        for handler in [*self._handlers, telegram, webhooks]:
             events.register(handler)
         outbox = OutboxRelay(
             self._r.outbox,

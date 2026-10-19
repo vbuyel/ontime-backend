@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import uuid
 
+from services.messaging.ports import Keyboard
 from services.messaging.records import NO_CONTACT, ContactRecord
 from services.messaging.repository import AbstractMessagingRepository
 
@@ -47,7 +48,9 @@ class Courier(AbstractCourier):
             return False
         return self._queue.email(message)
 
-    def telegram(self, contact: ContactRecord, delivery: Delivery, text: str) -> bool:
+    def telegram(
+        self, contact: ContactRecord, delivery: Delivery, text: str, buttons: Keyboard = ()
+    ) -> bool:
         if not self._telegram_configured or not contact.chat_id or not contact.telegram_enabled:
             return False
         message = OutgoingTelegram(
@@ -57,5 +60,6 @@ class Courier(AbstractCourier):
             dedupe_key=delivery.dedupe_key,
             chat_id=contact.chat_id,
             text=text,
+            buttons=buttons,
         )
         return self._queue.telegram(message)

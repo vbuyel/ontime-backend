@@ -160,6 +160,8 @@ class NotificationPreferenceRow(Base):
     )
     email_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     telegram_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    # Minutes before a visit to remind at; NULL = the default (24 h).
+    reminder_leads: Mapped[list[int] | None] = mapped_column(ARRAY(Integer), nullable=True)
     updated_at: Mapped[datetime] = _touch()
 
 

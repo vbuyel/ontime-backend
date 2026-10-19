@@ -226,6 +226,7 @@ def test_linking_binds_the_chat_and_confirms(client, run_worker, adapters, make_
     user = make_customer_user()
     assert preferences(client, user) == {
         "email_enabled": True, "telegram_enabled": True, "telegram_linked": False,
+        "reminder_leads": [1440],
     }
     link_chat(client, run_worker, user, 4001)
     assert preferences(client, user)["telegram_linked"] is True
@@ -359,6 +360,7 @@ def test_preferences_exist_for_every_role(
         assert resp.status_code == 200, resp.text
         assert resp.json() == {
             "email_enabled": False, "telegram_enabled": True, "telegram_linked": False,
+            "reminder_leads": [1440],
         }
     assert anonymous_client.get("/api/v1/notifications/preferences").status_code == 401
 

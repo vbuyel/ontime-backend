@@ -36,7 +36,9 @@ Each worker cycle, in order: relay a batch of outbox events, deliver queued e-ma
 | Job | Cadence | What it does |
 | --- | --- | --- |
 | `expire_held_bookings` | 1 min | `held` bookings past `held_until` are cancelled (`confirmation_timeout`) |
-| `send_reminders` | 5 min | Queue 24 h reminders (e-mail and Telegram) |
+| `send_reminders` | 5 min | Queue reminders at the times each client chose (default 24 h; e-mail and Telegram) |
+| `check_slot_watches` | 5 min | Notify clients whose watched date and time became free (also runs right after `booking.cancelled` / `expired` / `rescheduled`) |
+| `flag_unconfirmed_visits` | 15 min | Alert staff once per visit starting within 3 h whose client got a Telegram reminder but did not press «Приду» |
 | `cleanup_expired_tokens` | 1 day | Drop expired auth tokens |
 | `purge_outbox` | 1 day | Delete delivered outbox rows past retention |
 | `purge_telegram` | 1 day | Drop support routing rows and seen update ids older than 30 days, and expired link tokens |
@@ -108,7 +110,7 @@ Every service, repository and adapter inherits an abstract base class (`abc.ABC`
 | `services/shared/base_repository.py` | `BaseRepository` (root of all storage contracts) | every `Abstract*Repository` |
 | `services/<domain>/repository.py` | `Abstract<Domain>Repository` | `database/repositories/<domain>.py` |
 | `database/repositories/base.py` | `BaseSqlRepository` (sessions and transactions) | every `Sql*Repository` |
-| `services/<domain>/ports.py` | third-party ports: `PaymentGateway`, `ObjectStorage`, `ImageProvider`, `PromptRewriter`, `RegionParser`, `GoogleCalendarApi`, `TelegramApi`, `EmailSender` | Stripe, S3, AI providers, Google, Telegram and SMTP adapters, plus the test fakes |
+| `services/<domain>/ports.py` | third-party ports: `PaymentGateway`, `ObjectStorage`, `ImageProvider`, `PromptRewriter`, `RegionParser`, `TextModel`, `GoogleCalendarApi`, `TelegramApi`, `EmailSender` | Stripe, S3, AI providers, Google, Telegram and SMTP adapters, plus the test fakes |
 
 ```text
 BaseService                          BaseRepository                 BaseSqlRepository
@@ -185,7 +187,8 @@ Credentials are kept out of logs and error columns: `core.privacy.scrub_secrets`
 | `S3Storage` (`ObjectStorage`) | Portfolio and AI images. Compose runs RustFS on port 9000. Missing keys yield `UnconfiguredStorage`. |
 | Google Calendar | OAuth tokens encrypted with `TOKEN_ENCRYPTION_KEY`. |
 | Telegram Bot API | Notifications, account linking and tech support. Constructed only when `TELEGRAM_BOT_TOKEN` is set. Called only by the worker. |
-| OpenAI image provider | `httpx` client behind `ImageProvider`. The worker runs generations, not the API process. |
+| Image providers | Cloudflare Workers AI and OpenAI, `httpx` clients behind `ImageProvider`; `AI_PROVIDER=auto` tries Cloudflare first. Hosted APIs only: there is no self-hosted model. The worker runs generations, not the API process. |
+| Text models | Cloudflare / OpenAI chat behind `TextModel` (`complete_json`), built from the same keys (`services/ai/text.py`). Used by the Telegram assistant; provider trouble returns `None`, never an exception. |
 
 ---
 
@@ -261,7 +264,17 @@ A permanent Bot API failure (403: the user blocked the bot) fails the row at onc
 
 A message from a private chat that is not a command is forwarded to the single `TELEGRAM_ADMIN_CHAT_ID`; the forwarded copy is recorded in `telegram_message_map`. Staff answer by replying to the copy in that chat. Commands (`/start`, `/stop`, `/help`) are never forwarded. Group chats other than the admin chat are ignored. Support is optional: without an admin chat id, notifications still work.
 
-### 5.4 Security rules
+### 5.4 Inline buttons
+
+`TelegramApi` sends inline keyboards (`Button` = callback data or url) and edits / answers pressed buttons. A pressed button arrives as a `callback_query` update; the webhook stores it as a `telegram.callback` outbox event (private chats only). In the worker `CallbackDispatcher` resolves the user from the chat binding and hands the payload to the `CallbackHandler` whose `prefix` matches the part of `callback_data` before the first `:`. New features register a handler in `container.py`; they never add an `if` to the dispatcher. Handlers must be idempotent and must check that the user owns what the button refers to. `callback_data` is at most 64 bytes, so longer references go through short tokens.
+
+| Prefix | Handler | Buttons |
+| --- | --- | --- |
+| `rem` | `ReminderReplies` | «Приду» (`rem:ok:<booking>`), «Отменить» (`rem:no:` → «Да, отменить» `rem:cx:`) under a reminder |
+
+A url button is added to a reminder only when `FRONTEND_URL` is https (Telegram rejects localhost).
+
+### 5.5 Security rules
 
 * The webhook secret is the only authentication of inbound updates; it must be at least 32 characters, and an empty value closes the endpoint.
 * The bot token never reaches a log or database column (see 2.5). The adapter rebuilds errors without the URL.
