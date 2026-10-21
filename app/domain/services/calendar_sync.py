@@ -1,0 +1,172 @@
+import logging
+import re
+import uuid
+from datetime import UTC, datetime, timedelta
+
+from psycopg.errors import ExclusionViolation
+from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session
+
+from app.domain.entities import Organization, Record, Staff, StaffCalendar
+from app.domain.errors import NotFound
+from app.domain.events import CalendarConflict, EventBus, RecordCancelled, RecordChanged
+from app.domain.ports import CalendarEvent, CalendarSync, Span
+from app.domain.services.credentials import CredentialService
+
+log = logging.getLogger(__name__)
+
+RECORD_EVENT = re.compile(r"ontime(\d+)")  # Record.event_id
+NOT_CONNECTED = "Онлайн-запись пока не подключена"
+
+
+def as_event(record: Record) -> CalendarEvent:
+    client = record.client
+    return CalendarEvent(f"{record.service.title}: {client.name}", record.starts_at, record.ends_at, client.phone)
+
+
+class CalendarSyncService:
+    """Google Calendar is where records live for the owner and masters. Every master has two calendars: «записи»,
+    with an event per record and the master's own events, and «рабочие часы», whose events mark when the master
+    works. A record event deleted or moved in Google cancels or moves the record; the master's own event over a
+    record emits CalendarConflict, as does a move onto another record (that move is undone in Google)."""
+
+    def __init__(self, session: Session, calendar: CalendarSync, credentials: CredentialService, bus: EventBus) -> None:
+        self.session = session
+        self.calendar = calendar
+        self.credentials = credentials
+        self.bus = bus
+
+    def setup(self, org_id: int) -> None:
+        """Calendars for every master without them; when Google is connected and when a master is added."""
+        token = self._token(org_id)
+        if token is None:
+            return
+        org = self.session.get_one(Organization, org_id)
+        for staff in self.session.scalars(select(Staff).filter_by(organization_id=org_id, calendar=None)).all():
+            records = self.calendar.create_calendar(token, f"{staff.name} · {org.name}")
+            hours = self.calendar.create_calendar(token, f"{staff.name} · рабочие часы")
+            staff_calendar = StaffCalendar(staff=staff, google_calendar_id=records, hours_calendar_id=hours)
+            self._watch(staff_calendar, token)
+            _, staff_calendar.sync_token = self.calendar.changes(token, records, None)  # a new calendar is empty
+            self.session.add(staff_calendar)
+            self.session.commit()
+
+    def share(self, org: Organization, staff: Staff, email: str) -> None:
+        """Both calendars; Google keeps who they are shared with, OnTime does not."""
+        token = self._token(org.id)
+        if staff.calendar is None or token is None:
+            raise NotFound("Календарь мастера не найден, подключите Google Календарь заново")
+        for calendar_id in (staff.calendar.google_calendar_id, staff.calendar.hours_calendar_id):
+            self.calendar.share(token, calendar_id, email)
+
+    def hours_and_busy(
+        self, org_id: int, staff: list[Staff], start: datetime, end: datetime
+    ) -> dict[int, tuple[list[Span], list[Span]]]:
+        """Master id → (working hours, busy time) between `start` and `end`; masters without calendars are left out."""
+        token = self._token(org_id)
+        calendars = [member.calendar for member in staff if member.calendar]
+        if token is None or not calendars:
+            return {}
+        ids = [i for c in calendars for i in (c.hours_calendar_id, c.google_calendar_id)]
+        busy = self.calendar.busy(token, ids, start, end)
+        return {c.staff_id: (busy[c.hours_calendar_id], busy[c.google_calendar_id]) for c in calendars}
+
+    def write(self, record: Record) -> None:
+        calendar, token = record.staff.calendar, self._token(record.staff.organization_id)
+        if calendar is None or token is None:
+            raise NotFound(NOT_CONNECTED)
+        self.calendar.put(token, calendar.google_calendar_id, record.event_id, as_event(record))
+
+    def erase(self, record: Record) -> None:
+        calendar, token = record.staff.calendar, self._token(record.staff.organization_id)
+        if calendar is not None and token is not None:
+            self.calendar.delete(token, calendar.google_calendar_id, record.event_id)
+
+    def on_push(self, channel_id: str) -> None:
+        """Google says a watched calendar changed; pushes of renewed-away channels are ignored."""
+        staff_calendar = self.session.scalar(
+            select(StaffCalendar).filter_by(watch_channel_id=channel_id).with_for_update()
+        )
+        if staff_calendar is not None:
+            self._pull(staff_calendar)
+
+    def poll(self) -> None:
+        """Pulls every calendar: pushes are not guaranteed."""
+        for staff_id in self.session.scalars(select(StaffCalendar.staff_id)).all():
+            staff_calendar = self.session.get_one(StaffCalendar, staff_id, with_for_update=True)
+            try:
+                self._pull(staff_calendar)
+            except Exception:
+                self.session.rollback()
+                log.exception("Calendar of master %s failed to sync", staff_id)
+
+    def renew_watches(self, now: datetime) -> None:
+        expiring = self.session.scalars(
+            select(StaffCalendar).where(
+                (StaffCalendar.watch_expires_at.is_(None)) | (StaffCalendar.watch_expires_at < now + timedelta(days=1))
+            )
+        ).all()
+        for staff_calendar in expiring:
+            if token := self._token(staff_calendar.staff.organization_id):
+                self._watch(staff_calendar, token)
+                self.session.commit()
+
+    def _pull(self, staff_calendar: StaffCalendar) -> None:
+        org_id = staff_calendar.staff.organization_id
+        token = self._token(org_id)
+        if token is None:
+            self.session.rollback()
+            return
+        changes, staff_calendar.sync_token = self.calendar.changes(
+            token, staff_calendar.google_calendar_id, staff_calendar.sync_token
+        )
+        events: list[object] = []
+        for event_id, event in changes.items():
+            if match := RECORD_EVENT.fullmatch(event_id):
+                record = self.session.get(Record, int(match[1]))
+                if record is None or record.staff_id != staff_calendar.staff_id:
+                    continue  # cancelled in OnTime
+                if event is None:
+                    events.append(RecordCancelled(org_id, record.data()))
+                    self.session.delete(record)
+                elif (event.starts_at, event.ends_at) != (record.starts_at, record.ends_at):
+                    events += self._move(org_id, record, event)
+            elif event is not None and event.ends_at > datetime.now(UTC):
+                span = (staff_calendar.staff_id, event.starts_at, event.ends_at)
+                events += [CalendarConflict(org_id, event, record.data()) for record in self._overlapping(span)]
+        self.session.commit()
+        for domain_event in events:
+            self.bus.publish(domain_event)
+
+    def _move(self, org_id: int, record: Record, event: CalendarEvent) -> list[object]:
+        """The record follows its event, unless the new time is another record's: then the event goes back."""
+        try:
+            with self.session.begin_nested():
+                record.starts_at, record.ends_at = event.starts_at, event.ends_at
+                self.session.flush()
+        except IntegrityError as error:
+            if not isinstance(error.orig, ExclusionViolation):
+                raise
+            self.session.refresh(record)
+            self.write(record)
+            span = (record.staff_id, event.starts_at, event.ends_at)
+            return [CalendarConflict(org_id, event, other.data()) for other in self._overlapping(span, record.id)]
+        return [RecordChanged(org_id, record.data())]
+
+    def _overlapping(self, span: tuple[int, datetime, datetime], but: int = 0) -> list[Record]:
+        staff_id, start, end = span
+        query = select(Record).where(
+            Record.staff_id == staff_id, Record.starts_at < end, Record.ends_at > start, Record.id != but
+        )
+        return list(self.session.scalars(query))
+
+    def _watch(self, staff_calendar: StaffCalendar, token: str) -> None:
+        channel_id = str(uuid.uuid4())
+        staff_calendar.watch_expires_at = self.calendar.watch(token, staff_calendar.google_calendar_id, channel_id)
+        staff_calendar.watch_channel_id = channel_id
+
+    def _token(self, org_id: int) -> str | None:
+        """The refresh token of the organization's Google account, None when Google is not connected."""
+        secret = self.credentials.own(org_id, "google")
+        return secret["refresh_token"] if secret else None

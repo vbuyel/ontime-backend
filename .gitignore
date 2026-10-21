@@ -1,11 +1,8 @@
-.DS_Store
 .env
-__pycache__/
-*.py[cod]
 .venv/
-dist/
-*.egg-info/
-.ruff_cache/
-.mypy_cache/
+__pycache__/
 .pytest_cache/
-*.log
+.ruff_cache/
+node_modules/
+dist/
+.DS_Store

@@ -1,0 +1,140 @@
+import re
+import threading
+from hmac import compare_digest
+from typing import Annotated, Any
+
+from cachetools import TTLCache
+from fastapi import APIRouter, Header
+
+from app.api.deps import ClientsDep, CredentialsDep, EngineDep, SessionDep, shared_bot_id, telegram_signers
+from app.config import settings
+from app.domain.booking import ClientData
+from app.domain.entities import Client, Organization
+from app.domain.errors import NotFound, Unauthorized
+from app.domain.events import TelegramMessage
+from app.domain.services.clients import ClientService
+from app.domain.workflows.engine import WorkflowEngine
+
+router = APIRouter(prefix="/telegram")
+
+LINKS: dict[str, tuple[type[Organization | Client], str, str]] = {
+    "o": (Organization, "owner_telegram_chat_id", "Готово! Сюда будут приходить уведомления для владельца."),
+    "c": (Client, "telegram_chat_id", "Готово! Сюда будут приходить уведомления о ваших записях."),
+}
+ASK_PHONE = {
+    "keyboard": [[{"text": "Поделиться номером", "request_contact": True}]],
+    "resize_keyboard": True,
+    "one_time_keyboard": True,
+}
+OFFER_MARKETING = "Хотите получать акции и новости? Отписаться можно в любой момент."
+
+
+def offer_marketing(org_id: int) -> dict[str, Any]:
+    return {"inline_keyboard": [[{"text": "Получать акции и новости", "callback_data": f"subscribe:{org_id}"}]]}
+
+
+# Telegram sends one message at a time, so the AI's chat history is kept here: in memory, for an hour of silence
+HISTORY_TURNS = 20
+chats: TTLCache[tuple[str, int], list[dict[str, str]]] = TTLCache(maxsize=10_000, ttl=60 * 60)
+chats_lock = threading.Lock()
+
+
+def reply(chat_id: int, text: str, markup: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Returned as the webhook response: Telegram then calls the method itself, from the bot the update came to."""
+    return {"method": "sendMessage", "chat_id": chat_id, "text": text} | ({"reply_markup": markup} if markup else {})
+
+
+@router.post("/{bot_id}")
+def webhook(
+    bot_id: str,
+    update: dict[str, Any],
+    session: SessionDep,
+    credentials: CredentialsDep,
+    clients: ClientsDep,
+    engine: EngineDep,
+    secret: Annotated[str, Header(alias="X-Telegram-Bot-Api-Secret-Token")] = "",
+) -> dict[str, Any]:
+    """The shared OnTime bot or a business's own bot. `/start o_<token>` links the owner, `/start c_<token>` a client;
+    otherwise the client shares their phone contact. A linked client is offered marketing messages; «Отписаться» under
+    a marketing message unsubscribes. Any other text goes to the organization's «Входящее сообщение Telegram»
+    workflows."""
+    if shared_bot_id and bot_id == shared_bot_id:
+        org_id, expected = None, settings.telegram_webhook_secret
+    elif found := credentials.find("telegram_bot", bot_id):
+        org_id, expected = found[0], found[1]["webhook_secret"]
+    else:
+        raise NotFound
+    if not expected or not compare_digest(secret, expected):
+        raise Unauthorized
+
+    if query := update.get("callback_query"):
+        answer = {"method": "answerCallbackQuery", "callback_query_id": query["id"]}  # stops the button's spinner
+        action, _, org = query.get("data", "").partition(":")
+        if org.isdigit():
+            match = {"organization_id": int(org), "telegram_chat_id": query["from"]["id"]}
+            if action == "unsubscribe":
+                clients.unsubscribe(**match)
+                answer["text"] = "Вы отписались от рассылки"
+            elif action == "subscribe":
+                clients.consent(**match)
+                answer["text"] = "Готово! Будем присылать акции и новости"
+        return answer
+    message = update.get("message")
+    if not message:
+        return {}
+    chat_id = message["chat"]["id"]
+
+    if contact := message.get("contact"):
+        if contact.get("user_id") != message["from"]["id"]:
+            return reply(chat_id, "Отправьте свой номер кнопкой «Поделиться номером».", ASK_PHONE)
+        phone = "+" + re.sub(r"\D", "", contact["phone_number"])
+        if not re.fullmatch(r"\+[0-9]{11,15}", phone):
+            return reply(chat_id, "Не удалось распознать номер телефона.")
+        name = " ".join(filter(None, [contact["first_name"], contact.get("last_name")]))
+        if clients.link_telegram(org_id, phone, name, chat_id):
+            linked = clients.by_chat(org_id, chat_id)  # on the shared bot: the organization `ask_ai` answers for
+            assert linked is not None
+            return reply(chat_id, f"{LINKS['c'][2]}\n\n{OFFER_MARKETING}", offer_marketing(linked.organization_id))
+        return reply(chat_id, "Записей с этим номером пока нет. После записи отправьте номер ещё раз.")
+
+    text = message.get("text", "")
+    command, _, payload = text.partition(" ")
+    if command != "/start":
+        return ask_ai(bot_id, org_id, chat_id, text, clients, engine)
+    kind, _, token = payload.partition("_")
+    if kind not in LINKS:
+        return reply(chat_id, "Чтобы получать уведомления о записях, поделитесь номером телефона.", ASK_PHONE)
+    entity, chat_field, text = LINKS[kind]
+    data = telegram_signers[kind].loads(token)
+    record = session.get(entity, data[kind]) if data else None
+    if record is None:
+        return reply(chat_id, "Ссылка недействительна. Откройте её заново из OnTime.")
+    setattr(record, chat_field, chat_id)
+    session.commit()
+    if isinstance(record, Client):
+        return reply(chat_id, f"{text}\n\n{OFFER_MARKETING}", offer_marketing(record.organization_id))
+    return reply(chat_id, text)
+
+
+def ask_ai(
+    bot_id: str, org_id: int | None, chat_id: int, text: str, clients: ClientService, engine: WorkflowEngine
+) -> dict[str, Any]:
+    """The shared bot answers for the organization of the chat's latest contact; strangers are asked for a phone."""
+    if not text or text.startswith("/"):
+        return {}
+    client = clients.by_chat(org_id, chat_id)
+    if org_id is None:
+        if client is None:
+            return reply(chat_id, "Чтобы получать уведомления о записях, поделитесь номером телефона.", ASK_PHONE)
+        org_id = client.organization_id
+    key = (bot_id, chat_id)
+    with chats_lock:
+        history = chats.get(key, [])
+    contact = ClientData(client.name, client.phone) if client else None
+    answer = engine.answer(TelegramMessage(org_id, chat_id, history, text, contact))
+    if answer is None:  # no published workflow answers, or its run failed (shown in the owner's executions)
+        return {}
+    turns = [*history, {"role": "user", "content": text}, {"role": "assistant", "content": answer}]
+    with chats_lock:
+        chats[key] = turns[-HISTORY_TURNS:]
+    return reply(chat_id, answer)

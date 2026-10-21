@@ -1,0 +1,195 @@
+# Google OAuth 2.0 web-server flow (https://developers.google.com/identity/protocols/oauth2/web-server):
+#   GET https://accounts.google.com/o/oauth2/v2/auth?client_id&redirect_uri&response_type=code&scope&state
+#       &access_type=offline&prompt=consent  (refresh_token is only returned with offline access; consent forces it
+#       on every connect, not only the first one)
+#   POST https://oauth2.googleapis.com/token (form) grant_type=authorization_code: code, client_id, client_secret,
+#       redirect_uri → {access_token, expires_in, refresh_token, id_token, ...}; grant_type=refresh_token:
+#       refresh_token, client_id, client_secret → {access_token, ...}
+# Scopes: calendar.app.created (create secondary calendars, list, watch and change events on them only;
+# calendar.events cannot create calendars), calendar.acls (acl.insert accepts only it or the full `calendar` scope),
+# calendar.freebusy (freeBusy.query does not accept calendar.app.created) and `openid email`, so the id_token names
+# the account. calendar.acls is a sensitive scope: until Google verifies the
+# app, it shows the «unverified app» screen and is limited to 100 new users. An id_token received directly from the
+# token endpoint over HTTPS needs no signature check (https://developers.google.com/identity/openid-connect/openid-connect).
+#
+# Calendar API v3 (https://developers.google.com/workspace/calendar/api/v3/reference, checked 2026-10-20):
+#   POST calendars {summary, timeZone} → {id}; POST calendars/{id}/acl {role: writer, scope: {type: user, value}}
+#   POST/PUT/DELETE calendars/{id}/events[/{eventId}]: PUT replaces the whole event; a deleted one answers 404 or 410.
+#       POST may set `id` (5–1024 chars of a-v and 0-9, unique per calendar); an unknown id on PUT answers 404.
+#   POST freeBusy {timeMin, timeMax, items: [{id}]} (at most 50 calendars) → {calendars: {id: {busy: [{start, end}],
+#       errors?}}}: opaque events only, overlapping ones merged.
+#   GET calendars/{id}/events: `syncToken` cannot be combined with timeMin/timeMax/q/orderBy/privateExtendedProperty,
+#       so the full sync alone takes timeMin; incremental results always include
+#       deleted events ({id, status: cancelled}); `nextSyncToken` is on the last page only; 410 = token expired,
+#       sync again from scratch. singleEvents=true expands recurring events into instances.
+#   POST calendars/{id}/events/watch {id, type: web_hook, address (HTTPS, valid certificate), token} → {resourceId,
+#       expiration (unix ms)}; default ttl 7 days, no renewal: watch again under a new id, old channels just expire.
+#       Pushes have no body; headers X-Goog-Channel-ID, X-Goog-Channel-Token, X-Goog-Resource-State (sync on
+#       creation, then exists / not_exists). Pushes may be missed, so calendars are also polled.
+from datetime import UTC, date, datetime, time
+from typing import Any
+from urllib.parse import quote, urlencode
+
+import httpx
+import jwt
+from cachetools import TTLCache
+
+from app.domain.clock import MINSK
+from app.domain.errors import CalendarUnavailable, InvalidCredential
+from app.domain.ports import CalendarEvent, CalendarSync, OAuthConnector, Span
+
+AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth"
+TOKEN_URL = "https://oauth2.googleapis.com/token"
+API_URL = "https://www.googleapis.com/calendar/v3"
+SCOPE = " ".join(
+    ["openid", "email"]
+    + [f"https://www.googleapis.com/auth/calendar.{scope}" for scope in ("app.created", "acls", "freebusy")]
+)
+REVOKED = "Google не подтвердил доступ, подключите Google Календарь заново"
+
+
+class GoogleConnector(OAuthConnector):
+    def __init__(self, client_id: str, client_secret: str, redirect_uri: str) -> None:
+        self.client = {"client_id": client_id, "client_secret": client_secret}
+        self.redirect_uri = redirect_uri
+
+    def authorize_url(self, state: str) -> str:
+        params = {
+            "client_id": self.client["client_id"],
+            "redirect_uri": self.redirect_uri,
+            "response_type": "code",
+            "scope": SCOPE,
+            "access_type": "offline",
+            "prompt": "consent",
+            "state": state,
+        }
+        return f"{AUTH_URL}?{urlencode(params)}"
+
+    def connect(self, form: dict[str, Any]) -> tuple[str, dict[str, Any]]:
+        tokens = self._token(
+            {"grant_type": "authorization_code", "code": form["code"], "redirect_uri": self.redirect_uri}
+        )
+        email = jwt.decode(tokens["id_token"], options={"verify_signature": False})["email"]
+        return email, {"refresh_token": tokens["refresh_token"]}
+
+    def test(self, secret: dict[str, Any]) -> None:
+        self.access_token(secret["refresh_token"])
+
+    def access_token(self, refresh_token: str) -> str:
+        return self._token({"grant_type": "refresh_token", "refresh_token": refresh_token})["access_token"]
+
+    def _token(self, form: dict[str, str]) -> dict[str, Any]:
+        try:
+            response = httpx.post(TOKEN_URL, data=self.client | form, timeout=5)
+        except httpx.HTTPError as error:
+            raise CalendarUnavailable from error
+        if response.status_code in (400, 401):  # invalid_grant: access revoked or the code expired
+            raise InvalidCredential(REVOKED)
+        if not response.is_success:
+            raise CalendarUnavailable
+        return response.json()
+
+
+def moment(value: dict[str, str]) -> datetime:
+    """An event's `start`/`end`: `dateTime`, or `date` for all-day events (midnight in Minsk)."""
+    if "dateTime" in value:
+        return datetime.fromisoformat(value["dateTime"])
+    return datetime.combine(date.fromisoformat(value["date"]), time(), MINSK)
+
+
+class GoogleCalendar(CalendarSync):
+    """Access tokens are cached for 50 minutes (Google issues them for an hour)."""
+
+    def __init__(
+        self,
+        connector: GoogleConnector,
+        webhook_url: str,
+        channel_token: str,
+        transport: httpx.BaseTransport | None = None,
+    ) -> None:
+        self.connector = connector
+        self.webhook_url = webhook_url
+        self.channel_token = channel_token
+        self.http = httpx.Client(base_url=API_URL, transport=transport, timeout=10)
+        self.access: TTLCache[str, str] = TTLCache(maxsize=1024, ttl=3000)
+
+    def create_calendar(self, token: str, title: str) -> str:
+        return self._call(token, "POST", "/calendars", json={"summary": title, "timeZone": "Europe/Minsk"})["id"]
+
+    def share(self, token: str, calendar_id: str, email: str) -> None:
+        rule = {"role": "writer", "scope": {"type": "user", "value": email}}
+        self._call(token, "POST", f"/calendars/{quote(calendar_id, safe='')}/acl", json=rule)
+
+    def put(self, token: str, calendar_id: str, event_id: str, event: CalendarEvent) -> None:
+        path = f"/calendars/{quote(calendar_id, safe='')}/events"
+        body = {
+            "summary": event.title,
+            "description": event.description,
+            "start": {"dateTime": event.starts_at.isoformat()},
+            "end": {"dateTime": event.ends_at.isoformat()},
+        }
+        if self._call(token, "PUT", f"{path}/{event_id}", gone=True, json=body) is None:
+            self._call(token, "POST", path, json=body | {"id": event_id})
+
+    def delete(self, token: str, calendar_id: str, event_id: str) -> None:
+        self._call(token, "DELETE", f"/calendars/{quote(calendar_id, safe='')}/events/{event_id}", gone=True)
+
+    def busy(self, token: str, calendar_ids: list[str], start: datetime, end: datetime) -> dict[str, list[Span]]:
+        if not calendar_ids:
+            return {}
+        query = {"timeMin": start.isoformat(), "timeMax": end.isoformat(), "items": [{"id": i} for i in calendar_ids]}
+        calendars = self._call(token, "POST", "/freeBusy", json=query)["calendars"]
+        if any(calendars[i].get("errors") for i in calendar_ids):
+            raise CalendarUnavailable
+        return {
+            i: [(datetime.fromisoformat(b["start"]), datetime.fromisoformat(b["end"])) for b in calendars[i]["busy"]]
+            for i in calendar_ids
+        }
+
+    def changes(
+        self, token: str, calendar_id: str, sync_token: str | None
+    ) -> tuple[dict[str, CalendarEvent | None], str]:
+        path = f"/calendars/{quote(calendar_id, safe='')}/events"
+        query: dict[str, str] = {"singleEvents": "true", "showDeleted": "true", "maxResults": "2500"}
+        if sync_token:
+            query["syncToken"] = sync_token
+        else:
+            query["timeMin"] = datetime.now(UTC).isoformat()
+        changed: dict[str, CalendarEvent | None] = {}
+        page: dict[str, str] = {}
+        while True:
+            data = self._call(token, "GET", path, gone=bool(sync_token), params=query | page)
+            if data is None:  # the sync token expired
+                return self.changes(token, calendar_id, None)
+            for item in data.get("items", []):
+                busy = item["status"] != "cancelled" and item.get("transparency") != "transparent"
+                changed[item["id"]] = (
+                    CalendarEvent(item.get("summary", ""), moment(item["start"]), moment(item["end"])) if busy else None
+                )
+            if "nextSyncToken" in data:
+                return changed, data["nextSyncToken"]
+            page = {"pageToken": data["nextPageToken"]}
+
+    def watch(self, token: str, calendar_id: str, channel_id: str) -> datetime:
+        channel = {"id": channel_id, "type": "web_hook", "address": self.webhook_url, "token": self.channel_token}
+        data = self._call(token, "POST", f"/calendars/{quote(calendar_id, safe='')}/events/watch", json=channel)
+        return datetime.fromtimestamp(int(data["expiration"]) / 1000, UTC)
+
+    def _call(self, token: str, method: str, path: str, gone: bool = False, **kwargs: Any) -> Any:
+        """The response body; None for 404/410 when `gone` is expected."""
+        if token not in self.access:
+            self.access[token] = self.connector.access_token(token)
+        try:
+            response = self.http.request(
+                method, path, headers={"Authorization": f"Bearer {self.access[token]}"}, **kwargs
+            )
+        except httpx.HTTPError as error:
+            raise CalendarUnavailable from error
+        if gone and response.status_code in (404, 410):
+            return None
+        if response.status_code == 401:
+            self.access.pop(token, None)
+            raise InvalidCredential(REVOKED)
+        if not response.is_success:
+            raise CalendarUnavailable
+        return response.json() if response.content else None

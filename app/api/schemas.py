@@ -1,0 +1,297 @@
+from datetime import date, datetime, time
+from decimal import Decimal
+from typing import Any, Literal
+
+from pydantic import AwareDatetime, BaseModel, ConfigDict, EmailStr, Field
+
+
+class SignupIn(BaseModel):
+    org_name: str = Field(min_length=1)
+    unp: str
+    last_name: str = Field(min_length=1)
+    first_name: str = Field(min_length=1)
+    email: EmailStr
+    password: str = Field(min_length=8)
+
+
+class LoginIn(BaseModel):
+    email: EmailStr
+    password: str
+
+
+class ResetRequestIn(BaseModel):
+    email: EmailStr
+
+
+class ResetIn(BaseModel):
+    token: str
+    password: str = Field(min_length=8)
+
+
+class CompanyOut(BaseModel):
+    name: str
+    address: str
+
+
+class OrgOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    name: str
+    slug: str
+    unp: str
+    unp_verified: bool
+    knowledge: str
+    daily_broadcast_limit: int
+
+
+class MeOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    email: str
+    first_name: str
+    last_name: str
+    organization: OrgOut
+
+
+class OrgPatch(BaseModel):
+    name: str | None = Field(None, min_length=1)
+    slug: str | None = Field(None, pattern=r"^[a-z0-9-]{3,40}$")
+    knowledge: str | None = None
+    daily_broadcast_limit: int | None = Field(None, ge=0)
+
+
+class ServiceIn(BaseModel):
+    title: str = Field(min_length=1)
+    duration_min: int = Field(gt=0, multiple_of=5)
+    price: Decimal = Field(ge=0, max_digits=10, decimal_places=2)
+    is_active: bool = True
+
+
+class ServiceOut(ServiceIn):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+
+
+class StaffIn(BaseModel):
+    name: str = Field(min_length=1)
+    is_active: bool = True
+
+
+class StaffOut(StaffIn):
+    """`has_calendar`: OnTime created the master's Google calendars."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    service_ids: list[int]
+    has_calendar: bool
+
+
+class PublicStaffOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    name: str
+
+
+class SlotOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    staff_id: int
+    starts_at: datetime
+
+
+class PublicOrgOut(BaseModel):
+    name: str
+    slug: str
+    services: list[ServiceOut]
+    ai_text: bool
+    ai_voice: bool
+
+
+class BookingIn(BaseModel):
+    service_id: int
+    staff_id: int
+    starts_at: AwareDatetime
+    name: str = Field(min_length=1)
+    phone: str = Field(pattern=r"^\+375[0-9]{9}$")
+    email: EmailStr | None = None
+    marketing: bool = False
+
+
+class WaitlistIn(BaseModel):
+    service_id: int
+    staff_id: int | None = None  # any master
+    date: date
+    time_from: time
+    time_to: time
+    name: str = Field(min_length=1)
+    phone: str = Field(pattern=r"^\+375[0-9]{9}$")
+    email: EmailStr | None = None
+
+
+class TelegramLinkOut(BaseModel):
+    """Offers Telegram notifications to a client who has not linked it yet."""
+
+    telegram_link: str | None
+
+
+class BookedOut(BaseModel):
+    token: str
+
+
+class MoveIn(BaseModel):
+    starts_at: AwareDatetime
+
+
+class PublicBookingOut(BaseModel):
+    """`service_id` and `staff_id` let the page offer other times of the same master."""
+
+    slug: str
+    service: str
+    service_id: int
+    staff: str
+    staff_id: int
+    starts_at: datetime
+    telegram_link: str | None
+
+
+class LinkOut(BaseModel):
+    url: str
+
+
+class UnsubscribedOut(BaseModel):
+    org_name: str
+
+
+class ChatTurn(BaseModel):
+    role: Literal["user", "assistant"]
+    content: str
+
+
+class ChatIn(BaseModel):
+    history: list[ChatTurn]
+    text: str = Field(min_length=1)
+
+
+class ChatOut(BaseModel):
+    reply: str
+    history: list[ChatTurn]
+
+
+class CallbackOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    name: str | None
+    phone: str
+    note: str
+    created_at: datetime
+
+
+class CredentialOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    kind: str
+    external_id: str
+    created_at: datetime
+
+
+class TelegramBotIn(BaseModel):
+    token: str = Field(pattern=r"^[0-9]+:[A-Za-z0-9_-]+$")
+
+
+class SmtpIn(BaseModel):
+    host: str = Field(min_length=1)
+    port: int = Field(587, gt=0, lt=65536)
+    user: str = Field(min_length=1)
+    password: str = Field(min_length=1)
+
+
+CREDENTIAL_FORMS: dict[str, type[BaseModel]] = {"telegram_bot": TelegramBotIn, "smtp": SmtpIn}
+
+
+class NodeOut(BaseModel):
+    key: str
+    title: str
+    kind: str
+    params_schema: dict[str, Any]
+    outputs: list[str]
+    credential: str | None
+
+
+class StepIn(BaseModel):
+    key: str
+    params: dict[str, Any] = {}
+    then: list["StepIn"] | None = None  # only for «Условие»
+
+
+class WorkflowIn(BaseModel):
+    name: str = Field(min_length=1)
+    trigger_key: str
+    trigger_params: dict[str, Any] = {}
+    steps: list[StepIn] = []
+
+
+class VersionOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    trigger_key: str
+    trigger_params: dict[str, Any]
+    steps: list[dict[str, Any]]
+
+
+class WorkflowOut(BaseModel):
+    """`latest.id != published_version_id` means there are unpublished changes."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    name: str
+    template_key: str | None
+    published_version_id: int | None
+    latest: VersionOut
+
+
+class WorkflowRef(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    name: str
+
+
+RunStatus = Literal["waiting", "running", "success", "failed", "skipped"]
+
+
+class RunOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    workflow: WorkflowRef
+    status: RunStatus
+    started_at: datetime
+    finished_at: datetime | None
+    resume_at: datetime | None
+
+
+class RunStepOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    step_path: str
+    attempt: int
+    status: str
+    output: dict[str, Any] | None
+    error: str | None
+    at: datetime
+
+
+class RunDetailOut(RunOut):
+    version: VersionOut  # maps step paths to nodes
+    trigger_data: dict[str, Any]
+    steps: list[RunStepOut]
+
+
+class ShareIn(BaseModel):
+    email: EmailStr

@@ -1,0 +1,369 @@
+from datetime import date, datetime, time
+from decimal import Decimal
+from typing import Any
+
+from sqlalchemy import (
+    CHAR,
+    BigInteger,
+    CheckConstraint,
+    Column,
+    DateTime,
+    ForeignKey,
+    ForeignKeyConstraint,
+    Identity,
+    Index,
+    Integer,
+    LargeBinary,
+    MetaData,
+    Numeric,
+    SmallInteger,
+    Table,
+    Text,
+    UniqueConstraint,
+    column,
+    func,
+    text,
+)
+from sqlalchemy.dialects.postgresql import CITEXT, JSONB, ExcludeConstraint
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
+
+from app.domain.booking import ClientData, RecordData
+
+Day = date  # for columns named `date`, which shadow the type in the class body
+
+
+class Base(DeclarativeBase):
+    metadata = MetaData(
+        naming_convention={
+            "ix": "ix_%(table_name)s_%(column_0_name)s",
+            "uq": "uq_%(table_name)s_%(column_0_name)s",
+            "ck": "ck_%(table_name)s_%(constraint_name)s",
+            "fk": "fk_%(table_name)s_%(column_0_name)s_%(referred_table_name)s",
+            "pk": "pk_%(table_name)s",
+        }
+    )
+    type_annotation_map = {
+        int: BigInteger,
+        str: Text,
+        datetime: DateTime(timezone=True),
+    }
+
+
+class Entity(Base):
+    __abstract__ = True
+
+    id: Mapped[int] = mapped_column(Identity(), primary_key=True)
+
+
+def created_at() -> Mapped[datetime]:
+    return mapped_column(server_default=func.now())
+
+
+class User(Entity):
+    __tablename__ = "users"
+
+    email: Mapped[str] = mapped_column(CITEXT, unique=True)
+    password_hash: Mapped[str]
+    first_name: Mapped[str]
+    last_name: Mapped[str]
+    created_at: Mapped[datetime] = created_at()
+
+    organization: Mapped["Organization"] = relationship(back_populates="owner")
+
+
+class Organization(Entity):
+    __tablename__ = "organizations"
+    __table_args__ = (
+        CheckConstraint("slug ~ '^[a-z0-9-]{3,40}$'", "slug_format"),
+        CheckConstraint("unp ~ '^[0-9]{9}$'", "unp_format"),
+        CheckConstraint("daily_broadcast_limit >= 0", "daily_broadcast_limit_non_negative"),
+    )
+
+    owner_id: Mapped[int] = mapped_column(ForeignKey("users.id"), unique=True)
+    name: Mapped[str]
+    slug: Mapped[str] = mapped_column(unique=True)
+    unp: Mapped[str] = mapped_column(CHAR(9), unique=True)
+    unp_verified: Mapped[bool] = mapped_column(server_default=text("false"))
+    knowledge: Mapped[str] = mapped_column(server_default="")
+    owner_telegram_chat_id: Mapped[int | None]
+    daily_broadcast_limit: Mapped[int] = mapped_column(Integer, server_default=text("300"))
+    created_at: Mapped[datetime] = created_at()
+
+    owner: Mapped[User] = relationship(back_populates="organization")
+
+
+class Credential(Entity):
+    """A connected account; `secret` is Fernet-encrypted JSON that never leaves the backend."""
+
+    __tablename__ = "credentials"
+    __table_args__ = (
+        CheckConstraint("kind IN ('telegram_bot', 'google', 'smtp')", "kind_known"),
+        UniqueConstraint("organization_id", "kind"),
+        UniqueConstraint("kind", "external_id"),  # routes inbound webhooks to the organization
+    )
+
+    organization_id: Mapped[int] = mapped_column(ForeignKey("organizations.id"))
+    kind: Mapped[str]
+    external_id: Mapped[str]
+    secret: Mapped[bytes] = mapped_column(LargeBinary)
+    created_at: Mapped[datetime] = created_at()
+
+
+class Client(Entity):
+    __tablename__ = "clients"
+    __table_args__ = (
+        CheckConstraint(r"phone ~ '^\+[0-9]{11,15}$'", "phone_format"),
+        UniqueConstraint("organization_id", "phone"),
+    )
+
+    organization_id: Mapped[int] = mapped_column(ForeignKey("organizations.id"))
+    phone: Mapped[str]
+    name: Mapped[str]
+    email: Mapped[str | None] = mapped_column(CITEXT)
+    telegram_chat_id: Mapped[int | None]
+    marketing_consent_at: Mapped[datetime | None]
+    unsubscribed_at: Mapped[datetime | None]
+    created_at: Mapped[datetime] = created_at()
+
+
+class Service(Entity):
+    __tablename__ = "services"
+    __table_args__ = (
+        CheckConstraint("duration_min > 0 AND duration_min % 5 = 0", "duration_step"),
+        CheckConstraint("price >= 0", "price_non_negative"),
+    )
+
+    organization_id: Mapped[int] = mapped_column(ForeignKey("organizations.id"))
+    title: Mapped[str]
+    duration_min: Mapped[int] = mapped_column(Integer)
+    price: Mapped[Decimal] = mapped_column(Numeric(10, 2))
+    is_active: Mapped[bool] = mapped_column(server_default=text("true"))
+
+
+staff_services = Table(
+    "staff_services",
+    Base.metadata,
+    Column("staff_id", ForeignKey("staff.id", ondelete="CASCADE"), primary_key=True),
+    Column("service_id", ForeignKey("services.id", ondelete="CASCADE"), primary_key=True),
+)
+
+
+class Staff(Entity):
+    __tablename__ = "staff"
+
+    organization_id: Mapped[int] = mapped_column(ForeignKey("organizations.id"))
+    name: Mapped[str]
+    is_active: Mapped[bool] = mapped_column(server_default=text("true"))
+
+    services: Mapped[list[Service]] = relationship(secondary=staff_services, lazy="selectin")
+    calendar: Mapped["StaffCalendar | None"] = relationship(
+        back_populates="staff", lazy="selectin", cascade="all, delete-orphan", passive_deletes=True
+    )
+
+    @property
+    def service_ids(self) -> list[int]:
+        return [service.id for service in self.services]
+
+    @property
+    def has_calendar(self) -> bool:
+        return self.calendar is not None
+
+
+class StaffCalendar(Base):
+    """The master's two Google calendars: records (with the master's own busy events) and working hours."""
+
+    __tablename__ = "staff_calendars"
+
+    staff_id: Mapped[int] = mapped_column(ForeignKey("staff.id", ondelete="CASCADE"), primary_key=True)
+    google_calendar_id: Mapped[str] = mapped_column(unique=True)
+    hours_calendar_id: Mapped[str] = mapped_column(unique=True)
+    sync_token: Mapped[str | None]
+    watch_channel_id: Mapped[str | None]
+    watch_expires_at: Mapped[datetime | None]
+
+    staff: Mapped[Staff] = relationship(back_populates="calendar")
+
+
+class Record(Entity):
+    """Shown as an event in the master's Google calendar; the exclusion constraint keeps one client per time."""
+
+    __tablename__ = "records"
+    __table_args__ = (
+        CheckConstraint("starts_at < ends_at", "time_order"),
+        ExcludeConstraint(
+            (column("staff_id"), "="),
+            (text("tstzrange(starts_at, ends_at)"), "&&"),
+            using="gist",
+            name="ex_records_staff_overlap",
+        ),
+    )
+
+    staff_id: Mapped[int] = mapped_column(ForeignKey("staff.id"))
+    service_id: Mapped[int] = mapped_column(ForeignKey("services.id"))
+    client_id: Mapped[int] = mapped_column(ForeignKey("clients.id"))
+    starts_at: Mapped[datetime]
+    ends_at: Mapped[datetime]
+    created_at: Mapped[datetime] = created_at()
+
+    staff: Mapped[Staff] = relationship()
+    service: Mapped[Service] = relationship()
+    client: Mapped[Client] = relationship()
+
+    @property
+    def event_id(self) -> str:
+        """The id of its Google event (Google takes ids of a-v and 0-9 from the creator)."""
+        return f"ontime{self.id}"
+
+    def data(self) -> RecordData:
+        client = ClientData(self.client.name, self.client.phone, self.client.email)
+        return RecordData(
+            self.id,
+            self.starts_at,
+            self.ends_at,
+            self.staff_id,
+            self.staff.name,
+            self.service_id,
+            self.service.title,
+            client,
+        )
+
+
+class WaitlistEntry(Entity):
+    __tablename__ = "waitlist_entries"
+    __table_args__ = (CheckConstraint("time_from < time_to", "time_order"),)
+
+    client_id: Mapped[int] = mapped_column(ForeignKey("clients.id"))
+    service_id: Mapped[int] = mapped_column(ForeignKey("services.id", ondelete="CASCADE"))
+    staff_id: Mapped[int | None] = mapped_column(ForeignKey("staff.id", ondelete="CASCADE"))
+    date: Mapped[Day]
+    time_from: Mapped[time]
+    time_to: Mapped[time]
+    created_at: Mapped[datetime] = created_at()
+    closed_at: Mapped[datetime | None]
+
+    client: Mapped[Client] = relationship()
+
+
+class CallbackRequest(Entity):
+    __tablename__ = "callback_requests"
+
+    organization_id: Mapped[int] = mapped_column(ForeignKey("organizations.id"))
+    phone: Mapped[str]
+    name: Mapped[str | None]
+    note: Mapped[str]
+    created_at: Mapped[datetime] = created_at()
+    done_at: Mapped[datetime | None]
+
+
+class AiSession(Entity):
+    __tablename__ = "ai_sessions"
+    __table_args__ = (
+        CheckConstraint("channel IN ('voice', 'phone')", "channel_kind"),
+        CheckConstraint("seconds >= 0", "seconds_non_negative"),
+    )
+
+    organization_id: Mapped[int] = mapped_column(ForeignKey("organizations.id"))
+    channel: Mapped[str]
+    started_at: Mapped[datetime]
+    seconds: Mapped[int] = mapped_column(Integer, server_default=text("0"))
+
+
+class Workflow(Entity):
+    __tablename__ = "workflows"
+    __table_args__ = (
+        UniqueConstraint("organization_id", "template_key"),
+        # the published version must belong to this workflow
+        ForeignKeyConstraint(
+            ["published_version_id", "id"],
+            ["workflow_versions.id", "workflow_versions.workflow_id"],
+            use_alter=True,
+            deferrable=True,
+            initially="DEFERRED",
+        ),
+    )
+
+    organization_id: Mapped[int] = mapped_column(ForeignKey("organizations.id"))
+    name: Mapped[str]
+    template_key: Mapped[str | None]
+    published_version_id: Mapped[int | None]
+    created_at: Mapped[datetime] = created_at()
+
+    organization: Mapped[Organization] = relationship()
+    versions: Mapped[list["WorkflowVersion"]] = relationship(
+        back_populates="workflow",
+        foreign_keys="WorkflowVersion.workflow_id",
+        order_by="WorkflowVersion.id",
+        lazy="selectin",
+        cascade="all, delete-orphan",
+        passive_deletes=True,
+    )
+
+    @property
+    def latest(self) -> "WorkflowVersion":
+        """The draft if there is one, otherwise the published version."""
+        return self.versions[-1]
+
+
+class WorkflowVersion(Entity):
+    """The draft is the newest version newer than the published one."""
+
+    __tablename__ = "workflow_versions"
+    __table_args__ = (UniqueConstraint("id", "workflow_id"),)
+
+    workflow_id: Mapped[int] = mapped_column(ForeignKey("workflows.id", ondelete="CASCADE"))
+    trigger_key: Mapped[str]
+    trigger_params: Mapped[dict[str, Any]] = mapped_column(JSONB, server_default=text("'{}'"))
+    steps: Mapped[list[dict[str, Any]]] = mapped_column(JSONB)
+    created_at: Mapped[datetime] = created_at()
+
+    workflow: Mapped[Workflow] = relationship(back_populates="versions", foreign_keys=[workflow_id])
+
+
+class WorkflowRun(Entity):
+    __tablename__ = "workflow_runs"
+    __table_args__ = (
+        CheckConstraint("status IN ('waiting', 'running', 'success', 'failed', 'skipped')", "status_known"),
+        CheckConstraint("(status = 'waiting') = (resume_at IS NOT NULL)", "waiting_has_resume_at"),
+        CheckConstraint("next_step >= 0", "next_step_non_negative"),
+        UniqueConstraint("workflow_version_id", "dedupe_key"),
+        Index(None, "resume_at", postgresql_where=text("status = 'waiting'")),
+        Index(
+            "ix_workflow_runs_record_id",
+            text("(trigger_data->>'record_id')"),
+            postgresql_where=text("status = 'waiting'"),
+        ),
+    )
+
+    workflow_version_id: Mapped[int] = mapped_column(ForeignKey("workflow_versions.id", ondelete="CASCADE"))
+    trigger_data: Mapped[dict[str, Any]] = mapped_column(JSONB)
+    dedupe_key: Mapped[str | None]
+    status: Mapped[str]
+    next_step: Mapped[int] = mapped_column(Integer, server_default=text("0"))
+    resume_at: Mapped[datetime | None]
+    started_at: Mapped[datetime] = mapped_column(server_default=func.now())
+    finished_at: Mapped[datetime | None]
+
+    version: Mapped[WorkflowVersion] = relationship()
+    steps: Mapped[list["WorkflowRunStep"]] = relationship(
+        order_by=lambda: [WorkflowRunStep.at, WorkflowRunStep.attempt], passive_deletes=True
+    )
+
+    @property
+    def workflow(self) -> Workflow:
+        return self.version.workflow
+
+
+class WorkflowRunStep(Base):
+    __tablename__ = "workflow_run_steps"
+    __table_args__ = (
+        CheckConstraint("status IN ('success', 'failed', 'skipped')", "status_known"),
+        CheckConstraint("attempt >= 1", "attempt_positive"),
+    )
+
+    run_id: Mapped[int] = mapped_column(ForeignKey("workflow_runs.id", ondelete="CASCADE"), primary_key=True)
+    step_path: Mapped[str] = mapped_column(primary_key=True)  # "2" or "1.then.0"
+    attempt: Mapped[int] = mapped_column(SmallInteger, primary_key=True, server_default=text("1"))
+    status: Mapped[str]
+    output: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
+    error: Mapped[str | None]
+    at: Mapped[datetime] = mapped_column(server_default=func.now())
