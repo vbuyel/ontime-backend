@@ -88,8 +88,6 @@ def test_unknown_tool_and_bad_arguments_are_reported_to_the_model(session: Sessi
 def test_web_chat_finds_slots_and_books(
     client: TestClient, session: Session, org: Organization, salon: Salon, chat_llm: FakeLLM
 ) -> None:
-    assert client.get("/api/public/salon").json()["ai_text"] is True
-
     response = client.post("/api/public/salon/assistant/chat", json={"history": [], "text": "Хочу на стрижку"})
 
     assert response.json()["reply"] == "Готово! Вы записаны на стрижку."
@@ -106,17 +104,17 @@ def test_web_chat_finds_slots_and_books(
     assert session.scalars(select(WorkflowRun.status)).all() == ["success"]  # visible in the owner's executions
 
 
-def test_web_chat_needs_a_published_workflow(
+def test_web_chat_without_a_published_workflow_is_answered_by_the_ai_directly(
     client: TestClient, session: Session, org: Organization, chat_llm: FakeLLM
 ) -> None:
     workflows = WorkflowService(session)
     for workflow in workflows.all(org):
         workflows.unpublish(workflow)
+    chat_llm.replies = [LLMReply("Здравствуйте! Чем помочь?", [], {})]
 
-    assert client.get("/api/public/salon").json()["ai_text"] is False
     response = client.post("/api/public/salon/assistant/chat", json={"history": [], "text": "Привет"})
-    assert response.status_code == 503
-    assert chat_llm.conversations == []
+    assert response.json()["reply"] == "Здравствуйте! Чем помочь?"
+    assert session.scalars(select(WorkflowRun)).all() == []
 
 
 def test_telegram_message_is_answered_by_the_ai_with_the_chat_history(

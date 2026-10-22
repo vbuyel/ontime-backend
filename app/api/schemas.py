@@ -106,7 +106,6 @@ class PublicOrgOut(BaseModel):
     name: str
     slug: str
     services: list[ServiceOut]
-    ai_text: bool
     ai_voice: bool
 
 

@@ -5,7 +5,7 @@ import time
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 from starlette.concurrency import run_in_threadpool
 
-from app.api.deps import AssistantDep, EngineDep, SpeechDep, UsageDep
+from app.api.deps import AssistantDep, EngineDep, SpeechDep, UsageDep, WorkflowsDep
 from app.api.routers.public import PublicOrg
 from app.api.schemas import ChatIn, ChatOut, ChatTurn
 from app.domain.errors import AssistantUnavailable, DomainError, QuotaExhausted
@@ -19,9 +19,13 @@ ws_router = APIRouter()
 
 
 @router.post("/{slug}/assistant/chat")
-def chat(body: ChatIn, org: PublicOrg, engine: EngineDep) -> ChatOut:
-    """Answered by the organization's «Сообщение в веб-чате» workflows."""
-    reply = engine.answer(WebChatMessage(org.id, [turn.model_dump() for turn in body.history], body.text))
+def chat(body: ChatIn, org: PublicOrg, engine: EngineDep, workflows: WorkflowsDep, assistant: AssistantDep) -> ChatOut:
+    """Answered by the organization's «Сообщение в веб-чате» workflows; with none published, by the AI directly."""
+    history = [turn.model_dump() for turn in body.history]
+    if workflows.published(org, "web_chat_message"):
+        reply = engine.answer(WebChatMessage(org.id, history, body.text))
+    else:
+        reply = assistant.reply(org, history, body.text)
     if reply is None:
         raise AssistantUnavailable
     turns = [ChatTurn(role="user", content=body.text), ChatTurn(role="assistant", content=reply)]

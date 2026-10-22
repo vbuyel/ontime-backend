@@ -10,7 +10,6 @@ from app.api.deps import (
     SessionDep,
     UsageDep,
     WaitlistDep,
-    WorkflowsDep,
     telegram_link,
     unsubscribe_signer,
 )
@@ -83,12 +82,11 @@ def unsubscribe(token: str, session: SessionDep, clients: ClientsDep) -> Unsubsc
 
 
 @router.get("/{slug}")
-def get_org(org: PublicOrg, bookings: BookingDep, usage: UsageDep, workflows: WorkflowsDep) -> PublicOrgOut:
+def get_org(org: PublicOrg, bookings: BookingDep, usage: UsageDep) -> PublicOrgOut:
     return PublicOrgOut(
         name=org.name,
         slug=org.slug,
         services=[ServiceOut.model_validate(service) for service in bookings.services(org)],
-        ai_text=workflows.published(org, "web_chat_message"),
         ai_voice=usage.remaining_seconds(org) > 0,
     )
 
