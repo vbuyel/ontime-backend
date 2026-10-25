@@ -154,6 +154,19 @@ class PublicBookingOut(BaseModel):
     staff_id: int
     starts_at: datetime
     telegram_link: str | None
+    confirm_by: datetime | None  # set while the organization has not confirmed the record yet
+
+
+class PendingRecordOut(BaseModel):
+    """A new record in the cabinet's «Заявки»."""
+
+    id: int
+    starts_at: datetime
+    confirm_by: datetime
+    service: str
+    staff: str
+    client_name: str
+    client_phone: str
 
 
 class LinkOut(BaseModel):

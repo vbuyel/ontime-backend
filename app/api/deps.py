@@ -17,7 +17,16 @@ from app.adapters.telegram_bot import TelegramBot, TelegramConnector
 from app.adapters.tokens import CompactSigner, ItsDangerousSigner
 from app.config import settings
 from app.domain.entities import Organization, User
-from app.domain.events import CalendarConflict, EventBus, RecordCancelled, RecordChanged, RecordCreated, Tick
+from app.domain.events import (
+    CalendarConflict,
+    EventBus,
+    RecordCancelled,
+    RecordChanged,
+    RecordConfirmed,
+    RecordCreated,
+    RecordDeclined,
+    Tick,
+)
 from app.domain.links import Links
 from app.domain.ports import (
     CalendarSync,
@@ -243,7 +252,8 @@ def sync_calendars(session: Session) -> CalendarSyncService:
     return get_calendar_sync(session, calendar, get_credentials(session, vault, connectors), bus)
 
 
-for event_type in (RecordCreated, RecordChanged, RecordCancelled, CalendarConflict, Tick):
+RECORD_EVENTS = (RecordCreated, RecordChanged, RecordCancelled, RecordConfirmed, RecordDeclined)
+for event_type in (*RECORD_EVENTS, CalendarConflict, Tick):
     bus.subscribe(event_type, run_workflows)
 bus.subscribe(RecordCreated, close_waitlist)
 

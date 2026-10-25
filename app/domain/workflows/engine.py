@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session
 from app.domain.booking import RecordData
 from app.domain.entities import Workflow, WorkflowRun, WorkflowRunStep, WorkflowVersion
 from app.domain.errors import Conflict, DomainError
-from app.domain.events import CalendarConflict, RecordCancelled, Tick
+from app.domain.events import CalendarConflict, RecordCancelled, RecordDeclined, Tick
 from app.domain.workflows.nodes import Fire, RunContext, Skip, Toolbox, Wait, utc_iso
 from app.domain.workflows.registry import REGISTRY, TRIGGERS
 
@@ -90,7 +90,7 @@ class WorkflowEngine:
         """Returns the runs it executed. An event without `org_id` (the `Tick`) concerns every organization."""
         org_id = getattr(event, "org_id", None)
         if isinstance(record := getattr(event, "record", None), RecordData) and not isinstance(event, CalendarConflict):
-            self._skip_outdated(event.org_id, record, isinstance(event, RecordCancelled))
+            self._skip_outdated(event.org_id, record, isinstance(event, RecordCancelled | RecordDeclined))
         keys = [key for key, trigger in TRIGGERS.items() if type(event) in trigger.events]
         query = (
             select(WorkflowVersion)

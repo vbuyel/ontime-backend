@@ -29,3 +29,4 @@ class RecordData:
     service_id: int
     service_title: str
     client: ClientData
+    confirm_by: datetime | None = None  # a record not confirmed yet is declined at this moment

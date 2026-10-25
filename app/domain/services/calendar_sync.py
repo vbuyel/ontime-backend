@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session
 
 from app.domain.entities import Organization, Record, Staff, StaffCalendar
 from app.domain.errors import NotFound
-from app.domain.events import CalendarConflict, EventBus, RecordCancelled, RecordChanged
+from app.domain.events import CalendarConflict, EventBus, RecordCancelled, RecordChanged, RecordDeclined
 from app.domain.ports import CalendarEvent, CalendarSync, Span
 from app.domain.services.credentials import CredentialService
 
@@ -21,15 +21,16 @@ NOT_CONNECTED = "Онлайн-запись пока не подключена"
 
 
 def as_event(record: Record) -> CalendarEvent:
-    client = record.client
-    return CalendarEvent(f"{record.service.title}: {client.name}", record.starts_at, record.ends_at, client.phone)
+    client, mark = record.client, "" if record.confirmed_at else "Заявка · "
+    return CalendarEvent(f"{mark}{record.service.title}: {client.name}", record.starts_at, record.ends_at, client.phone)
 
 
 class CalendarSyncService:
     """Google Calendar is where records live for the owner and masters. Every master has two calendars: «записи»,
     with an event per record and the master's own events, and «рабочие часы», whose events mark when the master
-    works. A record event deleted or moved in Google cancels or moves the record; the master's own event over a
-    record emits CalendarConflict, as does a move onto another record (that move is undone in Google)."""
+    works. A record event deleted or moved in Google cancels (declines, if not confirmed yet) or moves the record; the
+    master's own event over a record emits CalendarConflict, as does a move onto another record (that move is undone
+    in Google). A record not confirmed yet is marked «Заявка» in its event."""
 
     def __init__(self, session: Session, calendar: CalendarSync, credentials: CredentialService, bus: EventBus) -> None:
         self.session = session
@@ -128,7 +129,8 @@ class CalendarSyncService:
                 if record is None or record.staff_id != staff_calendar.staff_id:
                     continue  # cancelled in OnTime
                 if event is None:
-                    events.append(RecordCancelled(org_id, record.data()))
+                    removed = RecordCancelled if record.confirmed_at else RecordDeclined
+                    events.append(removed(org_id, record.data()))
                     self.session.delete(record)
                 elif (event.starts_at, event.ends_at) != (record.starts_at, record.ends_at):
                     events += self._move(org_id, record, event)

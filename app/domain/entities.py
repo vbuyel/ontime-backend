@@ -13,6 +13,7 @@ from sqlalchemy import (
     Identity,
     Index,
     Integer,
+    Interval,
     LargeBinary,
     MetaData,
     Numeric,
@@ -25,7 +26,9 @@ from sqlalchemy import (
     text,
 )
 from sqlalchemy.dialects.postgresql import CITEXT, JSONB, ExcludeConstraint
+from sqlalchemy.ext.hybrid import hybrid_property
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
+from sqlalchemy.sql import ColumnElement
 
 from app.domain.booking import ClientData, RecordData
 
@@ -184,8 +187,12 @@ class StaffCalendar(Base):
     staff: Mapped[Staff] = relationship(back_populates="calendar")
 
 
+CONFIRM_SHARE = 0.9  # of the wait from booking to the visit the owner has to confirm a record
+
+
 class Record(Entity):
-    """Shown as an event in the master's Google calendar; the exclusion constraint keeps one client per time."""
+    """Shown as an event in the master's Google calendar; the exclusion constraint keeps one client per time. A new
+    record holds its time until the owner confirms it (`confirmed_at`) or declines it, by `confirm_by` at the latest."""
 
     __tablename__ = "records"
     __table_args__ = (
@@ -204,10 +211,21 @@ class Record(Entity):
     starts_at: Mapped[datetime]
     ends_at: Mapped[datetime]
     created_at: Mapped[datetime] = created_at()
+    confirmed_at: Mapped[datetime | None]
 
     staff: Mapped[Staff] = relationship()
     service: Mapped[Service] = relationship()
     client: Mapped[Client] = relationship()
+
+    @hybrid_property
+    def confirm_by(self) -> datetime:
+        return self.created_at + (self.starts_at - self.created_at) * CONFIRM_SHARE
+
+    @confirm_by.inplace.expression
+    @classmethod
+    def _confirm_by(cls) -> ColumnElement[datetime]:
+        wait = (cls.starts_at - cls.created_at).self_group().op("*", return_type=Interval)(CONFIRM_SHARE)
+        return cls.created_at + wait
 
     @property
     def event_id(self) -> str:
@@ -225,6 +243,7 @@ class Record(Entity):
             self.service_id,
             self.service.title,
             client,
+            None if self.confirmed_at else self.confirm_by,
         )
 
 

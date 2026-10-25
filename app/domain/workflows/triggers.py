@@ -11,7 +11,9 @@ from app.domain.events import (
     CalendarConflict,
     RecordCancelled,
     RecordChanged,
+    RecordConfirmed,
     RecordCreated,
+    RecordDeclined,
     TelegramMessage,
     Tick,
     WebChatMessage,
@@ -35,14 +37,16 @@ from app.domain.workflows.nodes import (
 
 SAMPLE_CLIENT = ClientData("Анна Тестова", "+375290000000")
 SAMPLE_START = datetime(2026, 1, 15, 12, tzinfo=UTC)
-SAMPLE_RECORD = RecordData(0, SAMPLE_START, SAMPLE_START + timedelta(hours=1), 0, "Мария", 0, "Стрижка", SAMPLE_CLIENT)
+SAMPLE_RECORD = RecordData(
+    0, SAMPLE_START, SAMPLE_START + timedelta(hours=1), 0, "Мария", 0, "Стрижка", SAMPLE_CLIENT, SAMPLE_START
+)
 
 
 class RecordTrigger(TriggerNode):
     outputs = RECORD_OUTPUTS
     sample = record_data(SAMPLE_RECORD)
 
-    def match(self, ctx: RunContext, event: RecordCreated | RecordChanged | RecordCancelled, params: Any) -> list[Fire]:
+    def match(self, ctx: RunContext, event: Any, params: Any) -> list[Fire]:
         return [self.fire(record_data(event.record), event.record, params)]
 
     def fire(self, data: dict[str, Any], record: RecordData, params: Any) -> Fire:
@@ -70,14 +74,29 @@ class RecordCancelledTrigger(RecordTrigger):
     events = (RecordCancelled,)
 
 
+class RecordConfirmedTrigger(RecordTrigger):
+    key = "record_confirmed"
+    title = "Запись подтверждена"
+    events = (RecordConfirmed,)
+
+
+class RecordDeclinedTrigger(RecordTrigger):
+    """The owner declined the record or did not confirm it in time."""
+
+    key = "record_declined"
+    title = "Заявка отклонена"
+    events = (RecordDeclined,)
+
+
 class Hours(BaseModel):
     hours: int = Field(24, ge=1, le=24 * 30, title="Часов")
 
 
 class VisitTimer(RecordTrigger):
-    """A run at a moment relative to the visit. A moved record gets a new run; the engine skips the old one."""
+    """A run at a moment relative to the visit, for confirmed records only. A moved record gets a new run; the engine
+    skips the old one."""
 
-    events = (RecordCreated, RecordChanged)
+    events = (RecordConfirmed, RecordChanged)
     params_schema = Hours
 
     def fire(self, data: dict[str, Any], record: RecordData, params: Hours) -> Fire:
@@ -88,7 +107,7 @@ class VisitTimer(RecordTrigger):
 
     def still_valid(self, ctx: RunContext, data: dict[str, Any]) -> bool:
         record = ctx.session.get(Record, data["record_id"])
-        return record is not None and utc_iso(record.starts_at) == data["starts_at"]
+        return record is not None and record.confirmed_at is not None and utc_iso(record.starts_at) == data["starts_at"]
 
 
 class BeforeVisit(VisitTimer):
@@ -108,15 +127,15 @@ class AfterVisit(VisitTimer):
 
 
 class SlotFreed(TriggerNode):
-    """A cancelled upcoming record: its time is free again for the waitlist."""
+    """A cancelled or declined upcoming record: its time is free again for the waitlist."""
 
     key = "slot_freed"
     title = "Освободилось время"
-    events = (RecordCancelled,)
+    events = (RecordCancelled, RecordDeclined)
     outputs = FREED_OUTPUTS
     sample = freed_data(SAMPLE_RECORD)
 
-    def match(self, ctx: RunContext, event: RecordCancelled, params: Any) -> list[Fire]:
+    def match(self, ctx: RunContext, event: RecordCancelled | RecordDeclined, params: Any) -> list[Fire]:
         record = event.record
         if record.starts_at <= datetime.now(UTC):
             return []

@@ -28,8 +28,38 @@ TEMPLATES = {
         "Новая запись",
         "record_created",
         notice(
-            "Вы записаны: {{service.title}}, {{master.name}}, {{record.date}} в {{record.time}}. "
+            "Заявка принята: {{service.title}}, {{master.name}}, {{record.date}} в {{record.time}}. "
+            "«{{org.name}}» подтвердит её до {{record.confirm_by}}. Отменить или перенести: {{cancel_link}}"
+        ),
+    ),
+    "confirmation_request": Template(
+        "Подтверждение записи",
+        "record_created",
+        [
+            {
+                "key": "request_confirmation",
+                "params": {
+                    "text": "Новая заявка: {{service.title}}, {{master.name}}, {{record.date}} в {{record.time}}. "
+                    "Клиент: {{client.name}}, {{client.phone}}. Подтвердите до {{record.confirm_by}} — "
+                    "иначе заявка закроется сама, а время освободится."
+                },
+            }
+        ],
+    ),
+    "record_confirmed": Template(
+        "Запись подтверждена",
+        "record_confirmed",
+        notice(
+            "Запись подтверждена: {{service.title}}, {{master.name}}, {{record.date}} в {{record.time}}. "
             "Отменить или перенести: {{cancel_link}}"
+        ),
+    ),
+    "record_declined": Template(
+        "Заявка отклонена",
+        "record_declined",
+        notice(
+            "«{{org.name}}» не сможет принять вас {{record.date}} в {{record.time}}. "
+            "Выберите другое время: {{booking_link}}"
         ),
     ),
     "reminder_24h": Template(

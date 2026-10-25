@@ -36,7 +36,12 @@ def events(salon: Salon) -> list[object]:
 def make_record(session: Session, salon: Salon, start: datetime = START, phone: str = "+375291112233") -> Record:
     client = Client(organization_id=salon.master.organization_id, phone=phone, name="Анна")
     record = Record(
-        staff=salon.master, service=salon.service, client=client, starts_at=start, ends_at=start + timedelta(hours=1)
+        staff=salon.master,
+        service=salon.service,
+        client=client,
+        starts_at=start,
+        ends_at=start + timedelta(hours=1),
+        confirmed_at=datetime.now(UTC),
     )
     session.add(record)
     session.flush()

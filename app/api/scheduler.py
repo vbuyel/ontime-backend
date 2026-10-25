@@ -5,13 +5,14 @@ from apscheduler.schedulers.background import BackgroundScheduler
 from sqlalchemy.orm import Session
 
 from app.adapters.db import SessionLocal
-from app.api.deps import bus, get_orgs, get_waitlist, registry, sync_calendars
+from app.api.deps import bus, get_booking, get_orgs, get_waitlist, registry, sync_calendars
 from app.domain.clock import MINSK
 from app.domain.events import Tick
 from app.domain.services.workflows import WorkflowService
 
 JOBS: dict[str, tuple[Callable[[Session], None], dict[str, int | str]]] = {
     "tick": (lambda _: bus.publish(Tick(datetime.now(UTC))), {"minute": "*"}),
+    "expire_records": (lambda s: get_booking(s, sync_calendars(s), bus).expire(datetime.now(UTC)), {"minute": "*"}),
     "renew_watches": (lambda s: sync_calendars(s).renew_watches(datetime.now(UTC)), {"minute": 5}),
     "poll_calendars": (lambda s: sync_calendars(s).poll(), {"minute": "*/5"}),
     "retry_unp": (lambda s: get_orgs(s, registry).retry_unverified(), {"minute": 0}),

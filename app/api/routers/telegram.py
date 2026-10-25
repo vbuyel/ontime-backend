@@ -5,13 +5,23 @@ from typing import Annotated, Any
 
 from cachetools import TTLCache
 from fastapi import APIRouter, Header
+from sqlalchemy.orm import Session
 
-from app.api.deps import ClientsDep, CredentialsDep, EngineDep, SessionDep, shared_bot_id, telegram_signers
+from app.api.deps import (
+    BookingDep,
+    ClientsDep,
+    CredentialsDep,
+    EngineDep,
+    SessionDep,
+    shared_bot_id,
+    telegram_signers,
+)
 from app.config import settings
 from app.domain.booking import ClientData
-from app.domain.entities import Client, Organization
-from app.domain.errors import NotFound, Unauthorized
+from app.domain.entities import Client, Organization, Record
+from app.domain.errors import DomainError, NotFound, Unauthorized
 from app.domain.events import TelegramMessage
+from app.domain.services.booking import BookingService
 from app.domain.services.clients import ClientService
 from app.domain.workflows.engine import WorkflowEngine
 
@@ -52,12 +62,13 @@ def webhook(
     credentials: CredentialsDep,
     clients: ClientsDep,
     engine: EngineDep,
+    bookings: BookingDep,
     secret: Annotated[str, Header(alias="X-Telegram-Bot-Api-Secret-Token")] = "",
 ) -> dict[str, Any]:
     """The shared OnTime bot or a business's own bot. `/start o_<token>` links the owner, `/start c_<token>` a client;
     otherwise the client shares their phone contact. A linked client is offered marketing messages; «Отписаться» under
-    a marketing message unsubscribes. Any other text goes to the organization's «Входящее сообщение Telegram»
-    workflows."""
+    a marketing message unsubscribes; «Подтвердить» and «Отклонить» under a new record decide it. Any other text goes
+    to the organization's «Входящее сообщение Telegram» workflows."""
     if shared_bot_id and bot_id == shared_bot_id:
         org_id, expected = None, settings.telegram_webhook_secret
     elif found := credentials.find("telegram_bot", bot_id):
@@ -69,9 +80,11 @@ def webhook(
 
     if query := update.get("callback_query"):
         answer = {"method": "answerCallbackQuery", "callback_query_id": query["id"]}  # stops the button's spinner
-        action, _, org = query.get("data", "").partition(":")
-        if org.isdigit():
-            match = {"organization_id": int(org), "telegram_chat_id": query["from"]["id"]}
+        action, _, target = query.get("data", "").partition(":")
+        if target.isdigit() and action in DECISIONS:
+            answer["text"] = decide(action, int(target), query["from"]["id"], session, bookings)
+        elif target.isdigit():
+            match = {"organization_id": int(target), "telegram_chat_id": query["from"]["id"]}
             if action == "unsubscribe":
                 clients.unsubscribe(**match)
                 answer["text"] = "Вы отписались от рассылки"
@@ -114,6 +127,24 @@ def webhook(
     if isinstance(record, Client):
         return reply(chat_id, f"{text}\n\n{OFFER_MARKETING}", offer_marketing(record.organization_id))
     return reply(chat_id, text)
+
+
+DECISIONS = {"confirm": "Запись подтверждена", "decline": "Заявка отклонена"}
+
+
+def decide(action: str, record_id: int, chat_id: int, session: Session, bookings: BookingService) -> str:
+    """Only the owner's linked chat decides; the answer is shown under the button."""
+    record = session.get(Record, record_id)
+    if record is None:
+        return "Заявка уже закрыта: клиент отменил её или истёк срок подтверждения"
+    org = session.get_one(Organization, record.staff.organization_id)
+    if org.owner_telegram_chat_id != chat_id:
+        return "Подтверждать заявки может только владелец"
+    try:
+        (bookings.confirm if action == "confirm" else bookings.decline)(org, record_id)
+    except DomainError as error:
+        return str(error)
+    return DECISIONS[action]
 
 
 def ask_ai(

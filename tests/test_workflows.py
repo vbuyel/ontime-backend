@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session
 from app.api.deps import get_bus, links, vault
 from app.domain.booking import ClientData, RecordData
 from app.domain.entities import Client, Credential, Organization, Record, WorkflowRun
-from app.domain.events import EventBus, RecordCancelled, RecordChanged, RecordCreated, Tick
+from app.domain.events import EventBus, RecordCancelled, RecordChanged, RecordConfirmed, RecordCreated, Tick
 from app.domain.ports import Message, Recipient, SenderCredential
 from app.domain.services.credentials import CredentialService
 from app.domain.services.workflows import WorkflowService
@@ -118,7 +118,12 @@ def test_delay_waits_and_resumes_on_tick(
 def stored(session: Session, salon: Salon, start: datetime = START) -> Record:
     client = session.scalars(select(Client).filter_by(phone=IVAN.phone)).one()
     row = Record(
-        staff=salon.master, service=salon.service, client=client, starts_at=start, ends_at=start + timedelta(hours=1)
+        staff=salon.master,
+        service=salon.service,
+        client=client,
+        starts_at=start,
+        ends_at=start + timedelta(hours=1),
+        confirmed_at=datetime.now(UTC),
     )
     session.add(row)
     session.flush()
@@ -141,7 +146,9 @@ def test_a_reminder_is_rechecked_before_it_is_sent(
 ) -> None:
     publish(session, org, "before_visit", [telegram_step("Завтра в {{record.time}}")], hours=24)
     row = stored(session, salon)
-    engine.on_event(RecordCreated(org.id, row.data()))
+    engine.on_event(RecordCreated(org.id, row.data()))  # reminders wait for the owner's confirmation
+    assert runs(session) == []
+    engine.on_event(RecordConfirmed(org.id, row.data()))
     [run] = runs(session)
     assert (run.status, run.resume_at) == ("waiting", START - timedelta(hours=24))
 
@@ -160,7 +167,7 @@ def test_moving_a_record_reschedules_its_reminder_and_cancelling_drops_it(
 ) -> None:
     publish(session, org, "before_visit", [telegram_step("Скоро визит")], hours=2)
     moved = record(start=START + timedelta(days=1))
-    engine.on_event(RecordCreated(org.id, record()))
+    engine.on_event(RecordConfirmed(org.id, record()))
     engine.on_event(RecordChanged(org.id, record()))  # a change that kept the time: nothing new
     engine.on_event(RecordChanged(org.id, moved))
     assert [(run.status, run.resume_at) for run in runs(session)] == [
@@ -243,8 +250,8 @@ def test_a_draft_edit_does_not_change_the_published_behaviour(
 def test_a_booking_fires_the_templates(
     owner: TestClient, session: Session, org: Organization, salon: Salon, email: FakeNotifier, telegram: FakeNotifier
 ) -> None:
-    """Acceptance: the installed templates send «Новая запись» from the business's own bot and by email, and
-    schedule the reminders."""
+    """Acceptance: the installed templates tell the client the request is awaiting confirmation (from the business's
+    own bot and by email), ask the owner to confirm it, and schedule the reminders once the owner does."""
     WorkflowService(session).install_templates(org)
     bot = {"token": "777:x", "webhook_secret": "w"}
     session.add(Credential(organization_id=org.id, kind="telegram_bot", external_id="777", secret=vault.seal(bot)))
@@ -252,20 +259,28 @@ def test_a_booking_fires_the_templates(
     session.flush()
     salon.work(START - timedelta(hours=2), START + timedelta(hours=6))
     bus = EventBus()
-    bus.subscribe(RecordCreated, make_engine(session, email, telegram).on_event)
+    for event_type in (RecordCreated, RecordConfirmed):
+        bus.subscribe(event_type, make_engine(session, email, telegram).on_event)
     app.dependency_overrides[get_bus] = lambda: bus
 
     body = {"service_id": salon.service.id, "staff_id": salon.master.id, "starts_at": START.isoformat()}
     contacts = {"name": IVAN.name, "phone": IVAN.phone, "email": IVAN.email}
     assert owner.post("/api/public/salon/bookings", json=body | contacts).status_code == 201
 
-    assert texts(telegram)[0].startswith("Вы записаны: Стрижка, Оксана, 15 января в 12:00.")
+    assert texts(telegram)[0].startswith("Заявка принята: Стрижка, Оксана, 15 января в 12:00. «Салон» подтвердит")
     assert telegram.senders == [bot]
-    [(recipient, letter)] = email.sent
+    (recipient, letter), (to_owner, request) = email.sent
     assert (recipient.email, letter.text, letter.reply_to) == (IVAN.email, texts(telegram)[0], org.owner.email)
+    assert to_owner.email == org.owner.email  # the owner has not linked Telegram
+    assert request.text.startswith("Новая заявка: Стрижка, Оксана, 15 января в 12:00. Клиент: Иван, +375291112233.")
+    assert request.text.endswith("Подтвердить или отклонить: http://localhost:8080/app/requests")
     assert letter.subject == "Ваша запись в «Салон»"
+    [pending] = owner.get("/api/records/pending").json()
+    assert owner.post(f"/api/records/{pending['id']}/confirm").status_code == 204
+    assert texts(telegram)[1].startswith("Запись подтверждена: Стрижка, Оксана, 15 января в 12:00.")
     executions = {run["workflow"]["name"]: run for run in owner.get("/api/executions").json()}
     assert executions["Новая запись"]["status"] == "success"
+    assert executions["Подтверждение записи"]["status"] == "success"
     assert executions["Напоминание за 24 ч"]["resume_at"] == "2030-01-14T09:00:00Z"
     assert executions["Напоминание за 2 ч"]["resume_at"] == "2030-01-15T07:00:00Z"
     unpublished = {w["name"] for w in owner.get("/api/workflows").json() if not w["published_version_id"]}

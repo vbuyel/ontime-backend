@@ -17,6 +17,10 @@ class Links:
         query = f"?{urlencode(prefill)}" if prefill else ""
         return f"{self.base_url}/b/{org.slug}{query}"
 
+    def requests(self) -> str:
+        """The cabinet page where the owner confirms new records."""
+        return f"{self.base_url}/app/requests"
+
     def record(self, org: Organization, record_id: int) -> str:
         return self.record_page(self.record_token(org.id, record_id))
 

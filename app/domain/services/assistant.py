@@ -104,7 +104,8 @@ PROMPT = """Ты — виртуальный администратор «{name}�
 к +375 и 9 цифрам. Не называй клиенту формат номера и не показывай шаблоны.
 - Перед записью узнай имя и телефон, повтори услугу, мастера, дату и время и спроси согласие \
 на обработку персональных данных. Записывай (book) только после «да».
-- После записи дай клиенту ссылку link: по ней запись можно отменить или перенести.
+- После записи скажи, что «{name}» подтвердит заявку до confirm_by и пришлёт уведомление, и дай ссылку link: \
+по ней запись можно отменить или перенести.
 - Нет подходящего времени — предложи лист ожидания (join_waitlist).
 - Не можешь помочь — предложи обратный звонок администратора (request_callback)."""
 
@@ -157,7 +158,9 @@ class AssistantTools:
         token = self.bookings.book(
             org, args.service_id, args.staff_id, args.starts_at, ClientData(args.name, args.phone)
         )
-        return {"status": "booked", "link": self.links.record_page(token)}
+        record = self.bookings.get(token).record
+        confirm_by = format_datetime(record.confirm_by, SPOKEN, tzinfo=MINSK, locale="ru")
+        return {"status": "awaiting_confirmation", "confirm_by": confirm_by, "link": self.links.record_page(token)}
 
     def join_waitlist(self, org: Organization, args: JoinWaitlist) -> dict[str, Any]:
         today = datetime.now(UTC).astimezone(MINSK).date()

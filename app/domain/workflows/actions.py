@@ -5,7 +5,7 @@ from pydantic import BaseModel, Field
 
 from app.domain.booking import ClientData
 from app.domain.clock import MINSK
-from app.domain.entities import Client
+from app.domain.entities import Client, Record
 from app.domain.ports import Message, Recipient
 from app.domain.services.clients import ClientService
 from app.domain.services.waitlist import WaitlistService
@@ -98,6 +98,31 @@ class NotifyOwner(Node):
             ctx.toolbox.telegram.send(None, Recipient(telegram_chat_id=ctx.org.owner_telegram_chat_id), message)
         else:
             ctx.toolbox.email.send(None, Recipient(email=ctx.org.owner.email), message)
+        return {}
+
+
+class RequestConfirmation(Node):
+    """Asks the owner to confirm the run's record: «Подтвердить» and «Отклонить» buttons in the owner's Telegram once it
+    is linked, otherwise an email with the link to the cabinet's «Заявки»."""
+
+    key = "request_confirmation"
+    title = "Запросить подтверждение"
+    kind = "action"
+    params_schema = Text
+
+    def run(self, ctx: RunContext, params: Text) -> dict[str, Any] | Skip:
+        record_id = ctx.value("record_id")
+        record = ctx.session.get(Record, record_id) if record_id else None
+        if not ctx.test and (record is None or record.confirmed_at is not None):
+            return Skip("Работает только с новой записью, которая ждёт подтверждения")
+        text, title = ctx.render(params.text), f"OnTime: {ctx.org.name}"
+        if ctx.org.owner_telegram_chat_id:
+            buttons = [("Подтвердить", f"confirm:{record_id}"), ("Отклонить", f"decline:{record_id}")]
+            recipient = Recipient(telegram_chat_id=ctx.org.owner_telegram_chat_id)
+            ctx.toolbox.telegram.send(None, recipient, Message(title, text, buttons))
+        else:
+            letter = Message(title, f"{text}\n\nПодтвердить или отклонить: {ctx.toolbox.links.requests()}")
+            ctx.toolbox.email.send(None, Recipient(email=ctx.org.owner.email), letter)
         return {}
 
 

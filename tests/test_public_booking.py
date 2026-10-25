@@ -50,7 +50,7 @@ def test_book_move_and_cancel_show_in_google(
     token = book(client, salon, NOON)["token"]
     record = session.scalars(select(Record)).one()
     assert salon.records == {
-        record.event_id: CalendarEvent("Стрижка: Анна", NOON, NOON + timedelta(hours=1), ANNA["phone"])
+        record.event_id: CalendarEvent("Заявка · Стрижка: Анна", NOON, NOON + timedelta(hours=1), ANNA["phone"])
     }
     assert session.scalar(select(Client.name).filter_by(organization_id=org.id, phone=ANNA["phone"])) == "Анна"
     booking = client.get(f"/api/public/bookings/{token}").json()

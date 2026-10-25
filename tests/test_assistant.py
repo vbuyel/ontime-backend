@@ -96,7 +96,8 @@ def test_web_chat_finds_slots_and_books(
         "вторник, 15 января 2030 года, 12:00",
         "вторник, 15 января 2030 года, 14:00",
     ]
-    assert booked["status"] == "booked" and booked["link"].startswith(f"{settings.public_base_url}/c/")
+    assert booked["status"] == "awaiting_confirmation" and booked["link"].startswith(f"{settings.public_base_url}/c/")
+    assert " года, " in booked["confirm_by"]  # said aloud, like the slots
     record = session.scalars(select(Record)).one()
     assert (record.starts_at, record.client.phone, record.client.name) == (NOON, ANNA["phone"], "Анна")
     assert list(salon.records) == [record.event_id]

@@ -164,6 +164,7 @@ RECORD_OUTPUTS = [
     "client.email",
     "record.date",
     "record.time",
+    "record.confirm_by",
     "service.title",
     "master.name",
     "cancel_link",
@@ -195,11 +196,17 @@ def utc_iso(moment: datetime) -> str:
     return moment.astimezone(UTC).isoformat()
 
 
+def moment(at: datetime) -> str:
+    local = at.astimezone(MINSK)
+    return f"{format_date(local, 'd MMMM', locale='ru')} в {local:%H:%M}"
+
+
 def shown(record: RecordData) -> dict[str, Any]:
-    """The record's variables as client messages show them."""
+    """The record's variables as client messages show them; `confirm_by` only while the record awaits the owner."""
     local = record.starts_at.astimezone(MINSK)
+    confirm_by = {"confirm_by": moment(record.confirm_by)} if record.confirm_by else {}
     return {
-        "record": {"date": format_date(local, "d MMMM", locale="ru"), "time": local.strftime("%H:%M")},
+        "record": {"date": format_date(local, "d MMMM", locale="ru"), "time": local.strftime("%H:%M")} | confirm_by,
         "service": {"title": record.service_title},
         "master": {"name": record.staff_name},
     }

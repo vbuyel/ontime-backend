@@ -46,6 +46,21 @@ class RecordCancelled:
 
 
 @dataclass(frozen=True)
+class RecordConfirmed:
+    org_id: int
+    record: RecordData
+
+
+@dataclass(frozen=True)
+class RecordDeclined:
+    """The owner declined a new record or let `confirm_by` pass (`expired`); the record is gone."""
+
+    org_id: int
+    record: RecordData
+    expired: bool = False
+
+
+@dataclass(frozen=True)
 class CalendarConflict:
     """A master's own Google event (or a record moved in Google) overlaps a record; the record is kept."""
 

@@ -1,21 +1,25 @@
+import logging
 from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
 
 from psycopg.errors import ExclusionViolation
+from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from app.domain.booking import ClientData, Slot
+from app.domain.booking import ClientData, RecordData, Slot
 from app.domain.clock import MINSK
 from app.domain.entities import Organization, Record, Service, Staff
-from app.domain.errors import DomainError, NotFound, SlotTaken
-from app.domain.events import EventBus, RecordCancelled, RecordChanged, RecordCreated
+from app.domain.errors import Conflict, DomainError, NotFound, SlotTaken
+from app.domain.events import EventBus, RecordCancelled, RecordChanged, RecordConfirmed, RecordCreated, RecordDeclined
 from app.domain.links import Links
 from app.domain.ports import Span
 from app.domain.services.calendar_sync import CalendarSyncService
 from app.domain.services.catalog import CatalogService
 from app.domain.services.clients import ClientService
+
+log = logging.getLogger(__name__)
 
 STEP = timedelta(minutes=15)
 
@@ -58,7 +62,9 @@ class Booking:
 class BookingService:
     """The `/b/:slug` wizard, the `/c/:token` page and the AI administrator. Free time is a master's working hours
     minus everything busy in their Google calendar; the database refuses a second record over the same time, so of two
-    clients booking it at once only the first gets it. A record is reached only through its signed link."""
+    clients booking it at once only the first gets it. A record is reached only through its signed link. A new record
+    waits for the owner: confirmed, declined, or declined by itself once `confirm_by` passes; it holds its time till
+    then."""
 
     def __init__(
         self,
@@ -132,13 +138,36 @@ class BookingService:
 
     def cancel(self, token: str) -> None:
         booking = self._upcoming(token)
-        record = booking.record
-        data = record.data()
-        self.session.delete(record)
-        self.session.flush()
-        self.calendars.erase(record)
-        self.session.commit()
-        self.bus.publish(RecordCancelled(booking.org.id, data))
+        self.bus.publish(RecordCancelled(booking.org.id, self._remove(booking.record)))
+
+    def pending(self, org: Organization) -> list[Record]:
+        query = (
+            select(Record)
+            .join(Staff)
+            .where(Staff.organization_id == org.id, Record.confirmed_at.is_(None))
+            .order_by(Record.starts_at)
+        )
+        return list(self.session.scalars(query))
+
+    def confirm(self, org: Organization, record_id: int) -> None:
+        record = self._pending(org, record_id)
+        record.confirmed_at = datetime.now(UTC)
+        self._save(record)  # the event loses its «Заявка» mark
+        self.bus.publish(RecordConfirmed(org.id, record.data()))
+
+    def decline(self, org: Organization, record_id: int) -> None:
+        self.bus.publish(RecordDeclined(org.id, self._remove(self._pending(org, record_id))))
+
+    def expire(self, now: datetime) -> None:
+        """Declines every record whose owner let `confirm_by` pass; run every minute."""
+        due = select(Record).where(Record.confirmed_at.is_(None), Record.confirm_by <= now)
+        for record in self.session.scalars(due).all():
+            org_id = record.staff.organization_id
+            try:
+                self.bus.publish(RecordDeclined(org_id, self._remove(record), expired=True))
+            except DomainError:  # Google is down: the next run retries
+                self.session.rollback()
+                log.exception("Record %s failed to expire", record.id)
 
     def move(self, token: str, starts_at: datetime) -> Booking:
         """To another time with the same master."""
@@ -165,6 +194,22 @@ class BookingService:
             self.session.rollback()
             raise
         self.session.commit()
+
+    def _remove(self, record: Record) -> RecordData:
+        data = record.data()
+        self.session.delete(record)
+        self.session.flush()
+        self.calendars.erase(record)
+        self.session.commit()
+        return data
+
+    def _pending(self, org: Organization, record_id: int) -> Record:
+        record = self.session.get(Record, record_id)
+        if record is None or record.staff.organization_id != org.id:
+            raise NotFound("Заявка уже закрыта: клиент отменил её или истёк срок подтверждения")
+        if record.confirmed_at is not None:
+            raise Conflict("Запись уже подтверждена")
+        return record
 
     def _upcoming(self, token: str) -> Booking:
         booking = self.get(token)
