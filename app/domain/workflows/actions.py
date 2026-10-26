@@ -88,7 +88,7 @@ class NotifyOwner(Node):
     """To the owner's Telegram (linked on the shared OnTime bot) once it is linked, otherwise to the owner's email."""
 
     key = "notify_owner"
-    title = "Уведомить владельца"
+    title = "Написать Вам (владельцу)"
     kind = "action"
     params_schema = Text
 
@@ -131,7 +131,7 @@ class NotifyWaitlist(Node):
     otherwise by email. Only the first of them gets it."""
 
     key = "notify_waitlist"
-    title = "Уведомить лист ожидания"
+    title = "Пригласить из листа ожидания"
     kind = "action"
     params_schema = Letter
 
