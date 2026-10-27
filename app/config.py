@@ -31,6 +31,8 @@ class Settings(BaseSettings):
     whisper_model: str = "small"
 
     run_scheduler: bool = False
+    # local testing: Google is replaced by app.adapters.dev_google, so GOOGLE_* may stay empty
+    development_mode: bool = False
 
 
 settings = Settings()

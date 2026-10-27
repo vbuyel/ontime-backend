@@ -7,6 +7,7 @@ from fastapi import Cookie, Depends
 from sqlalchemy.orm import Session
 
 from app.adapters.db import SessionLocal, get_session
+from app.adapters.dev_google import DevCalendar, DevGoogleConnector
 from app.adapters.email_smtp import SmtpConnector, SmtpNotifier
 from app.adapters.fernet_vault import FernetVault
 from app.adapters.google_calendar import GoogleCalendar, GoogleConnector
@@ -74,12 +75,14 @@ telegram_signers = {
 
 bus = EventBus()
 vault = FernetVault(settings.credentials_key)
-google = GoogleConnector(
-    settings.google_client_id,
-    settings.google_client_secret,
-    f"{settings.public_base_url}/api/integrations/google/callback",
-)
-calendar = GoogleCalendar(google, f"{settings.public_base_url}/api/webhooks/google", settings.google_webhook_secret)
+google_callback = f"{settings.public_base_url}/api/integrations/google/callback"
+google: OAuthConnector
+calendar: CalendarSync
+if settings.development_mode:
+    google, calendar = DevGoogleConnector(google_callback), DevCalendar()
+else:
+    google = GoogleConnector(settings.google_client_id, settings.google_client_secret, google_callback)
+    calendar = GoogleCalendar(google, f"{settings.public_base_url}/api/webhooks/google", settings.google_webhook_secret)
 connectors: dict[str, CredentialConnector] = {
     "telegram_bot": TelegramConnector(f"{settings.public_base_url}/api/telegram"),
     "google": google,
