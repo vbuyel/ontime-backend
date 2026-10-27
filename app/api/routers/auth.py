@@ -1,7 +1,16 @@
 from fastapi import APIRouter, Response, status
 
 from app.api.deps import SESSION_COOKIE, AuthDep, CurrentUser, OrgsDep
-from app.api.schemas import CompanyOut, LoginIn, MeOut, ResetIn, ResetRequestIn, SignupIn
+from app.api.schemas import (
+    ChangeConfirmIn,
+    ChangeRequestIn,
+    CompanyOut,
+    LoginIn,
+    MeOut,
+    ResetIn,
+    ResetRequestIn,
+    SignupIn,
+)
 from app.config import settings
 from app.domain.entities import User
 
@@ -53,3 +62,13 @@ def reset_request(body: ResetRequestIn, auth: AuthDep) -> None:
 @router.post("/auth/reset", status_code=status.HTTP_204_NO_CONTENT)
 def reset(body: ResetIn, auth: AuthDep) -> None:
     auth.reset(body.token, body.password)
+
+
+@router.post("/auth/change-request", status_code=status.HTTP_204_NO_CONTENT)
+def change_request(body: ChangeRequestIn, user: CurrentUser, auth: AuthDep) -> None:
+    auth.request_change(user, body.current_password, body.email, body.password)
+
+
+@router.post("/auth/change", status_code=status.HTTP_204_NO_CONTENT)
+def change(body: ChangeConfirmIn, auth: AuthDep) -> None:
+    auth.confirm_change(body.token)

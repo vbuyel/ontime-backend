@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session
 from app.domain.entities import Organization, User
 from app.domain.errors import Conflict, DomainError, NotFound, RegistryUnavailable, UnpNotFound
 from app.domain.ports import CompanyInfo, CompanyRegistry
-from app.domain.services.auth import AuthService
+from app.domain.services.auth import EMAIL_TAKEN, AuthService
 from app.domain.services.workflows import WorkflowService
 
 log = logging.getLogger(__name__)
@@ -38,7 +38,7 @@ class OrganizationService:
 
     def signup(self, org_name: str, unp: str, last_name: str, first_name: str, email: str, password: str) -> User:
         if self.session.scalar(select(User.id).filter_by(email=email)):
-            raise Conflict("Пользователь с таким email уже зарегистрирован")
+            raise Conflict(EMAIL_TAKEN)
         if self.session.scalar(select(Organization.id).filter_by(unp=unp)):
             raise Conflict("Организация с таким УНП уже зарегистрирована")
         try:

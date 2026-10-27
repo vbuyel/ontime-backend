@@ -3,23 +3,32 @@ from datetime import UTC, datetime, timedelta
 import bcrypt
 import jwt
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.domain.entities import User
-from app.domain.errors import DomainError, Unauthorized
+from app.domain.errors import Conflict, DomainError, Unauthorized
 from app.domain.ports import Message, Notifier, Recipient, TokenSigner
 
 SESSION_TTL = timedelta(days=7)
 RESET_TTL_SECONDS = 3600
+EMAIL_TAKEN = "Пользователь с таким email уже зарегистрирован"
 
 
 class AuthService:
     def __init__(
-        self, session: Session, notifier: Notifier, reset_signer: TokenSigner, jwt_secret: str, base_url: str
+        self,
+        session: Session,
+        notifier: Notifier,
+        reset_signer: TokenSigner,
+        change_signer: TokenSigner,
+        jwt_secret: str,
+        base_url: str,
     ) -> None:
         self.session = session
         self.notifier = notifier
         self.reset_signer = reset_signer
+        self.change_signer = change_signer
         self.jwt_secret = jwt_secret
         self.base_url = base_url
 
@@ -75,3 +84,48 @@ class AuthService:
             raise DomainError("Ссылка недействительна или устарела")
         user.password_hash = self.hash_password(password)
         self.session.commit()
+
+    def request_change(self, user: User, current_password: str, email: str | None, password: str | None) -> None:
+        """Mails a confirmation link to the current address; nothing changes until it is opened."""
+        if not self._password_matches(current_password, user.password_hash):
+            raise DomainError("Неверный текущий пароль")
+        email = email if email and email.lower() != user.email.lower() else None
+        if not email and not password:
+            raise DomainError("Укажите новый email или новый пароль")
+        if email and self._by_email(email):
+            raise Conflict(EMAIL_TAKEN)
+        # the old email and hash make the link single-use: once applied, they no longer match
+        payload = {"u": user.id, "email": user.email, "hash": user.password_hash}
+        changes = []
+        if email:
+            payload["new_email"] = email
+            changes.append(f"email будет изменён на {email}")
+        if password:
+            payload["new_hash"] = self.hash_password(password)
+            changes.append("пароль будет изменён")
+        link = f"{self.base_url}/confirm-change?token={self.change_signer.dumps(payload)}"
+        self.notifier.send(
+            None,
+            Recipient(email=user.email),
+            Message(
+                subject="Подтвердите изменение данных входа OnTime",
+                text=(
+                    f"В настройках OnTime запрошено изменение данных входа: {', '.join(changes)}. "
+                    f"Чтобы подтвердить, перейдите по ссылке (действует 1 час): {link}\n"
+                    "Если это были не вы, не переходите по ссылке и смените пароль."
+                ),
+            ),
+        )
+
+    def confirm_change(self, token: str) -> None:
+        payload = self.change_signer.loads(token, max_age=RESET_TTL_SECONDS)
+        user = payload and self.session.get(User, payload["u"])
+        if not user or (user.email, user.password_hash) != (payload["email"], payload["hash"]):
+            raise DomainError("Ссылка недействительна или устарела")
+        user.email = payload.get("new_email", user.email)
+        user.password_hash = payload.get("new_hash", user.password_hash)
+        try:
+            self.session.commit()
+        except IntegrityError as error:
+            self.session.rollback()
+            raise Conflict(EMAIL_TAKEN) from error

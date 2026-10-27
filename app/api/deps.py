@@ -15,7 +15,7 @@ from app.adapters.llm_openai_compat import OpenAICompatLLM
 from app.adapters.nalog_registry import NalogRegistry
 from app.adapters.speech import EdgeTTS, WhisperSTT
 from app.adapters.telegram_bot import TelegramBot, TelegramConnector
-from app.adapters.tokens import CompactSigner, ItsDangerousSigner
+from app.adapters.tokens import CompactSigner, ItsDangerousSigner, SealedSigner
 from app.config import settings
 from app.domain.entities import Organization, User
 from app.domain.events import (
@@ -65,6 +65,7 @@ telegram = TelegramBot(settings.shared_bot_token)
 shared_bot_id = settings.shared_bot_token.partition(":")[0]
 llm = OpenAICompatLLM(settings.llm_base_url, settings.llm_api_key, settings.llm_model)
 reset_signer = ItsDangerousSigner(settings.token_secret, salt="password-reset")
+change_signer = SealedSigner(settings.token_secret, salt="login-change")
 google_state_signer = ItsDangerousSigner(settings.token_secret, salt="google-oauth")
 unsubscribe_signer = ItsDangerousSigner(settings.token_secret, salt="unsubscribe")
 links = Links(settings.public_base_url, ItsDangerousSigner(settings.token_secret, salt="record"), unsubscribe_signer)
@@ -161,7 +162,7 @@ SessionDep = Annotated[Session, Depends(get_session)]
 
 
 def get_auth(session: SessionDep, notifier: Annotated[Notifier, Depends(get_email)]) -> AuthService:
-    return AuthService(session, notifier, reset_signer, settings.jwt_secret, settings.public_base_url)
+    return AuthService(session, notifier, reset_signer, change_signer, settings.jwt_secret, settings.public_base_url)
 
 
 def get_workflows(session: SessionDep) -> WorkflowService:

@@ -28,6 +28,16 @@ class ResetIn(BaseModel):
     password: str = Field(min_length=8)
 
 
+class ChangeRequestIn(BaseModel):
+    current_password: str
+    email: EmailStr | None = None
+    password: str | None = Field(None, min_length=8)
+
+
+class ChangeConfirmIn(BaseModel):
+    token: str
+
+
 class CompanyOut(BaseModel):
     name: str
     address: str
