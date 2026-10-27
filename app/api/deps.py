@@ -40,6 +40,7 @@ from app.domain.ports import (
     SpeechToText,
     TextToSpeech,
 )
+from app.domain.services.analytics import AnalyticsService
 from app.domain.services.assistant import AssistantAgent
 from app.domain.services.auth import AuthService
 from app.domain.services.booking import BookingService
@@ -204,6 +205,10 @@ def get_calendar_sync(
 CalendarSyncDep = Annotated[CalendarSyncService, Depends(get_calendar_sync)]
 
 
+def get_analytics(session: SessionDep, calendars: CalendarSyncDep) -> AnalyticsService:
+    return AnalyticsService(session, calendars)
+
+
 def get_booking(
     session: SessionDep, calendars: CalendarSyncDep, bus: Annotated[EventBus, Depends(get_bus)]
 ) -> BookingService:
@@ -271,6 +276,7 @@ AssistantDep = Annotated[AssistantAgent, Depends(get_assistant)]
 GoogleDep = Annotated[OAuthConnector, Depends(get_google)]
 BookingDep = Annotated[BookingService, Depends(get_booking)]
 CatalogDep = Annotated[CatalogService, Depends(get_catalog)]
+AnalyticsDep = Annotated[AnalyticsService, Depends(get_analytics)]
 WaitlistDep = Annotated[WaitlistService, Depends(get_waitlist)]
 SpeechDep = Annotated[Callable[[], tuple[SpeechToText, TextToSpeech]], Depends(get_speech)]
 

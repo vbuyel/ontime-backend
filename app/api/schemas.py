@@ -317,3 +317,26 @@ class RunDetailOut(RunOut):
 
 class ShareIn(BaseModel):
     email: EmailStr
+
+
+class MasterLoadOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    staff_id: int
+    name: str
+    records: int
+    booked_min: int
+    working_min: int | None
+    load: int | None
+
+
+class AnalyticsOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    starts_at: datetime
+    ends_at: datetime
+    records: int
+    revenue: Decimal
+    new_clients: int
+    load: int | None
+    staff: list[MasterLoadOut]
