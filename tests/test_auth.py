@@ -62,3 +62,36 @@ def test_password_reset(client: TestClient, email: FakeNotifier) -> None:
     assert client.post("/api/auth/reset", json={"token": token + "x", "password": "новый-пароль"}).status_code == 400
     assert client.post("/api/auth/reset", json={"token": token, "password": "новый-пароль"}).is_success
     assert client.post("/api/auth/login", json={"email": SIGNUP["email"], "password": "новый-пароль"}).is_success
+
+
+def change_link(client: TestClient, mailbox: FakeNotifier, **body: str) -> str:
+    assert client.post("/api/auth/change-request", json=body).status_code == 204
+    return mailbox.sent[-1][1].text.split("token=")[1].split()[0]
+
+
+def test_change_email_and_password_after_confirming_from_current_email(client: TestClient, email: FakeNotifier) -> None:
+    client.post("/api/auth/signup", json=SIGNUP)
+    wrong = client.post("/api/auth/change-request", json={"current_password": "не тот", "password": "новый-пароль"})
+    assert wrong.json() == {"detail": "Неверный текущий пароль"}
+
+    token = change_link(
+        client, email, current_password=SIGNUP["password"], email="new@example.by", password="новый-пароль"
+    )
+    assert email.sent[-1][0].email == SIGNUP["email"]
+    assert client.get("/api/auth/me").json()["email"] == SIGNUP["email"]  # nothing changes before confirmation
+
+    assert client.post("/api/auth/change", json={"token": token[:-2]}).status_code == 400
+    assert client.post("/api/auth/change", json={"token": token}).is_success
+    assert client.post("/api/auth/change", json={"token": token}).status_code == 400  # single use
+    assert client.post("/api/auth/login", json={"email": "new@example.by", "password": "новый-пароль"}).is_success
+
+
+def test_change_to_a_taken_email_is_rejected(client: TestClient, email: FakeNotifier) -> None:
+    client.post("/api/auth/signup", json=SIGNUP | {"unp": "190000002", "email": "taken@example.by"})
+    client.post("/api/auth/signup", json=SIGNUP)
+    taken = client.post(
+        "/api/auth/change-request", json={"current_password": SIGNUP["password"], "email": "TAKEN@example.by"}
+    )
+    assert taken.status_code == 409
+    nothing = client.post("/api/auth/change-request", json={"current_password": SIGNUP["password"]})
+    assert nothing.json() == {"detail": "Укажите новый email или новый пароль"}

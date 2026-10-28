@@ -11,6 +11,7 @@ from starlette.exceptions import HTTPException
 from app.api import scheduler
 from app.api.deps import load_speech
 from app.api.routers import (
+    analytics,
     assistant,
     auth,
     callbacks,
@@ -74,6 +75,7 @@ def health() -> dict[str, str]:
 
 for router in (
     auth.router,
+    analytics.router,
     org.router,
     public.router,
     assistant.router,
