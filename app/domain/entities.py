@@ -80,6 +80,8 @@ class Organization(Entity):
         CheckConstraint("slug ~ '^[a-z0-9-]{3,40}$'", "slug_format"),
         CheckConstraint("unp ~ '^[0-9]{9}$'", "unp_format"),
         CheckConstraint("daily_broadcast_limit >= 0", "daily_broadcast_limit_non_negative"),
+        CheckConstraint("address ~ '[^[:space:]]'", "address_not_blank"),
+        CheckConstraint(r"phone ~ '^\+375[0-9]{9}$'", "phone_format"),
     )
 
     owner_id: Mapped[int] = mapped_column(ForeignKey("users.id"), unique=True)
@@ -87,6 +89,8 @@ class Organization(Entity):
     slug: Mapped[str] = mapped_column(unique=True)
     unp: Mapped[str] = mapped_column(CHAR(9), unique=True)
     unp_verified: Mapped[bool] = mapped_column(server_default=text("false"))
+    address: Mapped[str | None]
+    phone: Mapped[str | None]
     knowledge: Mapped[str] = mapped_column(server_default="")
     owner_telegram_chat_id: Mapped[int | None]
     daily_broadcast_limit: Mapped[int] = mapped_column(Integer, server_default=text("300"))
