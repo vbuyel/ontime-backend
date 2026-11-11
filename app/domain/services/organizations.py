@@ -36,7 +36,17 @@ class OrganizationService:
             raise NotFound("Организация не найдена")
         return org
 
-    def signup(self, org_name: str, unp: str, last_name: str, first_name: str, email: str, password: str) -> User:
+    def signup(
+        self,
+        org_name: str,
+        unp: str,
+        last_name: str,
+        first_name: str,
+        email: str,
+        password: str,
+        address: str,
+        phone: str,
+    ) -> User:
         if self.session.scalar(select(User.id).filter_by(email=email)):
             raise Conflict(EMAIL_TAKEN)
         if self.session.scalar(select(Organization.id).filter_by(unp=unp)):
@@ -49,7 +59,15 @@ class OrganizationService:
         user = User(
             email=email, password_hash=AuthService.hash_password(password), first_name=first_name, last_name=last_name
         )
-        org = Organization(owner=user, name=org_name, slug=self._unique_slug(org_name), unp=unp, unp_verified=verified)
+        org = Organization(
+            owner=user,
+            name=org_name,
+            slug=self._unique_slug(org_name),
+            unp=unp,
+            unp_verified=verified,
+            address=address,
+            phone=phone,
+        )
         self.session.add(org)
         self.session.flush()
         self.workflows.install_templates(org)

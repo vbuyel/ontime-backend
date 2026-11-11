@@ -1,0 +1,26 @@
+name: CD
+
+on:
+  push:
+    branches: [main]
+
+# GITHUB_TOKEN здесь не используется ни для чего, кроме чтения.
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false   # та же группа, что у deploy.yml инфры:
+                              # если backend и frontend смёржились одновременно,
+                              # два деплоя встанут в очередь, а не столкнутся
+
+jobs:
+  deploy:
+    name: Deploy to production
+    # Reusable workflow вызывается напрямую — job исполняется ЗДЕСЬ,
+    # в контексте backend-репозитория, но код steps берётся из инфры.
+    uses: vbuyel/ontime-infrastructure/.github/workflows/deploy.yml@main
+    # Секреты резолвятся из ЭТОГО репозитория: reusable job видит
+    # секреты вызывающего, не инфры. Поэтому SSH_* должны быть
+    # продублированы здесь.
+    secrets: inherit

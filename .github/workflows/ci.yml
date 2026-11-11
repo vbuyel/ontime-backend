@@ -1,0 +1,79 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [dev, main]
+
+# GITHUB_TOKEN получает минимум прав: только чтение содержимого.
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    name: Ruff
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # Python 3.12 — совпадает с pyproject.toml и backend.Dockerfile.
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      # Только ruff: полный requirements.txt тянет faster-whisper/av
+      # ради одного линтера — минуты лишнего времени и лишние риски.
+      # Версия синхронизирована с requirements.txt.
+      - name: Install ruff
+        run: pip install ruff==0.17.1
+
+      # Конфиг — в pyproject.toml (line-length 120, правила E F I UP B SIM)
+      - name: Ruff lint
+        run: ruff check .
+
+  tests:
+    name: Pytest
+    runs-on: ubuntu-latest
+
+    # conftest.py выполняет реальные миграции через engine.connect()
+    # и оборачивает каждый тест в транзакцию — нужна живая СУБД.
+    # Fakes заменяют внешние сервисы (Calendar, Telegram, SMTP), но не БД.
+    # Секреты для тестов (JWT_SECRET и т.п.) задаются в conftest через
+    # setdefault. Параметры сервиса — под дефолт database_url из
+    # app/config.py; postgres:16 — та же major-версия, что в docker-compose.
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: ontime
+          POSTGRES_PASSWORD: ontime
+          POSTGRES_DB: ontime
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U ontime"
+          --health-interval 2s
+          --health-retries 30
+
+    env:
+      # Без этого conftest возьмёт дефолт из config.py — он совпадает,
+      # но задаём явно, чтобы зависимость от окружения была видна.
+      DATABASE_URL: postgresql+psycopg://ontime:ontime@localhost:5432/ontime
+
+    steps:
+      - uses: actions/checkout@v4
+
+      # cache: pip кеширует пакеты по хэшу requirements.txt.
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Run tests
+        run: pytest -v

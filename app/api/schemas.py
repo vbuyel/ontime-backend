@@ -1,13 +1,15 @@
 from datetime import date, datetime, time
 from decimal import Decimal
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict, EmailStr, Field
+from pydantic import AwareDatetime, BaseModel, ConfigDict, EmailStr, Field, StringConstraints
 
 
 class SignupIn(BaseModel):
     org_name: str = Field(min_length=1)
     unp: str
+    address: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
+    phone: str = Field(pattern=r"^\+375[0-9]{9}$")
     last_name: str = Field(min_length=1)
     first_name: str = Field(min_length=1)
     email: EmailStr
@@ -50,6 +52,8 @@ class OrgOut(BaseModel):
     slug: str
     unp: str
     unp_verified: bool
+    address: str | None
+    phone: str | None
     knowledge: str
     daily_broadcast_limit: int
 
