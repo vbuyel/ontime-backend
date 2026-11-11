@@ -8,12 +8,6 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: deploy-production
-  cancel-in-progress: false   # та же группа, что у deploy.yml инфры:
-                              # если backend и frontend смёржились одновременно,
-                              # два деплоя встанут в очередь, а не столкнутся
-
 jobs:
   deploy:
     name: Deploy to production
