@@ -27,6 +27,8 @@ SALON = CompanyInfo("ООО «Салон»", "г. Минск")
 SIGNUP = {
     "org_name": "Салон Шарм",
     "unp": "190000001",
+    "address": "г. Минск",
+    "phone": "+375291234567",
     "last_name": "Иванова",
     "first_name": "Анна",
     "email": "anna@example.by",
