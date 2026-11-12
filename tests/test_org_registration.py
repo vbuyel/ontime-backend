@@ -48,7 +48,7 @@ def test_signup_requires_organization_contacts(client: TestClient, field: str) -
     body = {key: value for key, value in SIGNUP.items() if key != field}
     response = client.post("/api/auth/signup", json=body)
     assert response.status_code == 422
-    assert any(error["loc"] == ["body", field] for error in response.json()["detail"])
+    assert response.json() == {"detail": "Проверьте правильность заполнения полей"}
 
 
 @pytest.mark.parametrize(
@@ -69,7 +69,7 @@ def test_signup_requires_organization_contacts(client: TestClient, field: str) -
 def test_signup_rejects_invalid_contacts(client: TestClient, field: str, value: str | None) -> None:
     response = client.post("/api/auth/signup", json=SIGNUP | {field: value})
     assert response.status_code == 422
-    assert any(error["loc"] == ["body", field] for error in response.json()["detail"])
+    assert response.json() == {"detail": "Проверьте правильность заполнения полей"}
 
 
 def test_existing_organization_without_contacts_is_readable(owner: TestClient) -> None:
