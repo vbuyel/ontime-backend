@@ -64,11 +64,13 @@ def created_at() -> Mapped[datetime]:
 
 class User(Entity):
     __tablename__ = "users"
+    __table_args__ = (CheckConstraint("token_version >= 0", "token_version_non_negative"),)
 
     email: Mapped[str] = mapped_column(CITEXT, unique=True)
     password_hash: Mapped[str]
     first_name: Mapped[str]
     last_name: Mapped[str]
+    token_version: Mapped[int] = mapped_column(Integer, server_default=text("0"))
     created_at: Mapped[datetime] = created_at()
 
     organization: Mapped["Organization"] = relationship(back_populates="owner")

@@ -49,6 +49,12 @@ def logout(response: Response) -> None:
     response.delete_cookie(SESSION_COOKIE)
 
 
+@router.post("/auth/logout-all", status_code=status.HTTP_204_NO_CONTENT)
+def logout_all(response: Response, user: CurrentUser, auth: AuthDep) -> None:
+    auth.logout_all(user)
+    response.delete_cookie(SESSION_COOKIE)
+
+
 @router.get("/auth/me")
 def me(user: CurrentUser) -> MeOut:
     return MeOut.model_validate(user)
