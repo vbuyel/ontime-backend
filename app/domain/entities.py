@@ -74,6 +74,40 @@ class User(Entity):
     organization: Mapped["Organization"] = relationship(back_populates="owner")
 
 
+class City(Entity):
+    __tablename__ = "cities"
+
+    name: Mapped[str] = mapped_column(unique=True)
+    slug: Mapped[str] = mapped_column(unique=True)
+
+
+class Category(Entity):
+    __tablename__ = "categories"
+
+    name: Mapped[str] = mapped_column(unique=True)
+    slug: Mapped[str] = mapped_column(unique=True)
+    position: Mapped[int] = mapped_column(SmallInteger, unique=True)
+
+
+class OrganizationCategory(Base):
+    __tablename__ = "organization_categories"
+    __table_args__ = (
+        Index(
+            "uq_organization_categories_primary",
+            "organization_id",
+            unique=True,
+            postgresql_where=text("is_primary"),
+        ),
+    )
+
+    organization_id: Mapped[int] = mapped_column(ForeignKey("organizations.id", ondelete="CASCADE"), primary_key=True)
+    category_id: Mapped[int] = mapped_column(ForeignKey("categories.id"), primary_key=True)
+    is_primary: Mapped[bool] = mapped_column(server_default=text("false"))
+
+    organization: Mapped["Organization"] = relationship(back_populates="category_links")
+    category: Mapped[Category] = relationship()
+
+
 class Organization(Entity):
     __tablename__ = "organizations"
     __table_args__ = (
@@ -82,21 +116,39 @@ class Organization(Entity):
         CheckConstraint("daily_broadcast_limit >= 0", "daily_broadcast_limit_non_negative"),
         CheckConstraint("address ~ '[^[:space:]]'", "address_not_blank"),
         CheckConstraint(r"phone ~ '^\+375[0-9]{9}$'", "phone_format"),
+        CheckConstraint("status IN ('draft', 'on_review', 'published', 'rejected', 'unpublished')", "status_known"),
+        Index(
+            "ix_organizations_catalog_published",
+            "city_id",
+            "published_at",
+            postgresql_where=text("status = 'published' AND blocked_at IS NULL"),
+        ),
     )
 
     owner_id: Mapped[int] = mapped_column(ForeignKey("users.id"), unique=True)
+    city_id: Mapped[int | None] = mapped_column(ForeignKey("cities.id"))
     name: Mapped[str]
     slug: Mapped[str] = mapped_column(unique=True)
     unp: Mapped[str] = mapped_column(CHAR(9), unique=True)
     unp_verified: Mapped[bool] = mapped_column(server_default=text("false"))
     address: Mapped[str | None]
     phone: Mapped[str | None]
+    description: Mapped[str] = mapped_column(server_default="")
     knowledge: Mapped[str] = mapped_column(server_default="")
+    status: Mapped[str] = mapped_column(server_default="draft")
+    published_at: Mapped[datetime | None]
+    blocked_at: Mapped[datetime | None]
     owner_telegram_chat_id: Mapped[int | None]
     daily_broadcast_limit: Mapped[int] = mapped_column(Integer, server_default=text("300"))
     created_at: Mapped[datetime] = created_at()
 
     owner: Mapped[User] = relationship(back_populates="organization")
+    city: Mapped[City | None] = relationship()
+    category_links: Mapped[list[OrganizationCategory]] = relationship(
+        back_populates="organization", cascade="all, delete-orphan", passive_deletes=True
+    )
+    services: Mapped[list["Service"]] = relationship()
+    staff: Mapped[list["Staff"]] = relationship()
 
 
 class Credential(Entity):

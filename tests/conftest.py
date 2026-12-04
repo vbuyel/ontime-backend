@@ -20,6 +20,7 @@ from app.api.deps import (  # noqa: E402
     get_bus,
     get_calendar,
     get_email,
+    get_market_cache,
     get_registry,
     get_speech,
     get_telegram,
@@ -30,6 +31,7 @@ from app.domain.events import EventBus  # noqa: E402
 from app.domain.ports import CalendarEvent  # noqa: E402
 from app.domain.services.calendar_sync import CalendarSyncService  # noqa: E402
 from app.domain.services.credentials import CredentialService  # noqa: E402
+from app.domain.services.market import BusyCache  # noqa: E402
 from app.main import app  # noqa: E402
 from tests.fakes import FakeCalendar, FakeNotifier, FakeRegistry, FakeSTT, FakeTTS  # noqa: E402
 
@@ -74,6 +76,7 @@ def client(session: Session, email: FakeNotifier, telegram: FakeNotifier) -> Ite
         get_telegram: lambda: telegram,
         get_speech: lambda: lambda: (FakeSTT(), FakeTTS()),
         get_bus: lambda: EventBus(),  # tests that need the workflows subscribe them to a bus of their own
+        get_market_cache: lambda: BusyCache(),
     }
     yield TestClient(app)
     app.dependency_overrides = {}
