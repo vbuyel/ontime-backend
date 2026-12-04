@@ -9,11 +9,13 @@ from app.api.deps import (
     BookingDep,
     BusinessCardDep,
     ClientsDep,
+    CredentialsDep,
     OrgsDep,
     SessionDep,
     UsageDep,
     WaitlistDep,
-    telegram_link,
+    client_telegram_link,
+    org_bot_username,
     unsubscribe_signer,
 )
 from app.api.schemas import (
@@ -52,8 +54,9 @@ def public_org(slug: str, orgs: OrgsDep) -> Organization:
 PublicOrg = Annotated[Organization, Depends(public_org)]
 
 
-def booking_out(booking: Booking) -> PublicBookingOut:
+def booking_out(booking: Booking, credentials: CredentialsDep) -> PublicBookingOut:
     record, client = booking.record, booking.record.client
+    linked = client.telegram_chat_id is not None
     return PublicBookingOut(
         slug=booking.org.slug,
         service=record.service.title,
@@ -61,14 +64,15 @@ def booking_out(booking: Booking) -> PublicBookingOut:
         staff=record.staff.name,
         staff_id=record.staff_id,
         starts_at=record.starts_at,
-        telegram_link=telegram_link("c", client.id) if client.telegram_chat_id is None else None,
+        telegram_link=None if linked else client_telegram_link(credentials, booking.org.id, client.id),
+        telegram_linked=linked,
         confirm_by=None if record.confirmed_at else record.confirm_by,
     )
 
 
 @router.get("/bookings/{token}")
-def get_booking(token: str, bookings: BookingDep) -> PublicBookingOut:
-    return booking_out(bookings.get(token))
+def get_booking(token: str, bookings: BookingDep, credentials: CredentialsDep) -> PublicBookingOut:
+    return booking_out(bookings.get(token), credentials)
 
 
 @router.post("/bookings/{token}/cancel", status_code=status.HTTP_204_NO_CONTENT)
@@ -77,8 +81,8 @@ def cancel_booking(token: str, bookings: BookingDep) -> None:
 
 
 @router.post("/bookings/{token}/move")
-def move_booking(token: str, body: MoveIn, bookings: BookingDep) -> PublicBookingOut:
-    return booking_out(bookings.move(token, body.starts_at))
+def move_booking(token: str, body: MoveIn, bookings: BookingDep, credentials: CredentialsDep) -> PublicBookingOut:
+    return booking_out(bookings.move(token, body.starts_at), credentials)
 
 
 @router.get("/unsubscribe/{token}")
@@ -93,8 +97,8 @@ def unsubscribe(token: str, session: SessionDep, clients: ClientsDep) -> Unsubsc
 
 
 @router.get("/{slug}")
-def get_org(org: PublicOrg, cards: BusinessCardDep, usage: UsageDep) -> PublicOrgOut:
-    card = cards.get_card(org)
+def get_org(org: PublicOrg, bookings: BookingDep, usage: UsageDep, credentials: CredentialsDep) -> PublicOrgOut:
+    bot = org_bot_username(credentials, org.id)
     return PublicOrgOut(
         name=card.org.name,
         slug=card.org.slug,
@@ -118,6 +122,7 @@ def get_org(org: PublicOrg, cards: BusinessCardDep, usage: UsageDep) -> PublicOr
         rating=card.rating,
         reviews_count=card.reviews_count,
         ai_voice=usage.remaining_seconds(org) > 0,
+        telegram_bot_url=f"https://t.me/{bot}" if bot else None,
     )
 
 
@@ -167,10 +172,16 @@ def book(org: PublicOrg, body: BookingIn, bookings: BookingDep) -> BookedOut:
 
 
 @router.post("/{slug}/waitlist", status_code=status.HTTP_201_CREATED)
-def join_waitlist(org: PublicOrg, body: WaitlistIn, waitlist: WaitlistDep) -> TelegramLinkOut:
+def join_waitlist(
+    org: PublicOrg, body: WaitlistIn, waitlist: WaitlistDep, credentials: CredentialsDep
+) -> TelegramLinkOut:
     contacts = ClientData(body.name, body.phone, body.email)
     today = datetime.now(UTC).astimezone(MINSK).date()
     client = waitlist.join(
         org.id, body.service_id, body.staff_id, body.date, body.time_from, body.time_to, contacts, today
     )
-    return TelegramLinkOut(telegram_link=telegram_link("c", client.id) if client.telegram_chat_id is None else None)
+    linked = client.telegram_chat_id is not None
+    return TelegramLinkOut(
+        telegram_link=None if linked else client_telegram_link(credentials, org.id, client.id),
+        telegram_linked=linked,
+    )

@@ -2,7 +2,19 @@ from datetime import date, datetime, time
 from decimal import Decimal
 from typing import Annotated, Any, Literal
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict, EmailStr, Field, StringConstraints
+from pydantic import (
+    AwareDatetime,
+    BaseModel,
+    ConfigDict,
+    EmailStr,
+    Field,
+    StringConstraints,
+    field_validator,
+    model_validator,
+)
+
+NonBlankName = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100)]
+BelarusPhone = Annotated[str, Field(pattern=r"^\+375[0-9]{9}$")]
 
 
 class SignupIn(BaseModel):
@@ -65,7 +77,47 @@ class MeOut(BaseModel):
     email: str
     first_name: str
     last_name: str
-    organization: OrgOut
+    phone: str | None = None
+    organization: OrgOut | None = None
+
+
+class ClientSignupIn(BaseModel):
+    email: EmailStr
+    password: str = Field(min_length=8, max_length=72)
+    first_name: NonBlankName
+    last_name: NonBlankName
+    phone: BelarusPhone
+
+    @field_validator("password")
+    @classmethod
+    def password_fits_bcrypt(cls, value: str) -> str:
+        if len(value.encode()) > 72:
+            raise ValueError("password exceeds 72 bytes")
+        return value
+
+
+class ClientAccountPatch(BaseModel):
+    first_name: NonBlankName | None = None
+    last_name: NonBlankName | None = None
+    phone: BelarusPhone | None = None
+
+    @model_validator(mode="after")
+    def reject_explicit_nulls(self) -> "ClientAccountPatch":
+        for field in self.model_fields_set:
+            if getattr(self, field) is None:
+                raise ValueError(f"{field} cannot be null")
+        return self
+
+
+class ClientAccountOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    email: str
+    first_name: str
+    last_name: str
+    phone: str | None
+    created_at: datetime
 
 
 class OrgPatch(BaseModel):
@@ -167,6 +219,7 @@ class PublicOrgOut(BaseModel):
     rating: float | None
     reviews_count: int
     ai_voice: bool
+    telegram_bot_url: str | None = None
 
 
 class ReviewReplyOut(BaseModel):
@@ -221,6 +274,22 @@ class TelegramLinkOut(BaseModel):
     """Offers Telegram notifications to a client who has not linked it yet."""
 
     telegram_link: str | None
+    telegram_linked: bool = False
+
+
+class ClientTelegramLinkOut(BaseModel):
+    """Deep link for binding a client's Telegram chat."""
+
+    url: str
+    telegram_linked: bool
+
+
+class ClientTelegramOut(BaseModel):
+    """Telegram linking status and deep link for a client in the owner cabinet."""
+
+    client_id: int
+    telegram_linked: bool
+    url: str | None
 
 
 class BookedOut(BaseModel):
@@ -241,6 +310,7 @@ class PublicBookingOut(BaseModel):
     staff_id: int
     starts_at: datetime
     telegram_link: str | None
+    telegram_linked: bool = False
     confirm_by: datetime | None  # set while the organization has not confirmed the record yet
 
 
@@ -287,6 +357,23 @@ class CallbackOut(BaseModel):
     phone: str
     note: str
     created_at: datetime
+
+
+class ClientOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    name: str
+    phone: str
+    email: str | None
+    created_at: datetime
+    blocked_at: datetime | None
+    block_reason: str | None
+    is_blocked: bool
+
+
+class BlockClientIn(BaseModel):
+    reason: Annotated[str, StringConstraints(strip_whitespace=True, max_length=500)] | None = None
 
 
 class CredentialOut(BaseModel):

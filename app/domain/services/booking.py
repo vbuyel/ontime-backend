@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session
 from app.domain.booking import ClientData, RecordData, Slot
 from app.domain.clock import MINSK
 from app.domain.entities import Organization, Record, Service, Staff
-from app.domain.errors import Conflict, DomainError, NotFound, SlotTaken
+from app.domain.errors import ClientBlocked, Conflict, DomainError, NotFound, SlotTaken
 from app.domain.events import EventBus, RecordCancelled, RecordChanged, RecordConfirmed, RecordCreated, RecordDeclined
 from app.domain.links import Links
 from app.domain.ports import Span
@@ -154,6 +154,7 @@ class BookingService:
         marketing: bool = False,
     ) -> str:
         """Returns the token of the record's link. `marketing`: the client ticked «Получать акции и новости»."""
+        self.clients.ensure_not_blocked(org.id, client.phone)
         service = self.catalog.service(org, service_id)
         self._offered(org, service_id, staff_id, starts_at)
         contact = self.clients.upsert(org.id, client)
@@ -216,7 +217,8 @@ class BookingService:
         """To another time with the same master."""
         booking = self._upcoming(token)
         record = booking.record
-        old_starts_at = record.starts_at
+        if record.client.blocked_at is not None:
+            raise ClientBlocked
         self._offered(booking.org, record.service_id, record.staff_id, starts_at, record)
         record.starts_at, record.ends_at = starts_at, starts_at + (record.ends_at - record.starts_at)
         self._save(record)
