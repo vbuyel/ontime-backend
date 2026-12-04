@@ -344,3 +344,56 @@ class AnalyticsOut(BaseModel):
     new_clients: int
     load: int | None
     staff: list[MasterLoadOut]
+
+
+class MarketCityOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    slug: str
+    name: str
+
+
+class MarketCategoryOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    slug: str
+    name: str
+    position: int
+
+
+class MarketBusinessCategoryOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    slug: str
+    name: str
+    is_primary: bool
+
+
+class MarketBusinessOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    name: str
+    slug: str
+    description: str
+    address: str | None
+    city: MarketCityOut | None
+    categories: list[MarketBusinessCategoryOut]
+    min_price: Decimal | None
+    rating: float | None
+    reviews_count: int
+    cover_url: str | None
+    nearest_slot: datetime | None
+    is_promoted: bool
+    published_at: datetime | None
+
+
+class MarketSearchOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    items: list[MarketBusinessOut]
+    total: int
+    page: int
+    limit: int
+    has_more: bool
+    date_filter_applied: bool

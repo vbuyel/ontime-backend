@@ -1,8 +1,10 @@
 import threading
 from collections.abc import Callable, Mapping
+from datetime import date
 from functools import cache
 from typing import Annotated
 
+from cachetools import TTLCache
 from fastapi import Cookie, Depends
 from sqlalchemy.orm import Session
 
@@ -37,6 +39,7 @@ from app.domain.ports import (
     LLMClient,
     Notifier,
     OAuthConnector,
+    Span,
     SpeechToText,
     TextToSpeech,
 )
@@ -48,6 +51,7 @@ from app.domain.services.calendar_sync import CalendarSyncService
 from app.domain.services.catalog import CatalogService
 from app.domain.services.clients import ClientService
 from app.domain.services.credentials import CredentialService
+from app.domain.services.market import MarketService
 from app.domain.services.organizations import OrganizationService
 from app.domain.services.usage import UsageService
 from app.domain.services.waitlist import WaitlistService
@@ -76,6 +80,8 @@ telegram_signers = {
 }
 
 bus = EventBus()
+occupancy_cache: TTLCache[tuple[str, date], list[Span]] = TTLCache(maxsize=4096, ttl=60)
+occupancy_cache_lock = threading.Lock()
 vault = FernetVault(settings.credentials_key)
 google_callback = f"{settings.public_base_url}/api/integrations/google/callback"
 google: OAuthConnector
@@ -219,6 +225,10 @@ def get_catalog(session: SessionDep) -> CatalogService:
     return CatalogService(session)
 
 
+def get_market(session: SessionDep, calendars: CalendarSyncDep) -> MarketService:
+    return MarketService(session, calendars, occupancy_cache, occupancy_cache_lock)
+
+
 def get_waitlist(session: SessionDep) -> WaitlistService:
     return WaitlistService(session, ClientService(session))
 
@@ -276,6 +286,7 @@ AssistantDep = Annotated[AssistantAgent, Depends(get_assistant)]
 GoogleDep = Annotated[OAuthConnector, Depends(get_google)]
 BookingDep = Annotated[BookingService, Depends(get_booking)]
 CatalogDep = Annotated[CatalogService, Depends(get_catalog)]
+MarketDep = Annotated[MarketService, Depends(get_market)]
 AnalyticsDep = Annotated[AnalyticsService, Depends(get_analytics)]
 WaitlistDep = Annotated[WaitlistService, Depends(get_waitlist)]
 SpeechDep = Annotated[Callable[[], tuple[SpeechToText, TextToSpeech]], Depends(get_speech)]
