@@ -48,6 +48,7 @@ from app.domain.services.calendar_sync import CalendarSyncService
 from app.domain.services.catalog import CatalogService
 from app.domain.services.clients import ClientService
 from app.domain.services.credentials import CredentialService
+from app.domain.services.market import MockMarketService
 from app.domain.services.organizations import OrganizationService
 from app.domain.services.usage import UsageService
 from app.domain.services.waitlist import WaitlistService
@@ -76,6 +77,7 @@ telegram_signers = {
 }
 
 bus = EventBus()
+market = MockMarketService()
 vault = FernetVault(settings.credentials_key)
 google_callback = f"{settings.public_base_url}/api/integrations/google/callback"
 google: OAuthConnector
@@ -134,6 +136,10 @@ def get_calendar() -> CalendarSync:
 
 def get_bus() -> EventBus:
     return bus
+
+
+def get_market() -> MockMarketService:
+    return market
 
 
 @cache
@@ -276,6 +282,7 @@ AssistantDep = Annotated[AssistantAgent, Depends(get_assistant)]
 GoogleDep = Annotated[OAuthConnector, Depends(get_google)]
 BookingDep = Annotated[BookingService, Depends(get_booking)]
 CatalogDep = Annotated[CatalogService, Depends(get_catalog)]
+MarketDep = Annotated[MockMarketService, Depends(get_market)]
 AnalyticsDep = Annotated[AnalyticsService, Depends(get_analytics)]
 WaitlistDep = Annotated[WaitlistService, Depends(get_waitlist)]
 SpeechDep = Annotated[Callable[[], tuple[SpeechToText, TextToSpeech]], Depends(get_speech)]
