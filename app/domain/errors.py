@@ -50,3 +50,8 @@ class QuotaExhausted(DomainError):
 
 class InvalidCredential(DomainError):
     message = "Не удалось подключиться, проверьте данные"
+
+
+class ClientBlocked(DomainError):
+    status_code = 403
+    message = "Запись недоступна. Свяжитесь с организацией"

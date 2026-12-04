@@ -216,6 +216,23 @@ class CallbackOut(BaseModel):
     created_at: datetime
 
 
+class ClientOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    name: str
+    phone: str
+    email: str | None
+    created_at: datetime
+    blocked_at: datetime | None
+    block_reason: str | None
+    is_blocked: bool
+
+
+class BlockClientIn(BaseModel):
+    reason: Annotated[str, StringConstraints(strip_whitespace=True, max_length=500)] | None = None
+
+
 class CredentialOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 

@@ -27,6 +27,8 @@ def marketing_skip(ctx: RunContext, client: Client | None) -> Skip | None:
     """Why a marketing message must not go to this client, None when it may."""
     if client is None or client.marketing_consent_at is None:
         return Skip("Клиент не давал согласия на рассылку")
+    if client.blocked_at is not None:
+        return Skip("Клиент заблокирован")
     if client.unsubscribed_at is not None:
         return Skip("Клиент отписался от рассылки")
     if ctx.broadcasts_today() >= ctx.org.daily_broadcast_limit:
