@@ -22,7 +22,9 @@ NOT_CONNECTED = "Онлайн-запись пока не подключена"
 
 def as_event(record: Record) -> CalendarEvent:
     client, mark = record.client, "" if record.confirmed_at else "Заявка · "
-    return CalendarEvent(f"{mark}{record.service.title}: {client.name}", record.starts_at, record.ends_at, client.phone)
+    return CalendarEvent(
+        f"{mark}{record.service.title}: {client.name}", record.starts_at, record.ends_at, client.phone or ""
+    )
 
 
 class CalendarSyncService:
