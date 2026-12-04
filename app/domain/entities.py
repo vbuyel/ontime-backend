@@ -120,17 +120,57 @@ class Client(Entity):
     __tablename__ = "clients"
     __table_args__ = (
         CheckConstraint(r"phone ~ '^\+[0-9]{11,15}$'", "phone_format"),
+        CheckConstraint("char_length(notes) <= 2000", "notes_length"),
+        CheckConstraint("(deleted_at IS NULL) = (phone IS NOT NULL)", "phone_unless_deleted"),
         UniqueConstraint("organization_id", "phone"),
+        Index(
+            "ix_clients_telegram_chat_id",
+            "telegram_chat_id",
+            postgresql_where=text("deleted_at IS NULL AND telegram_chat_id IS NOT NULL"),
+        ),
     )
 
     organization_id: Mapped[int] = mapped_column(ForeignKey("organizations.id"))
-    phone: Mapped[str]
+    phone: Mapped[str | None]
     name: Mapped[str]
     email: Mapped[str | None] = mapped_column(CITEXT)
+    notes: Mapped[str] = mapped_column(server_default="")
     telegram_chat_id: Mapped[int | None]
     marketing_consent_at: Mapped[datetime | None]
     unsubscribed_at: Mapped[datetime | None]
+    blocked_at: Mapped[datetime | None]
+    deleted_at: Mapped[datetime | None]
     created_at: Mapped[datetime] = created_at()
+
+    tags: Mapped[list["ClientTag"]] = relationship(
+        back_populates="client",
+        order_by="ClientTag.tag",
+        lazy="selectin",
+        cascade="all, delete-orphan",
+        passive_deletes=True,
+    )
+
+    @property
+    def tag_names(self) -> list[str]:
+        return [item.tag for item in self.tags]
+
+    @property
+    def telegram_connected(self) -> bool:
+        return self.telegram_chat_id is not None
+
+
+class ClientTag(Base):
+    __tablename__ = "client_tags"
+    __table_args__ = (
+        CheckConstraint("char_length(tag) BETWEEN 1 AND 20", "tag_length"),
+        CheckConstraint("tag = lower(btrim(tag))", "tag_normalized"),
+        Index("ix_client_tags_tag_client_id", "tag", "client_id"),
+    )
+
+    client_id: Mapped[int] = mapped_column(ForeignKey("clients.id", ondelete="CASCADE"), primary_key=True)
+    tag: Mapped[str] = mapped_column(primary_key=True)
+
+    client: Mapped[Client] = relationship(back_populates="tags")
 
 
 class Service(Entity):
@@ -207,6 +247,7 @@ class Record(Entity):
             using="gist",
             name="ex_records_staff_overlap",
         ),
+        Index("ix_records_client_id_starts_at", "client_id", text("starts_at DESC"), text("id DESC")),
     )
 
     staff_id: Mapped[int] = mapped_column(ForeignKey("staff.id"))
@@ -237,7 +278,7 @@ class Record(Entity):
         return f"ontime{self.id}"
 
     def data(self) -> RecordData:
-        client = ClientData(self.client.name, self.client.phone, self.client.email)
+        client = ClientData(self.client.name, self.client.phone or "", self.client.email)
         return RecordData(
             self.id,
             self.starts_at,
