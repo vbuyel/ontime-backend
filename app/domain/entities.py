@@ -123,7 +123,11 @@ class Client(Entity):
     __tablename__ = "clients"
     __table_args__ = (
         CheckConstraint(r"phone ~ '^\+[0-9]{11,15}$'", "phone_format"),
-        CheckConstraint("deleted_at IS NOT NULL OR phone IS NOT NULL", "phone_required_unless_deleted"),
+        CheckConstraint("blocked_at IS NOT NULL OR block_reason IS NULL", "block_reason_requires_blocked"),
+        CheckConstraint(
+            "block_reason IS NULL OR (block_reason ~ '[^[:space:]]' AND char_length(block_reason) <= 500)",
+            "block_reason_valid",
+        ),
         UniqueConstraint("organization_id", "phone"),
     )
 
@@ -135,8 +139,13 @@ class Client(Entity):
     telegram_chat_id: Mapped[int | None]
     marketing_consent_at: Mapped[datetime | None]
     unsubscribed_at: Mapped[datetime | None]
-    deleted_at: Mapped[datetime | None]
+    blocked_at: Mapped[datetime | None]
+    block_reason: Mapped[str | None]
     created_at: Mapped[datetime] = created_at()
+
+    @property
+    def is_blocked(self) -> bool:
+        return self.blocked_at is not None
 
 
 class Service(Entity):
