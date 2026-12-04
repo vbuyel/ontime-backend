@@ -22,6 +22,7 @@ from app.api.deps import (  # noqa: E402
     get_email,
     get_market_cache,
     get_registry,
+    get_slots_cache,
     get_speech,
     get_telegram,
     vault,
@@ -77,6 +78,7 @@ def client(session: Session, email: FakeNotifier, telegram: FakeNotifier) -> Ite
         get_speech: lambda: lambda: (FakeSTT(), FakeTTS()),
         get_bus: lambda: EventBus(),  # tests that need the workflows subscribe them to a bus of their own
         get_market_cache: lambda: BusyCache(),
+        get_slots_cache: lambda: None,
     }
     yield TestClient(app)
     app.dependency_overrides = {}

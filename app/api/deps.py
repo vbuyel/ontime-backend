@@ -1,8 +1,10 @@
 import threading
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, MutableMapping
+from datetime import date
 from functools import cache
 from typing import Annotated
 
+from cachetools import TTLCache
 from fastapi import Cookie, Depends
 from sqlalchemy.orm import Session
 
@@ -18,6 +20,7 @@ from app.adapters.telegram_bot import TelegramBot, TelegramConnector
 from app.adapters.tokens import CompactSigner, ItsDangerousSigner, SealedSigner
 from app.config import settings
 from app.domain.entities import Organization, User
+from app.domain.errors import Forbidden
 from app.domain.events import (
     CalendarConflict,
     EventBus,
@@ -37,6 +40,7 @@ from app.domain.ports import (
     LLMClient,
     Notifier,
     OAuthConnector,
+    Span,
     SpeechToText,
     TextToSpeech,
 )
@@ -44,12 +48,15 @@ from app.domain.services.analytics import AnalyticsService
 from app.domain.services.assistant import AssistantAgent
 from app.domain.services.auth import AuthService
 from app.domain.services.booking import BookingService
+from app.domain.services.business_card import BusinessCardService
 from app.domain.services.calendar_sync import CalendarSyncService
 from app.domain.services.catalog import CatalogService
+from app.domain.services.client_accounts import ClientAccountService
 from app.domain.services.clients import ClientService
 from app.domain.services.credentials import CredentialService
 from app.domain.services.market import BusyCache, MarketService
 from app.domain.services.organizations import OrganizationService
+from app.domain.services.reviews import ReviewService
 from app.domain.services.usage import UsageService
 from app.domain.services.waitlist import WaitlistService
 from app.domain.services.workflows import WorkflowService
@@ -94,12 +101,25 @@ connectors: dict[str, CredentialConnector] = {
 }
 
 
-def telegram_link(kind: str, entity_id: int) -> str | None:
+def telegram_link(kind: str, entity_id: int, bot_username: str | None = None) -> str | None:
     """Deep link `t.me/<bot>?start=<kind>_<token>` that binds a chat to an organization (`o`) or a client (`c`)."""
-    if not settings.shared_bot_username:
+    username = bot_username or settings.shared_bot_username
+    if not username:
         return None
     token = telegram_signers[kind].dumps({kind: entity_id})
-    return f"https://t.me/{settings.shared_bot_username}?start={kind}_{token}"
+    return f"https://t.me/{username}?start={kind}_{token}"
+
+
+def org_bot_username(credentials: CredentialService, org_id: int) -> str | None:
+    """Username of the organization's own bot when saved, falling back to the shared OnTime bot."""
+    own = credentials.own(org_id, "telegram_bot")
+    username = own.get("username") if own else None
+    return username or settings.shared_bot_username or None
+
+
+def client_telegram_link(credentials: CredentialService, org_id: int, client_id: int) -> str | None:
+    """Deep link for a client using the organization's own bot when available, otherwise the shared bot."""
+    return telegram_link("c", client_id, org_bot_username(credentials, org_id))
 
 
 def get_registry() -> CompanyRegistry:
@@ -184,6 +204,10 @@ def get_clients(session: SessionDep) -> ClientService:
     return ClientService(session)
 
 
+def get_client_accounts(session: SessionDep) -> ClientAccountService:
+    return ClientAccountService(session)
+
+
 def get_usage(session: SessionDep) -> UsageService:
     return UsageService(session)
 
@@ -215,10 +239,32 @@ def get_analytics(session: SessionDep, calendars: CalendarSyncDep) -> AnalyticsS
     return AnalyticsService(session, calendars)
 
 
+slots_cache: tuple[MutableMapping[tuple[int, int, date], tuple[list[Span], list[Span]]], threading.Lock] = (
+    TTLCache(maxsize=2048, ttl=60),
+    threading.Lock(),
+)
+
+
+def get_slots_cache() -> (
+    tuple[MutableMapping[tuple[int, int, date], tuple[list[Span], list[Span]]], threading.Lock] | None
+):
+    return slots_cache
+
+
 def get_booking(
-    session: SessionDep, calendars: CalendarSyncDep, bus: Annotated[EventBus, Depends(get_bus)]
+    session: SessionDep,
+    calendars: CalendarSyncDep,
+    bus: Annotated[EventBus, Depends(get_bus)],
+    cache_pair: Annotated[
+        tuple[MutableMapping[tuple[int, int, date], tuple[list[Span], list[Span]]], threading.Lock] | None,
+        Depends(get_slots_cache),
+    ] = None,
 ) -> BookingService:
-    return BookingService(session, calendars, ClientService(session), links, bus)
+    return BookingService(session, calendars, ClientService(session), links, bus, slots_cache=cache_pair)
+
+
+def get_business_card(session: SessionDep) -> BusinessCardService:
+    return BusinessCardService(session)
 
 
 def get_catalog(session: SessionDep) -> CatalogService:
@@ -235,6 +281,10 @@ def get_market(
 
 def get_waitlist(session: SessionDep) -> WaitlistService:
     return WaitlistService(session, ClientService(session))
+
+
+def get_reviews(session: SessionDep, bookings: Annotated[BookingService, Depends(get_booking)]) -> ReviewService:
+    return ReviewService(session, bookings)
 
 
 def get_toolbox(
@@ -284,15 +334,18 @@ AuthDep = Annotated[AuthService, Depends(get_auth)]
 OrgsDep = Annotated[OrganizationService, Depends(get_orgs)]
 UsageDep = Annotated[UsageService, Depends(get_usage)]
 ClientsDep = Annotated[ClientService, Depends(get_clients)]
+ClientAccountsDep = Annotated[ClientAccountService, Depends(get_client_accounts)]
 WorkflowsDep = Annotated[WorkflowService, Depends(get_workflows)]
 EngineDep = Annotated[WorkflowEngine, Depends(get_engine)]
 AssistantDep = Annotated[AssistantAgent, Depends(get_assistant)]
 GoogleDep = Annotated[OAuthConnector, Depends(get_google)]
 BookingDep = Annotated[BookingService, Depends(get_booking)]
+BusinessCardDep = Annotated[BusinessCardService, Depends(get_business_card)]
 CatalogDep = Annotated[CatalogService, Depends(get_catalog)]
 MarketDep = Annotated[MarketService, Depends(get_market)]
 AnalyticsDep = Annotated[AnalyticsService, Depends(get_analytics)]
 WaitlistDep = Annotated[WaitlistService, Depends(get_waitlist)]
+ReviewsDep = Annotated[ReviewService, Depends(get_reviews)]
 SpeechDep = Annotated[Callable[[], tuple[SpeechToText, TextToSpeech]], Depends(get_speech)]
 
 
@@ -304,7 +357,18 @@ CurrentUser = Annotated[User, Depends(current_user)]
 
 
 def current_org(user: CurrentUser) -> Organization:
+    if user.organization is None:
+        raise Forbidden("Доступно только для владельца организации")
     return user.organization
 
 
 CurrentOrg = Annotated[Organization, Depends(current_org)]
+
+
+def current_client_user(user: CurrentUser) -> User:
+    if user.organization is not None:
+        raise Forbidden("Доступно только для аккаунта клиента")
+    return user
+
+
+CurrentClientUser = Annotated[User, Depends(current_client_user)]
