@@ -77,6 +77,22 @@ class User(Entity):
     organization: Mapped["Organization | None"] = relationship(back_populates="owner")
 
 
+class City(Entity):
+    __tablename__ = "cities"
+
+    name: Mapped[str] = mapped_column(unique=True)
+    slug: Mapped[str] = mapped_column(unique=True)
+
+
+class Category(Entity):
+    __tablename__ = "categories"
+    __table_args__ = (CheckConstraint("position >= 1", "position_positive"),)
+
+    name: Mapped[str] = mapped_column(unique=True)
+    slug: Mapped[str] = mapped_column(unique=True)
+    position: Mapped[int] = mapped_column(SmallInteger)
+
+
 class Organization(Entity):
     __tablename__ = "organizations"
     __table_args__ = (
@@ -85,21 +101,73 @@ class Organization(Entity):
         CheckConstraint("daily_broadcast_limit >= 0", "daily_broadcast_limit_non_negative"),
         CheckConstraint("address ~ '[^[:space:]]'", "address_not_blank"),
         CheckConstraint(r"phone ~ '^\+375[0-9]{9}$'", "phone_format"),
+        CheckConstraint("char_length(description) <= 2000", "description_length"),
     )
 
     owner_id: Mapped[int] = mapped_column(ForeignKey("users.id"), unique=True)
+    city_id: Mapped[int | None] = mapped_column(ForeignKey("cities.id"))
     name: Mapped[str]
     slug: Mapped[str] = mapped_column(unique=True)
     unp: Mapped[str] = mapped_column(CHAR(9), unique=True)
     unp_verified: Mapped[bool] = mapped_column(server_default=text("false"))
     address: Mapped[str | None]
     phone: Mapped[str | None]
+    description: Mapped[str] = mapped_column(server_default="")
     knowledge: Mapped[str] = mapped_column(server_default="")
     owner_telegram_chat_id: Mapped[int | None]
     daily_broadcast_limit: Mapped[int] = mapped_column(Integer, server_default=text("300"))
     created_at: Mapped[datetime] = created_at()
 
     owner: Mapped[User] = relationship(back_populates="organization")
+    city: Mapped[City | None] = relationship()
+    org_categories: Mapped[list["OrganizationCategory"]] = relationship(
+        back_populates="organization", cascade="all, delete-orphan", passive_deletes=True
+    )
+    photos: Mapped[list["Photo"]] = relationship(
+        back_populates="organization",
+        order_by="Photo.position",
+        cascade="all, delete-orphan",
+        passive_deletes=True,
+    )
+
+
+class OrganizationCategory(Base):
+    __tablename__ = "organization_categories"
+    __table_args__ = (
+        Index(
+            "uq_organization_categories_primary",
+            "organization_id",
+            unique=True,
+            postgresql_where=text("is_primary"),
+        ),
+    )
+
+    organization_id: Mapped[int] = mapped_column(ForeignKey("organizations.id", ondelete="CASCADE"), primary_key=True)
+    category_id: Mapped[int] = mapped_column(ForeignKey("categories.id"), primary_key=True)
+    is_primary: Mapped[bool] = mapped_column(server_default=text("false"))
+
+    organization: Mapped[Organization] = relationship(back_populates="org_categories")
+    category: Mapped[Category] = relationship()
+
+
+class Photo(Entity):
+    __tablename__ = "photos"
+    __table_args__ = (
+        CheckConstraint("position BETWEEN 0 AND 9", "position_range"),
+        CheckConstraint("width > 0", "width_positive"),
+        CheckConstraint("height > 0", "height_positive"),
+        CheckConstraint("size_bytes > 0 AND size_bytes <= 5242880", "size_limit"),
+        UniqueConstraint("organization_id", "position"),
+    )
+
+    organization_id: Mapped[int] = mapped_column(ForeignKey("organizations.id", ondelete="CASCADE"))
+    storage_key: Mapped[str]
+    position: Mapped[int] = mapped_column(SmallInteger)
+    width: Mapped[int] = mapped_column(Integer)
+    height: Mapped[int] = mapped_column(Integer)
+    size_bytes: Mapped[int] = mapped_column(Integer)
+
+    organization: Mapped[Organization] = relationship(back_populates="photos")
 
 
 class Credential(Entity):
@@ -405,3 +473,46 @@ class WorkflowRunStep(Base):
     output: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
     error: Mapped[str | None]
     at: Mapped[datetime] = mapped_column(server_default=func.now())
+
+
+class Review(Entity):
+    __tablename__ = "reviews"
+    __table_args__ = (
+        CheckConstraint("rating BETWEEN 1 AND 5", "rating_range"),
+        CheckConstraint("char_length(text) BETWEEN 1 AND 1000", "text_length"),
+        CheckConstraint("status IN ('pending', 'published', 'rejected', 'blocked')", "status_known"),
+        Index(
+            "ix_reviews_org_published",
+            "organization_id",
+            "published_at",
+            postgresql_where=text("status = 'published'"),
+        ),
+    )
+
+    organization_id: Mapped[int] = mapped_column(ForeignKey("organizations.id", ondelete="CASCADE"))
+    record_id: Mapped[int | None] = mapped_column(ForeignKey("records.id", ondelete="SET NULL"), unique=True)
+    client_id: Mapped[int | None] = mapped_column(ForeignKey("clients.id", ondelete="SET NULL"))
+    rating: Mapped[int] = mapped_column(SmallInteger)
+    text: Mapped[str]
+    status: Mapped[str] = mapped_column(server_default=text("'pending'"))
+    block_reason: Mapped[str | None]
+    complaint_reason: Mapped[str | None]
+    complaint_at: Mapped[datetime | None]
+    created_at: Mapped[datetime] = created_at()
+    published_at: Mapped[datetime | None]
+
+    client: Mapped[Client | None] = relationship()
+    reply: Mapped["ReviewReply | None"] = relationship(
+        back_populates="review", cascade="all, delete-orphan", passive_deletes=True
+    )
+
+
+class ReviewReply(Base):
+    __tablename__ = "review_replies"
+    __table_args__ = (CheckConstraint("char_length(text) BETWEEN 1 AND 1000", "text_length"),)
+
+    review_id: Mapped[int] = mapped_column(ForeignKey("reviews.id", ondelete="CASCADE"), primary_key=True)
+    text: Mapped[str]
+    created_at: Mapped[datetime] = created_at()
+
+    review: Mapped[Review] = relationship(back_populates="reply")
