@@ -1,7 +1,8 @@
 import logging
-from collections.abc import Iterable
+from collections.abc import Iterable, MutableMapping
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
+from threading import Lock
 
 from psycopg.errors import ExclusionViolation
 from sqlalchemy import select
@@ -11,7 +12,7 @@ from sqlalchemy.orm import Session
 from app.domain.booking import ClientData, RecordData, Slot
 from app.domain.clock import MINSK
 from app.domain.entities import Organization, Record, Service, Staff
-from app.domain.errors import Conflict, DomainError, NotFound, SlotTaken
+from app.domain.errors import ClientBlocked, Conflict, DomainError, NotFound, SlotTaken
 from app.domain.events import EventBus, RecordCancelled, RecordChanged, RecordConfirmed, RecordCreated, RecordDeclined
 from app.domain.links import Links
 from app.domain.ports import Span
@@ -73,6 +74,7 @@ class BookingService:
         clients: ClientService,
         links: Links,
         bus: EventBus,
+        slots_cache: tuple[MutableMapping[tuple[int, int, date], tuple[list[Span], list[Span]]], Lock] | None = None,
     ) -> None:
         self.session = session
         self.calendars = calendars
@@ -80,6 +82,7 @@ class BookingService:
         self.clients = clients
         self.links = links
         self.bus = bus
+        self._slots_cache = slots_cache
 
     def services(self, org: Organization) -> list[Service]:
         return self.catalog.services(org)
@@ -88,13 +91,19 @@ class BookingService:
         return self.catalog.performers(org, service_id)
 
     def slots(
-        self, org: Organization, service_id: int, staff_id: int | None, day: date, moving: Record | None = None
+        self,
+        org: Organization,
+        service_id: int,
+        staff_id: int | None,
+        day: date,
+        moving: Record | None = None,
+        use_cache: bool = True,
     ) -> list[Slot]:
         """`moving`: the record's own time counts as free."""
         service = self.catalog.service(org, service_id)
         start = datetime.combine(day, time(), MINSK)
         staff = self.catalog.performers(org, service_id, staff_id)
-        days = self.calendars.hours_and_busy(org.id, staff, start, start + timedelta(days=1))
+        days = self._hours_and_busy(org.id, staff, start, day, use_cache=use_cache and moving is None)
         if moving is not None and moving.staff_id in days:
             hours, busy = days[moving.staff_id]
             days[moving.staff_id] = hours, subtract(busy, (moving.starts_at, moving.ends_at))
@@ -103,6 +112,37 @@ class BookingService:
             timedelta(minutes=service.duration_min),
             datetime.now(UTC),
         )
+
+    def _hours_and_busy(
+        self, org_id: int, staff: list[Staff], start: datetime, day: date, *, use_cache: bool
+    ) -> dict[int, tuple[list[Span], list[Span]]]:
+        if not use_cache or self._slots_cache is None:
+            return self.calendars.hours_and_busy(org_id, staff, start, start + timedelta(days=1))
+        cache, lock = self._slots_cache
+        days: dict[int, tuple[list[Span], list[Span]]] = {}
+        missing: list[Staff] = []
+        with lock:
+            for member in staff:
+                hit = cache.get((org_id, member.id, day))
+                if hit is not None:
+                    days[member.id] = hit
+                else:
+                    missing.append(member)
+        if missing:
+            fetched = self.calendars.hours_and_busy(org_id, missing, start, start + timedelta(days=1))
+            with lock:
+                for member_id, spans in fetched.items():
+                    cache[(org_id, member_id, day)] = spans
+            days.update(fetched)
+        return days
+
+    def _invalidate_cache(self, org_id: int, staff_id: int, starts_at: datetime) -> None:
+        if self._slots_cache is None:
+            return
+        cache, lock = self._slots_cache
+        day = starts_at.astimezone(MINSK).date()
+        with lock:
+            cache.pop((org_id, staff_id, day), None)
 
     def book(
         self,
@@ -114,6 +154,7 @@ class BookingService:
         marketing: bool = False,
     ) -> str:
         """Returns the token of the record's link. `marketing`: the client ticked «Получать акции и новости»."""
+        self.clients.ensure_not_blocked(org.id, client.phone)
         service = self.catalog.service(org, service_id)
         if self.clients.is_blocked(org.id, client.phone):
             raise Conflict("Запись недоступна. Свяжитесь с бизнесом")
@@ -125,6 +166,7 @@ class BookingService:
         record = Record(staff_id=staff_id, service=service, client=contact, starts_at=starts_at, ends_at=ends_at)
         self.session.add(record)
         self._save(record)
+        self._invalidate_cache(org.id, staff_id, starts_at)
         self.bus.publish(RecordCreated(org.id, record.data()))
         return self.links.record_token(org.id, record.id)
 
@@ -140,7 +182,9 @@ class BookingService:
 
     def cancel(self, token: str) -> None:
         booking = self._upcoming(token)
-        self.bus.publish(RecordCancelled(booking.org.id, self._remove(booking.record)))
+        data = self._remove(booking.record)
+        self._invalidate_cache(booking.org.id, data.staff_id, data.starts_at)
+        self.bus.publish(RecordCancelled(booking.org.id, data))
 
     def pending(self, org: Organization) -> list[Record]:
         query = (
@@ -175,9 +219,13 @@ class BookingService:
         """To another time with the same master."""
         booking = self._upcoming(token)
         record = booking.record
+        if record.client.blocked_at is not None:
+            raise ClientBlocked
         self._offered(booking.org, record.service_id, record.staff_id, starts_at, record)
         record.starts_at, record.ends_at = starts_at, starts_at + (record.ends_at - record.starts_at)
         self._save(record)
+        self._invalidate_cache(booking.org.id, record.staff_id, old_starts_at)
+        self._invalidate_cache(booking.org.id, record.staff_id, starts_at)
         self.bus.publish(RecordChanged(booking.org.id, record.data()))
         return booking
 
@@ -223,5 +271,7 @@ class BookingService:
         self, org: Organization, service_id: int, staff_id: int, starts_at: datetime, moving: Record | None = None
     ) -> None:
         day = starts_at.astimezone(MINSK).date()
-        if not any(slot.starts_at == starts_at for slot in self.slots(org, service_id, staff_id, day, moving)):
+        if not any(
+            slot.starts_at == starts_at for slot in self.slots(org, service_id, staff_id, day, moving, use_cache=False)
+        ):
             raise SlotTaken

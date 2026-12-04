@@ -38,7 +38,10 @@ class AuthService:
 
     @staticmethod
     def _password_matches(password: str, password_hash: str) -> bool:
-        return bcrypt.checkpw(password.encode(), password_hash.encode())
+        try:
+            return bcrypt.checkpw(password.encode(), password_hash.encode())
+        except ValueError:
+            return False
 
     def issue_token(self, user: User) -> str:
         payload = {"sub": str(user.id), "exp": datetime.now(UTC) + SESSION_TTL}
@@ -50,7 +53,7 @@ class AuthService:
         except jwt.InvalidTokenError as error:
             raise Unauthorized from error
         user = self.session.get(User, user_id)
-        if user is None:
+        if user is None or user.deleted_at is not None:
             raise Unauthorized
         return user
 
@@ -59,13 +62,13 @@ class AuthService:
 
     def login(self, email: str, password: str) -> User:
         user = self._by_email(email)
-        if user is None or not self._password_matches(password, user.password_hash):
+        if user is None or user.deleted_at is not None or not self._password_matches(password, user.password_hash):
             raise Unauthorized("Неверный email или пароль")
         return user
 
     def request_reset(self, email: str) -> None:
         user = self._by_email(email)
-        if user is None:
+        if user is None or user.deleted_at is not None:
             return
         link = f"{self.base_url}/reset?token={self.reset_signer.dumps({'u': user.id})}"
         self.notifier.send(
@@ -80,7 +83,7 @@ class AuthService:
     def reset(self, token: str, password: str) -> None:
         payload = self.reset_signer.loads(token, max_age=RESET_TTL_SECONDS)
         user = payload and self.session.get(User, payload["u"])
-        if not user:
+        if not user or user.deleted_at is not None:
             raise DomainError("Ссылка недействительна или устарела")
         user.password_hash = self.hash_password(password)
         self.session.commit()
@@ -120,7 +123,10 @@ class AuthService:
     def confirm_change(self, token: str) -> None:
         payload = self.change_signer.loads(token, max_age=RESET_TTL_SECONDS)
         user = payload and self.session.get(User, payload["u"])
-        if not user or (user.email, user.password_hash) != (payload["email"], payload["hash"]):
+        if not user or user.deleted_at is not None or (user.email, user.password_hash) != (
+            payload["email"],
+            payload["hash"],
+        ):
             raise DomainError("Ссылка недействительна или устарела")
         user.email = payload.get("new_email", user.email)
         user.password_hash = payload.get("new_hash", user.password_hash)
