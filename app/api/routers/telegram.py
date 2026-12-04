@@ -75,7 +75,7 @@ def get_client_telegram_link(
         org = auth.user_from_token(ot_session).organization
         if client_id is None:
             raise DomainError("Укажите клиента или токен записи")
-        client = clients.get(org.id, client_id)
+        client = clients.owned(org, client_id)
     url = client_telegram_link(credentials, client.organization_id, client.id)
     if url is None:
         raise DomainError("Telegram-бот не настроен")
@@ -147,8 +147,6 @@ def webhook(
         return reply(chat_id, "Чтобы получать уведомления о записях, поделитесь номером телефона.", ASK_PHONE)
     entity, chat_field, text = LINKS[kind]
     data = telegram_signers[kind].loads(token)
-    record = session.get(entity, data[kind]) if data else None
-    if record is None or (isinstance(record, Client) and record.deleted_at is not None):
     if not data:
         return reply(chat_id, "Ссылка недействительна. Откройте её заново из OnTime.")
     if kind == "c":

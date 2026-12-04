@@ -58,6 +58,7 @@ def test_minimal_business_card_and_404(client: TestClient, org: Organization) ->
         "staff": [],
         "rating": None,
         "reviews_count": 0,
+        "telegram_bot_url": None,
         "ai_voice": True,
     }
 
@@ -186,22 +187,19 @@ def test_rating_threshold_and_reviews_pagination(client: TestClient, session: Se
     assert card_after["reviews_count"] == 3
     assert card_after["rating"] == 4.7
 
-    # Paginated reviews: newest published_at first
-    page1 = client.get("/api/public/salon/reviews", params={"page": 1, "limit": 2})
+    # Reviews: newest published_at first, fixed page size
+    page1 = client.get("/api/public/salon/reviews")
     assert page1.status_code == 200
     body1 = page1.json()
-    assert (body1["total"], body1["page"], body1["limit"], body1["pages"]) == (3, 1, 2, 2)
-    assert [item["id"] for item in body1["items"]] == [r3.id, r2.id]
+    assert (body1["total"], body1["page"], body1["page_size"]) == (3, 1, 10)
+    assert [item["id"] for item in body1["items"]] == [r3.id, r2.id, r1.id]
     assert body1["items"][0]["author_name"] == "Анна"
     assert body1["items"][0]["reply"]["text"] == "Спасибо за отзыв, учтём!"
     assert body1["items"][1]["author_name"] == "Клиент"
     assert body1["items"][1]["reply"] is None
 
-    page2 = client.get("/api/public/salon/reviews", params={"page": 2, "limit": 2}).json()
-    assert [item["id"] for item in page2["items"]] == [r1.id]
-
     assert client.get("/api/public/salon/reviews", params={"page": 0}).status_code == 422
-    assert client.get("/api/public/salon/reviews", params={"limit": 100}).status_code == 422
+    assert client.get("/api/public/salon/reviews", params={"page": 2}).json()["items"] == []
 
 
 def test_photo_serving_and_isolation(

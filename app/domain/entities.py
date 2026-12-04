@@ -64,14 +64,17 @@ def created_at() -> Mapped[datetime]:
 
 class User(Entity):
     __tablename__ = "users"
+    __table_args__ = (CheckConstraint(r"phone ~ '^\+375[0-9]{9}$'", "phone_format"),)
 
     email: Mapped[str] = mapped_column(CITEXT, unique=True)
     password_hash: Mapped[str]
     first_name: Mapped[str]
     last_name: Mapped[str]
+    phone: Mapped[str | None]
+    deleted_at: Mapped[datetime | None]
     created_at: Mapped[datetime] = created_at()
 
-    organization: Mapped["Organization"] = relationship(back_populates="owner")
+    organization: Mapped["Organization | None"] = relationship(back_populates="owner")
 
 
 class City(Entity):

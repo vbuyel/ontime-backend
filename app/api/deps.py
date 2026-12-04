@@ -1,5 +1,4 @@
 import threading
-from collections.abc import Callable, Mapping
 from collections.abc import Callable, Mapping, MutableMapping
 from datetime import date
 from functools import cache
@@ -56,8 +55,6 @@ from app.domain.services.client_accounts import ClientAccountService
 from app.domain.services.clients import ClientService
 from app.domain.services.credentials import CredentialService
 from app.domain.services.market import MarketService
-from app.domain.services.market import MockMarketService
-from app.domain.services.market import BusyCache, MarketService
 from app.domain.services.organizations import OrganizationService
 from app.domain.services.reviews import ReviewService
 from app.domain.services.usage import UsageService
@@ -89,9 +86,7 @@ telegram_signers = {
 bus = EventBus()
 occupancy_cache: TTLCache[tuple[str, date], list[Span]] = TTLCache(maxsize=4096, ttl=60)
 occupancy_cache_lock = threading.Lock()
-market = MockMarketService()
 vault = FernetVault(settings.credentials_key)
-market_busy_cache = BusyCache()
 google_callback = f"{settings.public_base_url}/api/integrations/google/callback"
 google: OAuthConnector
 calendar: CalendarSync
@@ -162,12 +157,6 @@ def get_calendar() -> CalendarSync:
 
 def get_bus() -> EventBus:
     return bus
-
-
-def get_market() -> MockMarketService:
-    return market
-def get_market_cache() -> BusyCache:
-    return market_busy_cache
 
 
 @cache
@@ -281,20 +270,12 @@ def get_catalog(session: SessionDep) -> CatalogService:
 
 def get_market(session: SessionDep, calendars: CalendarSyncDep) -> MarketService:
     return MarketService(session, calendars, occupancy_cache, occupancy_cache_lock)
-def get_market(
-    session: SessionDep,
-    calendars: CalendarSyncDep,
-    busy_cache: Annotated[BusyCache, Depends(get_market_cache)],
-) -> MarketService:
-    return MarketService(session, calendars, busy_cache)
 
 
 def get_waitlist(session: SessionDep) -> WaitlistService:
     return WaitlistService(session, ClientService(session))
 
 
-def get_reviews(session: SessionDep) -> ReviewService:
-    return ReviewService(session)
 def get_reviews(session: SessionDep, bookings: Annotated[BookingService, Depends(get_booking)]) -> ReviewService:
     return ReviewService(session, bookings)
 
@@ -354,7 +335,6 @@ GoogleDep = Annotated[OAuthConnector, Depends(get_google)]
 BookingDep = Annotated[BookingService, Depends(get_booking)]
 BusinessCardDep = Annotated[BusinessCardService, Depends(get_business_card)]
 CatalogDep = Annotated[CatalogService, Depends(get_catalog)]
-MarketDep = Annotated[MockMarketService, Depends(get_market)]
 MarketDep = Annotated[MarketService, Depends(get_market)]
 AnalyticsDep = Annotated[AnalyticsService, Depends(get_analytics)]
 WaitlistDep = Annotated[WaitlistService, Depends(get_waitlist)]

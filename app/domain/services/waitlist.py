@@ -33,7 +33,6 @@ class WaitlistService:
         if time_from >= time_to:
             raise DomainError("Время «с» должно быть раньше времени «до»")
         client = self.clients.upsert(org_id, data, reject_blocked=True)
-        self.clients.ensure_not_blocked(org_id, data.phone)
         client = self.clients.upsert(org_id, data)
         self.session.add(
             WaitlistEntry(

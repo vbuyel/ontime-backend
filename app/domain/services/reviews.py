@@ -1,19 +1,37 @@
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+
 from psycopg.errors import UniqueViolation
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, selectinload
 
-from app.domain.entities import Review, ReviewReply
+from app.domain.entities import Organization, Review, ReviewReply
 from app.domain.errors import Conflict, DomainError, NotFound
+from app.domain.services.booking import BookingService
 
+REVIEW_WINDOW = timedelta(days=30)
+EDIT_WINDOW = timedelta(hours=24)
+MIN_RATING_REVIEWS = 3
+PAGE_SIZE = 10
 MAX_REPLY_LENGTH = 1000
 
 
-class ReviewService:
-    """Organization reviews and immediate owner replies."""
+@dataclass(frozen=True)
+class PublicReviewsPage:
+    total: int
+    average_rating: float | None
+    page: int
+    page_size: int
+    items: list[Review]
 
-    def __init__(self, session: Session) -> None:
+
+class ReviewService:
+    """Client reviews linked to a confirmed completed visit (TZ 4.2.6.3, D32, D60) and immediate owner replies."""
+
+    def __init__(self, session: Session, bookings: BookingService) -> None:
         self.session = session
+        self.bookings = bookings
 
     def list_for_org(self, org_id: int) -> list[Review]:
         """All reviews of the organization (every status), newest first."""
@@ -42,40 +60,13 @@ class ReviewService:
         reply = ReviewReply(review=review, text=body)
         self.session.add(reply)
         try:
-            self.session.flush()
-from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
-
-from psycopg.errors import UniqueViolation
-from sqlalchemy import func, select
-from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session, selectinload
-
-from app.domain.entities import Organization, Review
-from app.domain.errors import Conflict, DomainError, NotFound
-from app.domain.services.booking import BookingService
-
-REVIEW_WINDOW = timedelta(days=30)
-EDIT_WINDOW = timedelta(hours=24)
-MIN_RATING_REVIEWS = 3
-PAGE_SIZE = 10
-
-
-@dataclass(frozen=True)
-class PublicReviewsPage:
-    total: int
-    average_rating: float | None
-    page: int
-    page_size: int
-    items: list[Review]
-
-
-class ReviewService:
-    """Client reviews linked to a confirmed completed visit (TZ 4.2.6.3, D32, D60)."""
-
-    def __init__(self, session: Session, bookings: BookingService) -> None:
-        self.session = session
-        self.bookings = bookings
+            self.session.commit()
+        except IntegrityError as error:
+            self.session.rollback()
+            if isinstance(error.orig, UniqueViolation):
+                raise Conflict("Ответ на этот отзыв уже опубликован") from error
+            raise
+        return reply
 
     def create(self, token: str, rating: int, text: str, now: datetime | None = None) -> Review:
         now = now or datetime.now(UTC)
@@ -117,9 +108,6 @@ class ReviewService:
         except IntegrityError as error:
             self.session.rollback()
             if isinstance(error.orig, UniqueViolation):
-                raise Conflict("Ответ на этот отзыв уже опубликован") from error
-            raise
-        return reply
                 raise Conflict("Отзыв на эту запись уже оставлен") from None
             raise
         self.session.refresh(review)

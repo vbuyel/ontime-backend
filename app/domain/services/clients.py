@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session
 
 from app.domain.booking import ClientData
 from app.domain.entities import Client, ClientTag, Credential, Organization, Record, Service, Staff
-from app.domain.errors import Conflict, DomainError, NotFound
+from app.domain.errors import ClientBlocked, Conflict, DomainError, NotFound
 
 OWN_BOTS = select(Credential.organization_id).filter_by(kind="telegram_bot")
 MAX_TAGS = 10
@@ -51,12 +51,17 @@ class ClientSummary:
     marketing_consent_at: datetime | None
     unsubscribed_at: datetime | None
     blocked_at: datetime | None
+    block_reason: str | None
     deleted_at: datetime | None
     tags: list[str]
     visits_count: int
     revenue: Decimal
     last_visit_at: datetime | None
     created_at: datetime
+
+    @property
+    def is_blocked(self) -> bool:
+        return self.blocked_at is not None
 
 
 @dataclass(frozen=True)
@@ -81,7 +86,7 @@ class ClientService:
                 .with_for_update()
             )
             if existing is not None and existing.blocked_at is not None:
-                raise Conflict("Запись недоступна. Свяжитесь с бизнесом")
+                raise ClientBlocked
         new = insert(Client).values(organization_id=org_id, phone=data.phone, name=data.name, email=data.email)
         client = self.session.scalars(
             new.on_conflict_do_update(
@@ -105,6 +110,19 @@ class ClientService:
             )
             is not None
         )
+
+    def link_telegram_by_id(self, client_id: int, chat_id: int, org_id: int | None = None) -> Client | None:
+        """Binds a chat to a client from a signed deep link; own-bot webhooks only link clients of that org."""
+        client = self.session.get(Client, client_id)
+        if client is None or client.deleted_at is not None or (org_id is not None and client.organization_id != org_id):
+            return None
+        client.telegram_chat_id = chat_id
+        self.session.commit()
+        return client
+
+    def unlink_telegram(self, org: Organization, client_id: int) -> None:
+        self.owned(org, client_id).telegram_chat_id = None
+        self.session.commit()
 
     def link_telegram(self, org_id: int | None, phone: str, name: str, chat_id: int) -> int:
         """A contact the client shared with a bot. A business's own bot (`org_id`) adds the client if they are new;
@@ -181,6 +199,7 @@ class ClientService:
         q: str | None = None,
         tag: str | None = None,
         has_consent: bool | None = None,
+        blocked: bool | None = None,
         inactive_days: int | None = None,
         limit: int = 100,
         offset: int = 0,
@@ -219,6 +238,8 @@ class ClientService:
             query = query.where(Client.marketing_consent_at.is_not(None), Client.unsubscribed_at.is_(None))
         elif has_consent is False:
             query = query.where(or_(Client.marketing_consent_at.is_(None), Client.unsubscribed_at.is_not(None)))
+        if blocked is not None:
+            query = query.where(Client.blocked_at.is_not(None) if blocked else Client.blocked_at.is_(None))
         if inactive_days is not None:
             if not 1 <= inactive_days <= MAX_INACTIVE_DAYS:
                 raise DomainError(f"Период неактивности должен быть от 1 до {MAX_INACTIVE_DAYS} дней")
@@ -231,10 +252,10 @@ class ClientService:
         ]
 
     def get_card(self, org: Organization, client_id: int) -> ClientCard:
-        return self._card(self._owned(org, client_id))
+        return self._card(self.owned(org, client_id))
 
     def update(self, org: Organization, client_id: int, fields: dict[str, Any]) -> ClientCard:
-        client = self._lock_active(org, client_id)
+        client = self._lock_active(org.id, client_id)
         for field, value in fields.items():
             setattr(client, field, value)
         try:
@@ -248,7 +269,7 @@ class ClientService:
         return self._card(client)
 
     def add_tag(self, org: Organization, client_id: int, tag: str) -> list[str]:
-        client = self._lock_active(org, client_id)
+        client = self._lock_active(org.id, client_id)
         normalized = tag.strip().lower()
         if not 1 <= len(normalized) <= 20:
             raise DomainError("Тег должен быть от 1 до 20 символов")
@@ -262,30 +283,31 @@ class ClientService:
         return client.tag_names
 
     def remove_tag(self, org: Organization, client_id: int, tag: str) -> list[str]:
-        client = self._lock_active(org, client_id)
+        client = self._lock_active(org.id, client_id)
         normalized = tag.strip().lower()
         self.session.execute(delete(ClientTag).where(ClientTag.client_id == client.id, ClientTag.tag == normalized))
         self.session.commit()
         self.session.refresh(client, attribute_names=["tags"])
         return client.tag_names
 
-    def block(self, org: Organization, client_id: int) -> ClientCard:
-        client = self._lock_active(org, client_id)
+    def block(self, org_id: int, client_id: int, reason: str | None = None) -> ClientCard:
+        """Blocks the client; blocking again keeps the first block time and replaces the (trimmed) reason."""
+        client = self._lock_active(org_id, client_id)
         if client.blocked_at is None:
             client.blocked_at = self.now()
-            self.session.commit()
+        client.block_reason = reason.strip() or None if reason is not None else None
+        self.session.commit()
         return self._card(client)
 
-    def unblock(self, org: Organization, client_id: int) -> ClientCard:
-        client = self._lock_active(org, client_id)
-        if client.blocked_at is not None:
-            client.blocked_at = None
-            self.session.commit()
+    def unblock(self, org_id: int, client_id: int) -> ClientCard:
+        client = self._lock_active(org_id, client_id)
+        client.blocked_at = client.block_reason = None
+        self.session.commit()
         return self._card(client)
 
     def delete(self, org: Organization, client_id: int) -> None:
         """Anonymizes the client's personal data while preserving historical records for analytics."""
-        client = self._lock_active(org, client_id)
+        client = self._lock_active(org.id, client_id)
         client.name = DELETED_CLIENT_NAME
         client.phone = None
         client.email = None
@@ -298,15 +320,15 @@ class ClientService:
         self.session.execute(delete(ClientTag).where(ClientTag.client_id == client.id))
         self.session.commit()
 
-    def _owned(self, org: Organization, client_id: int) -> Client:
+    def owned(self, org: Organization, client_id: int) -> Client:
         client = self.session.get(Client, client_id)
         if client is None or client.organization_id != org.id:
             raise NotFound("Клиент не найден")
         return client
 
-    def _lock_active(self, org: Organization, client_id: int) -> Client:
+    def _lock_active(self, org_id: int, client_id: int) -> Client:
         client = self.session.scalar(
-            select(Client).where(Client.id == client_id, Client.organization_id == org.id).with_for_update()
+            select(Client).where(Client.id == client_id, Client.organization_id == org_id).with_for_update()
         )
         if client is None:
             raise NotFound("Клиент не найден")
@@ -326,6 +348,7 @@ class ClientService:
             marketing_consent_at=client.marketing_consent_at,
             unsubscribed_at=client.unsubscribed_at,
             blocked_at=client.blocked_at,
+            block_reason=client.block_reason,
             deleted_at=client.deleted_at,
             tags=client.tag_names,
             visits_count=visits_count,

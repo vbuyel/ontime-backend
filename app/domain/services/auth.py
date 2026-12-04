@@ -123,9 +123,14 @@ class AuthService:
     def confirm_change(self, token: str) -> None:
         payload = self.change_signer.loads(token, max_age=RESET_TTL_SECONDS)
         user = payload and self.session.get(User, payload["u"])
-        if not user or user.deleted_at is not None or (user.email, user.password_hash) != (
-            payload["email"],
-            payload["hash"],
+        if (
+            not user
+            or user.deleted_at is not None
+            or (user.email, user.password_hash)
+            != (
+                payload["email"],
+                payload["hash"],
+            )
         ):
             raise DomainError("Ссылка недействительна или устарела")
         user.email = payload.get("new_email", user.email)

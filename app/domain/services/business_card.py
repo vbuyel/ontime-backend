@@ -106,9 +106,7 @@ class BusinessCardService:
 
         staff_rows = list(
             self.session.scalars(
-                select(Staff)
-                .where(Staff.organization_id == org.id, Staff.is_active)
-                .order_by(Staff.id.asc())
+                select(Staff).where(Staff.organization_id == org.id, Staff.is_active).order_by(Staff.id.asc())
             )
         )
         staff: list[CardStaff] = []
@@ -123,9 +121,7 @@ class BusinessCardService:
             )
         ).one()
         rating = (
-            round(float(avg_rating), 1)
-            if reviews_count >= MIN_REVIEWS_FOR_RATING and avg_rating is not None
-            else None
+            round(float(avg_rating), 1) if reviews_count >= MIN_REVIEWS_FOR_RATING and avg_rating is not None else None
         )
 
         return BusinessCard(

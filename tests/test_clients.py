@@ -7,6 +7,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.domain.entities import Client, ClientTag, Organization, Record, User
+from app.domain.errors import ClientBlocked
 from app.domain.services.clients import DELETED_CLIENT_NAME, ClientService
 from tests.conftest import Salon
 
@@ -225,7 +226,7 @@ def test_blocking_forbids_booking_waitlist_and_marketing(
     # Excluded from marketing audience
     assert ClientService(session).audience(org.id) == []
 
-    # Public booking is refused with 409
+    # Public booking is refused with 403
     booking = owner.post(
         "/api/public/salon/bookings",
         json={
@@ -236,10 +237,10 @@ def test_blocking_forbids_booking_waitlist_and_marketing(
             "phone": client.phone,
         },
     )
-    assert booking.status_code == 409
-    assert booking.json()["detail"] == "Запись недоступна. Свяжитесь с бизнесом"
+    assert booking.status_code == 403
+    assert booking.json()["detail"] == ClientBlocked.message
 
-    # Waitlist join is also refused with 409
+    # Waitlist join is also refused with 403
     waitlist = owner.post(
         "/api/public/salon/waitlist",
         json={
@@ -251,8 +252,8 @@ def test_blocking_forbids_booking_waitlist_and_marketing(
             "phone": client.phone,
         },
     )
-    assert waitlist.status_code == 409
-    assert waitlist.json()["detail"] == "Запись недоступна. Свяжитесь с бизнесом"
+    assert waitlist.status_code == 403
+    assert waitlist.json()["detail"] == ClientBlocked.message
 
     # Unblocking restores booking and marketing audience
     unblocked = owner.post(f"/api/clients/{client.id}/unblock")

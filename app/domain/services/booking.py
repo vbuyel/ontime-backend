@@ -154,10 +154,7 @@ class BookingService:
         marketing: bool = False,
     ) -> str:
         """Returns the token of the record's link. `marketing`: the client ticked «Получать акции и новости»."""
-        self.clients.ensure_not_blocked(org.id, client.phone)
         service = self.catalog.service(org, service_id)
-        if self.clients.is_blocked(org.id, client.phone):
-            raise Conflict("Запись недоступна. Свяжитесь с бизнесом")
         self._offered(org, service_id, staff_id, starts_at)
         contact = self.clients.upsert(org.id, client, reject_blocked=True)
         if marketing:
@@ -222,6 +219,7 @@ class BookingService:
         if record.client.blocked_at is not None:
             raise ClientBlocked
         self._offered(booking.org, record.service_id, record.staff_id, starts_at, record)
+        old_starts_at = record.starts_at
         record.starts_at, record.ends_at = starts_at, starts_at + (record.ends_at - record.starts_at)
         self._save(record)
         self._invalidate_cache(booking.org.id, record.staff_id, old_starts_at)
