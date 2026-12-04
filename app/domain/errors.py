@@ -20,6 +20,11 @@ class Unauthorized(DomainError):
     message = "Требуется вход"
 
 
+class Forbidden(DomainError):
+    status_code = 403
+    message = "Доступ запрещён"
+
+
 class UnpNotFound(NotFound):
     message = "УНП не найден в реестре"
 
