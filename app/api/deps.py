@@ -55,6 +55,7 @@ from app.domain.services.client_accounts import ClientAccountService
 from app.domain.services.clients import ClientService
 from app.domain.services.credentials import CredentialService
 from app.domain.services.organizations import OrganizationService
+from app.domain.services.reviews import ReviewService
 from app.domain.services.usage import UsageService
 from app.domain.services.waitlist import WaitlistService
 from app.domain.services.workflows import WorkflowService
@@ -268,6 +269,10 @@ def get_waitlist(session: SessionDep) -> WaitlistService:
     return WaitlistService(session, ClientService(session))
 
 
+def get_reviews(session: SessionDep, bookings: Annotated[BookingService, Depends(get_booking)]) -> ReviewService:
+    return ReviewService(session, bookings)
+
+
 def get_toolbox(
     calendar: Annotated[CalendarSync, Depends(get_calendar)],
     credentials: CredentialsDep,
@@ -325,6 +330,7 @@ BusinessCardDep = Annotated[BusinessCardService, Depends(get_business_card)]
 CatalogDep = Annotated[CatalogService, Depends(get_catalog)]
 AnalyticsDep = Annotated[AnalyticsService, Depends(get_analytics)]
 WaitlistDep = Annotated[WaitlistService, Depends(get_waitlist)]
+ReviewsDep = Annotated[ReviewService, Depends(get_reviews)]
 SpeechDep = Annotated[Callable[[], tuple[SpeechToText, TextToSpeech]], Depends(get_speech)]
 
 

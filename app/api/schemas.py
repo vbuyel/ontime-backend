@@ -310,9 +310,51 @@ class PublicBookingOut(BaseModel):
     staff: str
     staff_id: int
     starts_at: datetime
+    ends_at: datetime
     telegram_link: str | None
     telegram_linked: bool = False
     confirm_by: datetime | None  # set while the organization has not confirmed the record yet
+
+
+ReviewStatus = Literal["pending", "published", "rejected", "blocked"]
+ReviewText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=1000)]
+
+
+class ReviewIn(BaseModel):
+    rating: int = Field(ge=1, le=5)
+    text: ReviewText
+
+
+class ReviewPatch(BaseModel):
+    rating: int | None = Field(None, ge=1, le=5)
+    text: ReviewText | None = None
+
+
+class ClientReviewOut(BaseModel):
+    id: int
+    rating: int
+    text: str
+    status: ReviewStatus
+    can_edit: bool
+    created_at: datetime
+    published_at: datetime | None
+
+
+class PublicReviewOut(BaseModel):
+    id: int
+    author_name: str
+    rating: int
+    text: str
+    created_at: datetime
+    published_at: datetime | None
+
+
+class PublicReviewsOut(BaseModel):
+    total: int
+    average_rating: float | None
+    page: int
+    page_size: int
+    items: list[PublicReviewOut]
 
 
 class PendingRecordOut(BaseModel):

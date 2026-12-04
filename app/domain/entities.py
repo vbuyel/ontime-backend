@@ -391,6 +391,44 @@ class WaitlistEntry(Entity):
     client: Mapped[Client] = relationship()
 
 
+class Review(Entity):
+    """A client review left after a confirmed completed visit; survives deletion of the record or client."""
+
+    __tablename__ = "reviews"
+    __table_args__ = (
+        CheckConstraint("rating BETWEEN 1 AND 5", "rating_range"),
+        CheckConstraint("char_length(text) BETWEEN 1 AND 1000", "text_length"),
+        CheckConstraint("text ~ '[^[:space:]]'", "text_not_blank"),
+        CheckConstraint("status IN ('pending', 'published', 'rejected', 'blocked')", "status_known"),
+        CheckConstraint("block_reason IS NULL OR char_length(block_reason) BETWEEN 1 AND 500", "block_reason_length"),
+        CheckConstraint(
+            "complaint_reason IS NULL OR char_length(complaint_reason) BETWEEN 1 AND 500",
+            "complaint_reason_length",
+        ),
+        Index(
+            "ix_reviews_org_published",
+            "organization_id",
+            "published_at",
+            postgresql_where=text("status = 'published'"),
+        ),
+        Index("ix_reviews_org_client_created", "organization_id", "client_id", "created_at"),
+    )
+
+    organization_id: Mapped[int] = mapped_column(ForeignKey("organizations.id", ondelete="CASCADE"))
+    record_id: Mapped[int | None] = mapped_column(ForeignKey("records.id", ondelete="SET NULL"), unique=True)
+    client_id: Mapped[int | None] = mapped_column(ForeignKey("clients.id", ondelete="SET NULL"))
+    rating: Mapped[int] = mapped_column(SmallInteger)
+    text: Mapped[str]
+    status: Mapped[str] = mapped_column(server_default=text("'pending'"))
+    block_reason: Mapped[str | None]
+    complaint_reason: Mapped[str | None]
+    complaint_at: Mapped[datetime | None]
+    created_at: Mapped[datetime] = created_at()
+    published_at: Mapped[datetime | None]
+
+    client: Mapped[Client | None] = relationship()
+
+
 class CallbackRequest(Entity):
     __tablename__ = "callback_requests"
 

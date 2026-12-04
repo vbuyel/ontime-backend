@@ -11,6 +11,7 @@ from app.api.deps import (
     ClientsDep,
     CredentialsDep,
     OrgsDep,
+    ReviewsDep,
     SessionDep,
     UsageDep,
     WaitlistDep,
@@ -21,6 +22,7 @@ from app.api.deps import (
 from app.api.schemas import (
     BookedOut,
     BookingIn,
+    ClientReviewOut,
     CityOut,
     MoveIn,
     PhotoOut,
@@ -29,6 +31,10 @@ from app.api.schemas import (
     PublicCategoryOut,
     PublicOrgOut,
     PublicReviewOut,
+    PublicReviewsOut,
+    PublicStaffOut,
+    ReviewIn,
+    ReviewPatch,
     PublicStaffOut,
     ReviewsPageOut,
     ServiceOut,
@@ -40,9 +46,10 @@ from app.api.schemas import (
 from app.config import settings
 from app.domain.booking import ClientData
 from app.domain.clock import MINSK
-from app.domain.entities import Client, Organization
+from app.domain.entities import Client, Organization, Review
 from app.domain.errors import NotFound
 from app.domain.services.booking import Booking
+from app.domain.services.reviews import ReviewService
 
 router = APIRouter(prefix="/public")
 
@@ -64,12 +71,26 @@ def booking_out(booking: Booking, credentials: CredentialsDep) -> PublicBookingO
         staff=record.staff.name,
         staff_id=record.staff_id,
         starts_at=record.starts_at,
+        ends_at=record.ends_at,
+        telegram_link=telegram_link("c", client.id) if client.telegram_chat_id is None else None,
         telegram_link=telegram_link("c", client.id)
         if client.telegram_chat_id is None and client.deleted_at is None
         else None,
         telegram_link=None if linked else client_telegram_link(credentials, booking.org.id, client.id),
         telegram_linked=linked,
         confirm_by=None if record.confirmed_at else record.confirm_by,
+    )
+
+
+def client_review_out(review: Review) -> ClientReviewOut:
+    return ClientReviewOut(
+        id=review.id,
+        rating=review.rating,
+        text=review.text,
+        status=review.status,
+        can_edit=ReviewService.can_edit(review),
+        created_at=review.created_at,
+        published_at=review.published_at,
     )
 
 
@@ -86,6 +107,21 @@ def cancel_booking(token: str, bookings: BookingDep) -> None:
 @router.post("/bookings/{token}/move")
 def move_booking(token: str, body: MoveIn, bookings: BookingDep, credentials: CredentialsDep) -> PublicBookingOut:
     return booking_out(bookings.move(token, body.starts_at), credentials)
+
+
+@router.get("/bookings/{token}/review")
+def get_booking_review(token: str, reviews: ReviewsDep) -> ClientReviewOut:
+    return client_review_out(reviews.get_by_token(token))
+
+
+@router.post("/bookings/{token}/review", status_code=status.HTTP_201_CREATED)
+def create_booking_review(token: str, body: ReviewIn, reviews: ReviewsDep) -> ClientReviewOut:
+    return client_review_out(reviews.create(token, body.rating, body.text))
+
+
+@router.patch("/bookings/{token}/review")
+def update_booking_review(token: str, body: ReviewPatch, reviews: ReviewsDep) -> ClientReviewOut:
+    return client_review_out(reviews.update(token, rating=body.rating, text=body.text))
 
 
 @router.get("/unsubscribe/{token}")
@@ -183,6 +219,28 @@ def join_waitlist(
     client = waitlist.join(
         org.id, body.service_id, body.staff_id, body.date, body.time_from, body.time_to, contacts, today
     )
+    return TelegramLinkOut(telegram_link=telegram_link("c", client.id) if client.telegram_chat_id is None else None)
+
+
+@router.get("/{slug}/reviews")
+def list_org_reviews(org: PublicOrg, reviews: ReviewsDep, page: int = Query(1, ge=1)) -> PublicReviewsOut:
+    result = reviews.public_list(org, page=page)
+    return PublicReviewsOut(
+        total=result.total,
+        average_rating=result.average_rating,
+        page=result.page,
+        page_size=result.page_size,
+        items=[
+            PublicReviewOut(
+                id=item.id,
+                author_name=item.client.name if item.client is not None else "Клиент",
+                rating=item.rating,
+                text=item.text,
+                created_at=item.created_at,
+                published_at=item.published_at,
+            )
+            for item in result.items
+        ],
     linked = client.telegram_chat_id is not None
     return TelegramLinkOut(
         telegram_link=None if linked else client_telegram_link(credentials, org.id, client.id),
