@@ -54,7 +54,7 @@ class AuthService:
             raise Unauthorized from error
         version = payload.get("token_version", 0)
         user = self.session.get(User, user_id)
-        if user is None or type(version) is not int or version != user.token_version:
+        if user is None or not user.is_active or type(version) is not int or version != user.token_version:
             raise Unauthorized
         return user
 
@@ -71,7 +71,7 @@ class AuthService:
 
     def login(self, email: str, password: str) -> User:
         user = self._by_email(email)
-        if user is None or not self._password_matches(password, user.password_hash):
+        if user is None or not user.is_active or not self._password_matches(password, user.password_hash):
             raise Unauthorized("Неверный email или пароль")
         return user
 

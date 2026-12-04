@@ -18,6 +18,7 @@ from app.adapters.telegram_bot import TelegramBot, TelegramConnector
 from app.adapters.tokens import CompactSigner, ItsDangerousSigner, SealedSigner
 from app.config import settings
 from app.domain.entities import Organization, User
+from app.domain.errors import Forbidden
 from app.domain.events import (
     CalendarConflict,
     EventBus,
@@ -44,6 +45,7 @@ from app.domain.services.analytics import AnalyticsService
 from app.domain.services.assistant import AssistantAgent
 from app.domain.services.auth import AuthService
 from app.domain.services.booking import BookingService
+from app.domain.services.cabinet_access import CabinetAccess, user_organization
 from app.domain.services.calendar_sync import CalendarSyncService
 from app.domain.services.catalog import CatalogService
 from app.domain.services.clients import ClientService
@@ -288,8 +290,25 @@ def current_user(auth: AuthDep, ot_session: Annotated[str | None, Cookie()] = No
 CurrentUser = Annotated[User, Depends(current_user)]
 
 
+def get_access(user: CurrentUser, session: SessionDep) -> CabinetAccess:
+    return CabinetAccess(user, session)
+
+
+Access = Annotated[CabinetAccess, Depends(get_access)]
+
+
+def director_access(access: Access) -> CabinetAccess:
+    access.require_director()
+    return access
+
+
+Director = Annotated[CabinetAccess, Depends(director_access)]
+
+
 def current_org(user: CurrentUser) -> Organization:
-    return user.organization
+    if user.role != "director":
+        raise Forbidden()
+    return user_organization(user)
 
 
 CurrentOrg = Annotated[Organization, Depends(current_org)]
