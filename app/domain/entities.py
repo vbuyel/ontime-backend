@@ -18,6 +18,7 @@ from sqlalchemy import (
     MetaData,
     Numeric,
     SmallInteger,
+    String,
     Table,
     Text,
     UniqueConstraint,
@@ -390,3 +391,43 @@ class WorkflowRunStep(Base):
     output: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
     error: Mapped[str | None]
     at: Mapped[datetime] = mapped_column(server_default=func.now())
+
+
+class Review(Entity):
+    __tablename__ = "reviews"
+    __table_args__ = (
+        CheckConstraint("rating BETWEEN 1 AND 5", "rating_range"),
+        CheckConstraint("text ~ '[^[:space:]]'", "text_not_blank"),
+        CheckConstraint("status IN ('pending', 'published', 'rejected', 'blocked')", "status_known"),
+        Index(None, "organization_id", "created_at"),
+    )
+
+    organization_id: Mapped[int] = mapped_column(ForeignKey("organizations.id"))
+    record_id: Mapped[int | None] = mapped_column(ForeignKey("records.id", ondelete="SET NULL"), unique=True)
+    client_id: Mapped[int | None] = mapped_column(ForeignKey("clients.id", ondelete="SET NULL"))
+    rating: Mapped[int] = mapped_column(SmallInteger)
+    text: Mapped[str] = mapped_column(String(1000))
+    status: Mapped[str] = mapped_column(server_default="pending")
+    block_reason: Mapped[str | None] = mapped_column(String(500))
+    complaint_reason: Mapped[str | None] = mapped_column(String(500))
+    complaint_at: Mapped[datetime | None]
+    created_at: Mapped[datetime] = created_at()
+    published_at: Mapped[datetime | None]
+
+    client: Mapped[Client | None] = relationship()
+    reply: Mapped["ReviewReply | None"] = relationship(
+        back_populates="review", uselist=False, lazy="selectin", cascade="all, delete-orphan", passive_deletes=True
+    )
+
+
+class ReviewReply(Base):
+    """Single owner reply to a review; published immediately without moderation."""
+
+    __tablename__ = "review_replies"
+    __table_args__ = (CheckConstraint("text ~ '[^[:space:]]'", "text_not_blank"),)
+
+    review_id: Mapped[int] = mapped_column(ForeignKey("reviews.id", ondelete="CASCADE"), primary_key=True)
+    text: Mapped[str] = mapped_column(String(1000))
+    created_at: Mapped[datetime] = created_at()
+
+    review: Mapped[Review] = relationship(back_populates="reply")
