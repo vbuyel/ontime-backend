@@ -2,6 +2,7 @@ from datetime import date, datetime, time
 from decimal import Decimal
 from typing import Annotated, Any, Literal
 
+from pydantic import AwareDatetime, BaseModel, ConfigDict, EmailStr, Field, StringConstraints, field_validator
 from pydantic import AwareDatetime, BaseModel, ConfigDict, EmailStr, Field, StringConstraints, model_validator
 from pydantic import (
     AwareDatetime,
@@ -550,6 +551,37 @@ class AnalyticsOut(BaseModel):
     staff: list[MasterLoadOut]
 
 
+ReviewStatus = Literal["pending", "published", "rejected", "blocked"]
+
+
+class ReviewReplyIn(BaseModel):
+    text: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=1000)]
+
+    @field_validator("text")
+    @classmethod
+    def no_nul_bytes(cls, value: str) -> str:
+        if "\x00" in value:
+            raise ValueError("NUL bytes are not allowed")
+        return value
+
+
+class ReviewReplyOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    review_id: int
+    text: str
+    created_at: datetime
+
+
+class ReviewOut(BaseModel):
+    id: int
+    rating: int
+    text: str
+    status: ReviewStatus
+    author_name: str
+    created_at: datetime
+    published_at: datetime | None
+    reply: ReviewReplyOut | None
 class ErrorOut(BaseModel):
     detail: str
 

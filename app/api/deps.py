@@ -287,6 +287,8 @@ def get_waitlist(session: SessionDep) -> WaitlistService:
     return WaitlistService(session, ClientService(session))
 
 
+def get_reviews(session: SessionDep) -> ReviewService:
+    return ReviewService(session)
 def get_reviews(session: SessionDep, bookings: Annotated[BookingService, Depends(get_booking)]) -> ReviewService:
     return ReviewService(session, bookings)
 
