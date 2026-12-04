@@ -1,4 +1,5 @@
 import threading
+from collections.abc import Callable, Mapping
 from collections.abc import Callable, Mapping, MutableMapping
 from datetime import date
 from functools import cache
@@ -54,6 +55,7 @@ from app.domain.services.catalog import CatalogService
 from app.domain.services.client_accounts import ClientAccountService
 from app.domain.services.clients import ClientService
 from app.domain.services.credentials import CredentialService
+from app.domain.services.market import MarketService
 from app.domain.services.market import MockMarketService
 from app.domain.services.market import BusyCache, MarketService
 from app.domain.services.organizations import OrganizationService
@@ -85,6 +87,8 @@ telegram_signers = {
 }
 
 bus = EventBus()
+occupancy_cache: TTLCache[tuple[str, date], list[Span]] = TTLCache(maxsize=4096, ttl=60)
+occupancy_cache_lock = threading.Lock()
 market = MockMarketService()
 vault = FernetVault(settings.credentials_key)
 market_busy_cache = BusyCache()
@@ -275,6 +279,8 @@ def get_catalog(session: SessionDep) -> CatalogService:
     return CatalogService(session)
 
 
+def get_market(session: SessionDep, calendars: CalendarSyncDep) -> MarketService:
+    return MarketService(session, calendars, occupancy_cache, occupancy_cache_lock)
 def get_market(
     session: SessionDep,
     calendars: CalendarSyncDep,

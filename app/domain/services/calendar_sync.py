@@ -1,15 +1,18 @@
 import logging
 import re
+import threading
 import uuid
-from datetime import UTC, datetime, timedelta
+from collections.abc import Mapping, MutableMapping
+from datetime import UTC, date, datetime, time, timedelta
 
 from psycopg.errors import ExclusionViolation
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from app.domain.entities import Organization, Record, Staff, StaffCalendar
-from app.domain.errors import NotFound
+from app.domain.clock import MINSK
+from app.domain.entities import Credential, Organization, Record, Staff, StaffCalendar
+from app.domain.errors import CalendarUnavailable, InvalidCredential, NotFound
 from app.domain.events import CalendarConflict, EventBus, RecordCancelled, RecordChanged, RecordDeclined
 from app.domain.ports import CalendarEvent, CalendarSync, Span
 from app.domain.services.credentials import CredentialService
@@ -18,6 +21,7 @@ log = logging.getLogger(__name__)
 
 RECORD_EVENT = re.compile(r"ontime(\d+)")  # Record.event_id
 NOT_CONNECTED = "Онлайн-запись пока не подключена"
+FREEBUSY_BATCH_SIZE = 50  # Google Calendar freeBusy accepts at most 50 calendars per request
 
 
 def as_event(record: Record) -> CalendarEvent:
@@ -74,6 +78,89 @@ class CalendarSyncService:
         ids = [i for c in calendars for i in (c.hours_calendar_id, c.google_calendar_id)]
         busy = self.calendar.busy(token, ids, start, end)
         return {c.staff_id: (busy[c.hours_calendar_id], busy[c.google_calendar_id]) for c in calendars}
+
+    def cached_hours_and_busy_many(
+        self,
+        staff_by_org: Mapping[int, list[Staff]],
+        day: date,
+        cache: MutableMapping[tuple[str, date], list[Span]],
+        lock: threading.Lock,
+    ) -> tuple[dict[int, dict[int, tuple[list[Span], list[Span]]]], bool]:
+        """Batch version of `hours_and_busy` using the process-level 60s occupancy cache.
+        Returns `(org_id -> {staff_id -> (hours, busy)}, google_unavailable)` where `google_unavailable` is True only
+        when Google Calendar failed for every uncached organization that had Google connected.
+        Never used when creating a booking."""
+        org_calendars: dict[int, list[StaffCalendar]] = {}
+        spans: dict[str, list[Span]] = {}
+        missing_by_org: dict[int, list[str]] = {}
+
+        with lock:
+            for org_id, members in staff_by_org.items():
+                calendars = [m.calendar for m in members if m.calendar is not None]
+                if not calendars:
+                    continue
+                org_calendars[org_id] = calendars
+                missing: list[str] = []
+                for cal in calendars:
+                    for cal_id in (cal.hours_calendar_id, cal.google_calendar_id):
+                        cached = cache.get((cal_id, day))
+                        if cached is not None:
+                            spans[cal_id] = cached
+                        else:
+                            missing.append(cal_id)
+                if missing:
+                    missing_by_org[org_id] = missing
+
+        # Batch-load credentials only for orgs with cache misses (zero DB queries on 100% cache hit).
+        attempted = 0
+        succeeded = 0
+        failed_unavailable = 0
+        if missing_by_org:
+            creds = {
+                cred.organization_id: cred
+                for cred in self.session.scalars(
+                    select(Credential).where(
+                        Credential.organization_id.in_(missing_by_org.keys()),
+                        Credential.kind == "google",
+                    )
+                )
+            }
+            start = datetime.combine(day, time(), MINSK)
+            end = start + timedelta(days=1)
+            for org_id, missing in missing_by_org.items():
+                cred = creds.get(org_id)
+                if cred is None:
+                    continue
+                token = self.credentials.vault.open(cred.secret)["refresh_token"]
+                attempted += 1
+                try:
+                    fetched: dict[str, list[Span]] = {}
+                    for offset in range(0, len(missing), FREEBUSY_BATCH_SIZE):
+                        batch = missing[offset : offset + FREEBUSY_BATCH_SIZE]
+                        fetched.update(self.calendar.busy(token, batch, start, end))
+                except InvalidCredential:
+                    continue
+                except CalendarUnavailable:
+                    failed_unavailable += 1
+                    continue
+                succeeded += 1
+                with lock:
+                    for cal_id, value in fetched.items():
+                        cache[(cal_id, day)] = value
+                spans.update(fetched)
+
+        result: dict[int, dict[int, tuple[list[Span], list[Span]]]] = {}
+        for org_id, calendars in org_calendars.items():
+            org_days = {
+                cal.staff_id: (spans[cal.hours_calendar_id], spans[cal.google_calendar_id])
+                for cal in calendars
+                if cal.hours_calendar_id in spans and cal.google_calendar_id in spans
+            }
+            if org_days:
+                result[org_id] = org_days
+
+        google_unavailable = attempted > 0 and succeeded == 0 and failed_unavailable == attempted
+        return result, google_unavailable
 
     def write(self, record: Record) -> None:
         calendar, token = record.staff.calendar, self._token(record.staff.organization_id)

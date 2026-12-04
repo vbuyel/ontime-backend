@@ -82,6 +82,7 @@ for router in (
     analytics.router,
     org.router,
     public.router,
+    market.router,
     assistant.router,
     callbacks.router,
     clients.router,

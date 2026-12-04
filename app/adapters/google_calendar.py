@@ -26,6 +26,7 @@
 #       expiration (unix ms)}; default ttl 7 days, no renewal: watch again under a new id, old channels just expire.
 #       Pushes have no body; headers X-Goog-Channel-ID, X-Goog-Channel-Token, X-Goog-Resource-State (sync on
 #       creation, then exists / not_exists). Pushes may be missed, so calendars are also polled.
+import threading
 from datetime import UTC, date, datetime, time
 from typing import Any
 from urllib.parse import quote, urlencode
@@ -112,6 +113,7 @@ class GoogleCalendar(CalendarSync):
         self.channel_token = channel_token
         self.http = httpx.Client(base_url=API_URL, transport=transport, timeout=10)
         self.access: TTLCache[str, str] = TTLCache(maxsize=1024, ttl=3000)
+        self._access_lock = threading.Lock()
 
     def create_calendar(self, token: str, title: str) -> str:
         return self._call(token, "POST", "/calendars", json={"summary": title, "timeZone": "Europe/Minsk"})["id"]
@@ -177,18 +179,21 @@ class GoogleCalendar(CalendarSync):
 
     def _call(self, token: str, method: str, path: str, gone: bool = False, **kwargs: Any) -> Any:
         """The response body; None for 404/410 when `gone` is expected."""
-        if token not in self.access:
-            self.access[token] = self.connector.access_token(token)
+        with self._access_lock:
+            access_token = self.access.get(token)
+        if access_token is None:
+            access_token = self.connector.access_token(token)
+            with self._access_lock:
+                self.access[token] = access_token
         try:
-            response = self.http.request(
-                method, path, headers={"Authorization": f"Bearer {self.access[token]}"}, **kwargs
-            )
+            response = self.http.request(method, path, headers={"Authorization": f"Bearer {access_token}"}, **kwargs)
         except httpx.HTTPError as error:
             raise CalendarUnavailable from error
         if gone and response.status_code in (404, 410):
             return None
         if response.status_code == 401:
-            self.access.pop(token, None)
+            with self._access_lock:
+                self.access.pop(token, None)
             raise InvalidCredential(REVOKED)
         if not response.is_success:
             raise CalendarUnavailable

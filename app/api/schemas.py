@@ -551,6 +551,7 @@ class AnalyticsOut(BaseModel):
     staff: list[MasterLoadOut]
 
 
+class MarketCityOut(BaseModel):
 ReviewStatus = Literal["pending", "published", "rejected", "blocked"]
 
 
@@ -594,11 +595,16 @@ class CityOut(BaseModel):
     name: str
 
 
+class MarketCategoryOut(BaseModel):
 class CategoryOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
     slug: str
     name: str
+    position: int
+
+
+class MarketBusinessCategoryOut(BaseModel):
 
 
 class MarketCityOut(BaseModel):
@@ -665,6 +671,18 @@ class ClientSummaryOut(BaseModel):
 
     id: int
     name: str
+    slug: str
+    description: str
+    address: str | None
+    city: MarketCityOut | None
+    categories: list[MarketBusinessCategoryOut]
+    min_price: Decimal | None
+    rating: float | None
+    reviews_count: int
+    cover_url: str | None
+    nearest_slot: datetime | None
+    is_promoted: bool
+    published_at: datetime | None
     service_ids: list[int]
 
 
@@ -712,6 +730,7 @@ class MarketBusinessDetailOut(BaseModel):
 class MarketSearchOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
+    items: list[MarketBusinessOut]
     items: list[MarketBusinessCardOut]
     total: int
     page: int
