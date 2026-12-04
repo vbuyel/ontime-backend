@@ -1,9 +1,11 @@
 from fastapi import APIRouter, Response, status
 
-from app.api.deps import SESSION_COOKIE, AuthDep, CurrentUser, OrgsDep
+from app.api.deps import SESSION_COOKIE, AuthDep, ClientAccountsDep, CurrentUser, OrgsDep
 from app.api.schemas import (
     ChangeConfirmIn,
     ChangeRequestIn,
+    ClientAccountOut,
+    ClientSignupIn,
     CompanyOut,
     LoginIn,
     MeOut,
@@ -37,6 +39,20 @@ def lookup_unp(unp: str, orgs: OrgsDep) -> CompanyOut:
 @router.post("/auth/signup", status_code=status.HTTP_204_NO_CONTENT)
 def signup(body: SignupIn, response: Response, orgs: OrgsDep, auth: AuthDep) -> None:
     start_session(response, auth, orgs.signup(**body.model_dump()))
+
+
+@router.post("/auth/client/signup", status_code=status.HTTP_201_CREATED)
+def client_signup(
+    body: ClientSignupIn, response: Response, client_accounts: ClientAccountsDep, auth: AuthDep
+) -> ClientAccountOut:
+    user = client_accounts.signup(**body.model_dump())
+    start_session(response, auth, user)
+    return ClientAccountOut.model_validate(user)
+
+
+@router.post("/auth/client/login", status_code=status.HTTP_204_NO_CONTENT)
+def client_login(body: LoginIn, response: Response, client_accounts: ClientAccountsDep, auth: AuthDep) -> None:
+    start_session(response, auth, client_accounts.login(body.email, body.password))
 
 
 @router.post("/auth/login", status_code=status.HTTP_204_NO_CONTENT)

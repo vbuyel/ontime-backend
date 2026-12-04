@@ -16,6 +16,7 @@ from app.api.routers import (
     auth,
     callbacks,
     catalog,
+    client_account,
     credentials,
     executions,
     integrations,
@@ -75,6 +76,7 @@ def health() -> dict[str, str]:
 
 for router in (
     auth.router,
+    client_account.router,
     analytics.router,
     org.router,
     public.router,

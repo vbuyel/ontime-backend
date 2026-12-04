@@ -64,14 +64,17 @@ def created_at() -> Mapped[datetime]:
 
 class User(Entity):
     __tablename__ = "users"
+    __table_args__ = (CheckConstraint(r"phone ~ '^\+375[0-9]{9}$'", "phone_format"),)
 
     email: Mapped[str] = mapped_column(CITEXT, unique=True)
     password_hash: Mapped[str]
     first_name: Mapped[str]
     last_name: Mapped[str]
+    phone: Mapped[str | None]
+    deleted_at: Mapped[datetime | None]
     created_at: Mapped[datetime] = created_at()
 
-    organization: Mapped["Organization"] = relationship(back_populates="owner")
+    organization: Mapped["Organization | None"] = relationship(back_populates="owner")
 
 
 class Organization(Entity):
@@ -120,16 +123,19 @@ class Client(Entity):
     __tablename__ = "clients"
     __table_args__ = (
         CheckConstraint(r"phone ~ '^\+[0-9]{11,15}$'", "phone_format"),
+        CheckConstraint("deleted_at IS NOT NULL OR phone IS NOT NULL", "phone_required_unless_deleted"),
         UniqueConstraint("organization_id", "phone"),
     )
 
     organization_id: Mapped[int] = mapped_column(ForeignKey("organizations.id"))
-    phone: Mapped[str]
+    user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), index=True)
+    phone: Mapped[str | None]
     name: Mapped[str]
     email: Mapped[str | None] = mapped_column(CITEXT)
     telegram_chat_id: Mapped[int | None]
     marketing_consent_at: Mapped[datetime | None]
     unsubscribed_at: Mapped[datetime | None]
+    deleted_at: Mapped[datetime | None]
     created_at: Mapped[datetime] = created_at()
 
 
