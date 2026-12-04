@@ -173,6 +173,7 @@ class PublicOrgOut(BaseModel):
     slug: str
     services: list[ServiceOut]
     ai_voice: bool
+    telegram_bot_url: str | None = None
 
 
 class BookingIn(BaseModel):
@@ -200,6 +201,22 @@ class TelegramLinkOut(BaseModel):
     """Offers Telegram notifications to a client who has not linked it yet."""
 
     telegram_link: str | None
+    telegram_linked: bool = False
+
+
+class ClientTelegramLinkOut(BaseModel):
+    """Deep link for binding a client's Telegram chat."""
+
+    url: str
+    telegram_linked: bool
+
+
+class ClientTelegramOut(BaseModel):
+    """Telegram linking status and deep link for a client in the owner cabinet."""
+
+    client_id: int
+    telegram_linked: bool
+    url: str | None
 
 
 class BookedOut(BaseModel):
@@ -220,6 +237,7 @@ class PublicBookingOut(BaseModel):
     staff_id: int
     starts_at: datetime
     telegram_link: str | None
+    telegram_linked: bool = False
     confirm_by: datetime | None  # set while the organization has not confirmed the record yet
 
 

@@ -77,6 +77,26 @@ class ClientService:
         self.session.commit()
         return client
 
+    def get(self, org_id: int, client_id: int) -> Client:
+        client = self.session.get(Client, client_id)
+        if client is None or client.organization_id != org_id:
+            raise NotFound("Клиент не найден")
+        return client
+
+    def link_telegram_by_id(self, client_id: int, chat_id: int, org_id: int | None = None) -> Client | None:
+        """Binds a chat to a client from a signed deep link; own-bot webhooks only link clients of that org."""
+        client = self.session.get(Client, client_id)
+        if client is None or (org_id is not None and client.organization_id != org_id):
+            return None
+        client.telegram_chat_id = chat_id
+        self.session.commit()
+        return client
+
+    def unlink_telegram(self, org_id: int, client_id: int) -> None:
+        client = self.get(org_id, client_id)
+        client.telegram_chat_id = None
+        self.session.commit()
+
     def link_telegram(self, org_id: int | None, phone: str, name: str, chat_id: int) -> int:
         """A contact the client shared with a bot. A business's own bot (`org_id`) adds the client if they are new;
         the shared bot links the client in every organization without its own bot. Returns the number linked."""

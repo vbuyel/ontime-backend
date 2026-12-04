@@ -4,18 +4,21 @@ from hmac import compare_digest
 from typing import Annotated, Any
 
 from cachetools import TTLCache
-from fastapi import APIRouter, Header
+from fastapi import APIRouter, Cookie, Header
 from sqlalchemy.orm import Session
 
 from app.api.deps import (
+    AuthDep,
     BookingDep,
     ClientsDep,
     CredentialsDep,
     EngineDep,
     SessionDep,
+    client_telegram_link,
     shared_bot_id,
     telegram_signers,
 )
+from app.api.schemas import ClientTelegramLinkOut
 from app.config import settings
 from app.domain.booking import ClientData
 from app.domain.entities import Client, Organization, Record
@@ -52,6 +55,31 @@ chats_lock = threading.Lock()
 def reply(chat_id: int, text: str, markup: dict[str, Any] | None = None) -> dict[str, Any]:
     """Returned as the webhook response: Telegram then calls the method itself, from the bot the update came to."""
     return {"method": "sendMessage", "chat_id": chat_id, "text": text} | ({"reply_markup": markup} if markup else {})
+
+
+@router.get("/link")
+def get_client_telegram_link(
+    auth: AuthDep,
+    bookings: BookingDep,
+    clients: ClientsDep,
+    credentials: CredentialsDep,
+    client_id: int | None = None,
+    token: str | None = None,
+    ot_session: Annotated[str | None, Cookie()] = None,
+) -> ClientTelegramLinkOut:
+    """Returns a deep link to bind a client's Telegram chat: either by public booking `token` or by `client_id`
+    for the signed-in organization owner."""
+    if token is not None:
+        client = bookings.get(token).record.client
+    else:
+        org = auth.user_from_token(ot_session).organization
+        if client_id is None:
+            raise DomainError("Укажите клиента или токен записи")
+        client = clients.get(org.id, client_id)
+    url = client_telegram_link(credentials, client.organization_id, client.id)
+    if url is None:
+        raise DomainError("Telegram-бот не настроен")
+    return ClientTelegramLinkOut(url=url, telegram_linked=client.telegram_chat_id is not None)
 
 
 @router.post("/{bot_id}")
@@ -119,13 +147,20 @@ def webhook(
         return reply(chat_id, "Чтобы получать уведомления о записях, поделитесь номером телефона.", ASK_PHONE)
     entity, chat_field, text = LINKS[kind]
     data = telegram_signers[kind].loads(token)
-    record = session.get(entity, data[kind]) if data else None
+    if not data:
+        return reply(chat_id, "Ссылка недействительна. Откройте её заново из OnTime.")
+    if kind == "c":
+        linked_client = clients.link_telegram_by_id(data["c"], chat_id, org_id=org_id)
+        if linked_client is None:
+            return reply(chat_id, "Ссылка недействительна. Откройте её заново из OnTime.")
+        if linked_client.marketing_consent_at is not None and linked_client.unsubscribed_at is None:
+            return reply(chat_id, text)
+        return reply(chat_id, f"{text}\n\n{OFFER_MARKETING}", offer_marketing(linked_client.organization_id))
+    record = session.get(entity, data[kind])
     if record is None:
         return reply(chat_id, "Ссылка недействительна. Откройте её заново из OnTime.")
     setattr(record, chat_field, chat_id)
     session.commit()
-    if isinstance(record, Client):
-        return reply(chat_id, f"{text}\n\n{OFFER_MARKETING}", offer_marketing(record.organization_id))
     return reply(chat_id, text)
 
 
