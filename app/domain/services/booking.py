@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session
 
 from app.domain.booking import ClientData, RecordData, Slot
 from app.domain.clock import MINSK
-from app.domain.entities import Organization, Record, Service, Staff
+from app.domain.entities import Location, Organization, Record, Service, Staff, staff_locations
 from app.domain.errors import Conflict, DomainError, NotFound, SlotTaken
 from app.domain.events import EventBus, RecordCancelled, RecordChanged, RecordConfirmed, RecordCreated, RecordDeclined
 from app.domain.links import Links
@@ -120,7 +120,22 @@ class BookingService:
         if marketing:
             self.clients.consent(id=contact.id)
         ends_at = starts_at + timedelta(minutes=service.duration_min)
-        record = Record(staff_id=staff_id, service=service, client=contact, starts_at=starts_at, ends_at=ends_at)
+        locations = list(
+            self.session.scalars(
+                select(Location.id)
+                .join(staff_locations)
+                .where(staff_locations.c.staff_id == staff_id, Location.organization_id == org.id, Location.is_active)
+                .limit(2)
+            )
+        )
+        record = Record(
+            staff_id=staff_id,
+            service=service,
+            client=contact,
+            starts_at=starts_at,
+            ends_at=ends_at,
+            location_id=locations[0] if len(locations) == 1 else None,
+        )
         self.session.add(record)
         self._save(record)
         self.bus.publish(RecordCreated(org.id, record.data()))

@@ -7,7 +7,7 @@ from slugify import slugify
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.domain.entities import Organization, User
+from app.domain.entities import Location, Organization, User
 from app.domain.errors import Conflict, DomainError, NotFound, RegistryUnavailable, UnpNotFound
 from app.domain.ports import CompanyInfo, CompanyRegistry
 from app.domain.services.auth import EMAIL_TAKEN, AuthService
@@ -70,6 +70,7 @@ class OrganizationService:
         )
         self.session.add(org)
         self.session.flush()
+        self.session.add(Location(organization_id=org.id, name="Основная точка", address=address, phone=phone))
         self.workflows.install_templates(org)
         self.session.commit()
         return user
