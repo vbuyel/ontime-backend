@@ -550,6 +550,43 @@ class AnalyticsOut(BaseModel):
     staff: list[MasterLoadOut]
 
 
+class CityOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    slug: str
+    name: str
+
+
+class CategoryOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    slug: str
+    name: str
+
+
+class BusinessCategoryOut(CategoryOut):
+    is_primary: bool
+
+
+class MarketBusinessOut(BaseModel):
+    slug: str
+    name: str
+    description: str
+    city: CityOut | None
+    address: str | None
+    categories: list[BusinessCategoryOut]
+    min_price: Decimal | None
+    services_count: int
+    nearest_slot: datetime | None
+
+
+class MarketSearchOut(BaseModel):
+    items: list[MarketBusinessOut]
+    total: int
+    page: int
+    limit: int
+    has_more: bool
+    date_filter_applied: bool
 ClientRecordStatus = Literal["pending", "confirmed", "done"]
 
 

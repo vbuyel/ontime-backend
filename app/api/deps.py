@@ -54,6 +54,7 @@ from app.domain.services.catalog import CatalogService
 from app.domain.services.client_accounts import ClientAccountService
 from app.domain.services.clients import ClientService
 from app.domain.services.credentials import CredentialService
+from app.domain.services.market import BusyCache, MarketService
 from app.domain.services.organizations import OrganizationService
 from app.domain.services.reviews import ReviewService
 from app.domain.services.usage import UsageService
@@ -84,6 +85,7 @@ telegram_signers = {
 
 bus = EventBus()
 vault = FernetVault(settings.credentials_key)
+market_busy_cache = BusyCache()
 google_callback = f"{settings.public_base_url}/api/integrations/google/callback"
 google: OAuthConnector
 calendar: CalendarSync
@@ -154,6 +156,10 @@ def get_calendar() -> CalendarSync:
 
 def get_bus() -> EventBus:
     return bus
+
+
+def get_market_cache() -> BusyCache:
+    return market_busy_cache
 
 
 @cache
@@ -265,6 +271,14 @@ def get_catalog(session: SessionDep) -> CatalogService:
     return CatalogService(session)
 
 
+def get_market(
+    session: SessionDep,
+    calendars: CalendarSyncDep,
+    busy_cache: Annotated[BusyCache, Depends(get_market_cache)],
+) -> MarketService:
+    return MarketService(session, calendars, busy_cache)
+
+
 def get_waitlist(session: SessionDep) -> WaitlistService:
     return WaitlistService(session, ClientService(session))
 
@@ -328,6 +342,7 @@ GoogleDep = Annotated[OAuthConnector, Depends(get_google)]
 BookingDep = Annotated[BookingService, Depends(get_booking)]
 BusinessCardDep = Annotated[BusinessCardService, Depends(get_business_card)]
 CatalogDep = Annotated[CatalogService, Depends(get_catalog)]
+MarketDep = Annotated[MarketService, Depends(get_market)]
 AnalyticsDep = Annotated[AnalyticsService, Depends(get_analytics)]
 WaitlistDep = Annotated[WaitlistService, Depends(get_waitlist)]
 ReviewsDep = Annotated[ReviewService, Depends(get_reviews)]
