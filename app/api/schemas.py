@@ -550,6 +550,11 @@ class AnalyticsOut(BaseModel):
     staff: list[MasterLoadOut]
 
 
+class ErrorOut(BaseModel):
+    detail: str
+
+
+class MarketCategoryOut(BaseModel):
 class CityOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -564,6 +569,23 @@ class CategoryOut(BaseModel):
     name: str
 
 
+class MarketCityOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    slug: str
+    name: str
+
+
+class MarketServiceOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    title: str
+    duration_min: int
+    price: Decimal
+
+
+class MarketStaffOut(BaseModel):
 class BusinessCategoryOut(CategoryOut):
     is_primary: bool
 
@@ -611,6 +633,60 @@ class ClientSummaryOut(BaseModel):
 
     id: int
     name: str
+    service_ids: list[int]
+
+
+class MarketBusinessCardOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    slug: str
+    name: str
+    city: MarketCityOut
+    address: str
+    description: str
+    cover_photo: str
+    categories: list[MarketCategoryOut]
+    rating: float | None
+    reviews_count: int
+    min_price: Decimal
+    services_preview: list[MarketServiceOut]
+    next_slot_at: datetime | None
+    is_promoted: bool
+    is_mock: bool
+
+
+class MarketBusinessDetailOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    slug: str
+    name: str
+    city: MarketCityOut
+    address: str
+    description: str
+    cover_photo: str
+    photos: list[str]
+    categories: list[MarketCategoryOut]
+    rating: float | None
+    reviews_count: int
+    min_price: Decimal
+    services: list[MarketServiceOut]
+    staff: list[MarketStaffOut]
+    next_slot_at: datetime | None
+    is_promoted: bool
+    published_at: datetime
+    is_mock: bool
+
+
+class MarketSearchOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    items: list[MarketBusinessCardOut]
+    total: int
+    page: int
+    limit: int
+    has_more: bool
+    date_filter_applied: bool
+    is_mock: bool
     phone: str | None
     email: str | None
     telegram_connected: bool

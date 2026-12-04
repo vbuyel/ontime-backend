@@ -54,6 +54,7 @@ from app.domain.services.catalog import CatalogService
 from app.domain.services.client_accounts import ClientAccountService
 from app.domain.services.clients import ClientService
 from app.domain.services.credentials import CredentialService
+from app.domain.services.market import MockMarketService
 from app.domain.services.market import BusyCache, MarketService
 from app.domain.services.organizations import OrganizationService
 from app.domain.services.reviews import ReviewService
@@ -84,6 +85,7 @@ telegram_signers = {
 }
 
 bus = EventBus()
+market = MockMarketService()
 vault = FernetVault(settings.credentials_key)
 market_busy_cache = BusyCache()
 google_callback = f"{settings.public_base_url}/api/integrations/google/callback"
@@ -158,6 +160,8 @@ def get_bus() -> EventBus:
     return bus
 
 
+def get_market() -> MockMarketService:
+    return market
 def get_market_cache() -> BusyCache:
     return market_busy_cache
 
@@ -342,6 +346,7 @@ GoogleDep = Annotated[OAuthConnector, Depends(get_google)]
 BookingDep = Annotated[BookingService, Depends(get_booking)]
 BusinessCardDep = Annotated[BusinessCardService, Depends(get_business_card)]
 CatalogDep = Annotated[CatalogService, Depends(get_catalog)]
+MarketDep = Annotated[MockMarketService, Depends(get_market)]
 MarketDep = Annotated[MarketService, Depends(get_market)]
 AnalyticsDep = Annotated[AnalyticsService, Depends(get_analytics)]
 WaitlistDep = Annotated[WaitlistService, Depends(get_waitlist)]
