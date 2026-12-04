@@ -32,6 +32,7 @@ class WaitlistService:
             raise DomainError("Эта дата уже прошла")
         if time_from >= time_to:
             raise DomainError("Время «с» должно быть раньше времени «до»")
+        client = self.clients.upsert(org_id, data, reject_blocked=True)
         self.clients.ensure_not_blocked(org_id, data.phone)
         client = self.clients.upsert(org_id, data)
         self.session.add(
@@ -57,6 +58,7 @@ class WaitlistService:
                 .where(
                     Client.organization_id == org_id,
                     Client.blocked_at.is_(None),
+                    Client.deleted_at.is_(None),
                     WaitlistEntry.closed_at.is_(None),
                     WaitlistEntry.service_id == service_id,
                     or_(WaitlistEntry.staff_id.is_(None), WaitlistEntry.staff_id == staff_id),

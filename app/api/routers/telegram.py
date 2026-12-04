@@ -147,6 +147,8 @@ def webhook(
         return reply(chat_id, "Чтобы получать уведомления о записях, поделитесь номером телефона.", ASK_PHONE)
     entity, chat_field, text = LINKS[kind]
     data = telegram_signers[kind].loads(token)
+    record = session.get(entity, data[kind]) if data else None
+    if record is None or (isinstance(record, Client) and record.deleted_at is not None):
     if not data:
         return reply(chat_id, "Ссылка недействительна. Откройте её заново из OnTime.")
     if kind == "c":
@@ -196,7 +198,7 @@ def ask_ai(
     key = (bot_id, chat_id)
     with chats_lock:
         history = chats.get(key, [])
-    contact = ClientData(client.name, client.phone) if client else None
+    contact = ClientData(client.name, client.phone or "") if client else None
     answer = engine.answer(TelegramMessage(org_id, chat_id, history, text, contact))
     if answer is None:  # no published workflow answers, or its run failed (shown in the owner's executions)
         return {}

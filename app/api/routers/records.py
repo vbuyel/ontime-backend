@@ -14,6 +14,7 @@ def pending_out(record: Record) -> PendingRecordOut:
         confirm_by=record.confirm_by,
         service=record.service.title,
         staff=record.staff.name,
+        client_id=record.client_id,
         client_name=record.client.name,
         client_phone=record.client.phone,
     )

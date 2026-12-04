@@ -2,6 +2,7 @@ from datetime import date, datetime, time
 from decimal import Decimal
 from typing import Annotated, Any, Literal
 
+from pydantic import AwareDatetime, BaseModel, ConfigDict, EmailStr, Field, StringConstraints, model_validator
 from pydantic import (
     AwareDatetime,
     BaseModel,
@@ -322,8 +323,9 @@ class PendingRecordOut(BaseModel):
     confirm_by: datetime
     service: str
     staff: str
+    client_id: int
     client_name: str
-    client_phone: str
+    client_phone: str | None
 
 
 class LinkOut(BaseModel):
@@ -504,3 +506,68 @@ class AnalyticsOut(BaseModel):
     new_clients: int
     load: int | None
     staff: list[MasterLoadOut]
+
+
+ClientRecordStatus = Literal["pending", "confirmed", "done"]
+
+
+class ClientRecordOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    starts_at: datetime
+    ends_at: datetime
+    service_id: int
+    service: str
+    staff_id: int
+    staff: str
+    price: Decimal
+    status: ClientRecordStatus
+    confirmed_at: datetime | None
+    confirm_by: datetime | None
+
+
+class ClientSummaryOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    name: str
+    phone: str | None
+    email: str | None
+    telegram_connected: bool
+    marketing_consent_at: datetime | None
+    unsubscribed_at: datetime | None
+    blocked_at: datetime | None
+    deleted_at: datetime | None
+    tags: list[str]
+    visits_count: int
+    revenue: Decimal
+    last_visit_at: datetime | None
+    created_at: datetime
+
+
+class ClientCardOut(ClientSummaryOut):
+    notes: str
+    records: list[ClientRecordOut]
+
+
+class ClientPatch(BaseModel):
+    name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100)] | None = None
+    phone: str | None = Field(None, pattern=r"^\+375[0-9]{9}$")
+    email: EmailStr | None = None
+    notes: str | None = Field(None, max_length=2000)
+
+    @model_validator(mode="after")
+    def reject_null_required_fields(self) -> "ClientPatch":
+        for field in ("name", "phone", "notes"):
+            if field in self.model_fields_set and getattr(self, field) is None:
+                raise ValueError(f"{field} cannot be null")
+        return self
+
+
+class ClientTagIn(BaseModel):
+    tag: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=20)]
+
+
+class ClientTagsOut(BaseModel):
+    tags: list[str]

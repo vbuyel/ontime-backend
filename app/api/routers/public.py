@@ -64,6 +64,9 @@ def booking_out(booking: Booking, credentials: CredentialsDep) -> PublicBookingO
         staff=record.staff.name,
         staff_id=record.staff_id,
         starts_at=record.starts_at,
+        telegram_link=telegram_link("c", client.id)
+        if client.telegram_chat_id is None and client.deleted_at is None
+        else None,
         telegram_link=None if linked else client_telegram_link(credentials, booking.org.id, client.id),
         telegram_linked=linked,
         confirm_by=None if record.confirmed_at else record.confirm_by,
