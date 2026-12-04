@@ -18,6 +18,7 @@ from app.adapters.telegram_bot import TelegramBot, TelegramConnector
 from app.adapters.tokens import CompactSigner, ItsDangerousSigner, SealedSigner
 from app.config import settings
 from app.domain.entities import Organization, User
+from app.domain.errors import Forbidden
 from app.domain.events import (
     CalendarConflict,
     EventBus,
@@ -46,6 +47,7 @@ from app.domain.services.auth import AuthService
 from app.domain.services.booking import BookingService
 from app.domain.services.calendar_sync import CalendarSyncService
 from app.domain.services.catalog import CatalogService
+from app.domain.services.client_accounts import ClientAccountService
 from app.domain.services.clients import ClientService
 from app.domain.services.credentials import CredentialService
 from app.domain.services.organizations import OrganizationService
@@ -178,6 +180,10 @@ def get_clients(session: SessionDep) -> ClientService:
     return ClientService(session)
 
 
+def get_client_accounts(session: SessionDep) -> ClientAccountService:
+    return ClientAccountService(session)
+
+
 def get_usage(session: SessionDep) -> UsageService:
     return UsageService(session)
 
@@ -270,6 +276,7 @@ AuthDep = Annotated[AuthService, Depends(get_auth)]
 OrgsDep = Annotated[OrganizationService, Depends(get_orgs)]
 UsageDep = Annotated[UsageService, Depends(get_usage)]
 ClientsDep = Annotated[ClientService, Depends(get_clients)]
+ClientAccountsDep = Annotated[ClientAccountService, Depends(get_client_accounts)]
 WorkflowsDep = Annotated[WorkflowService, Depends(get_workflows)]
 EngineDep = Annotated[WorkflowEngine, Depends(get_engine)]
 AssistantDep = Annotated[AssistantAgent, Depends(get_assistant)]
@@ -289,7 +296,18 @@ CurrentUser = Annotated[User, Depends(current_user)]
 
 
 def current_org(user: CurrentUser) -> Organization:
+    if user.organization is None:
+        raise Forbidden("Доступно только для владельца организации")
     return user.organization
 
 
 CurrentOrg = Annotated[Organization, Depends(current_org)]
+
+
+def current_client_user(user: CurrentUser) -> User:
+    if user.organization is not None:
+        raise Forbidden("Доступно только для аккаунта клиента")
+    return user
+
+
+CurrentClientUser = Annotated[User, Depends(current_client_user)]
