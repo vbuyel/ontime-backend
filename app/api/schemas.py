@@ -54,6 +54,7 @@ class OrgOut(BaseModel):
     unp_verified: bool
     address: str | None
     phone: str | None
+    description: str
     knowledge: str
     daily_broadcast_limit: int
 
@@ -70,6 +71,9 @@ class MeOut(BaseModel):
 class OrgPatch(BaseModel):
     name: str | None = Field(None, min_length=1)
     slug: str | None = Field(None, pattern=r"^[a-z0-9-]{3,40}$")
+    address: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)] | None = None
+    phone: str | None = Field(None, pattern=r"^\+375[0-9]{9}$")
+    description: str | None = Field(None, max_length=2000)
     knowledge: str | None = None
     daily_broadcast_limit: int | None = Field(None, ge=0)
 
@@ -116,11 +120,80 @@ class SlotOut(BaseModel):
     starts_at: datetime
 
 
+class CityOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    name: str
+    slug: str
+
+
+class PublicCategoryOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    name: str
+    slug: str
+    is_primary: bool
+
+
+class PhotoOut(BaseModel):
+    id: int
+    url: str
+    position: int
+    width: int
+    height: int
+
+
+class PublicCardStaffOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    name: str
+    service_ids: list[int]
+
+
 class PublicOrgOut(BaseModel):
     name: str
     slug: str
+    description: str
+    address: str | None
+    phone: str | None
+    city: CityOut | None
+    categories: list[PublicCategoryOut]
+    photos: list[PhotoOut]
     services: list[ServiceOut]
+    staff: list[PublicCardStaffOut]
+    rating: float | None
+    reviews_count: int
     ai_voice: bool
+
+
+class ReviewReplyOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    text: str
+    created_at: datetime
+
+
+class PublicReviewOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    rating: int
+    text: str
+    author_name: str
+    created_at: datetime
+    published_at: datetime | None
+    reply: ReviewReplyOut | None
+
+
+class ReviewsPageOut(BaseModel):
+    items: list[PublicReviewOut]
+    total: int
+    page: int
+    limit: int
+    pages: int
 
 
 class BookingIn(BaseModel):

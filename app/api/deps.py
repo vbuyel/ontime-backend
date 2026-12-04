@@ -1,8 +1,10 @@
 import threading
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, MutableMapping
+from datetime import date
 from functools import cache
 from typing import Annotated
 
+from cachetools import TTLCache
 from fastapi import Cookie, Depends
 from sqlalchemy.orm import Session
 
@@ -37,6 +39,7 @@ from app.domain.ports import (
     LLMClient,
     Notifier,
     OAuthConnector,
+    Span,
     SpeechToText,
     TextToSpeech,
 )
@@ -44,6 +47,7 @@ from app.domain.services.analytics import AnalyticsService
 from app.domain.services.assistant import AssistantAgent
 from app.domain.services.auth import AuthService
 from app.domain.services.booking import BookingService
+from app.domain.services.business_card import BusinessCardService
 from app.domain.services.calendar_sync import CalendarSyncService
 from app.domain.services.catalog import CatalogService
 from app.domain.services.clients import ClientService
@@ -209,10 +213,32 @@ def get_analytics(session: SessionDep, calendars: CalendarSyncDep) -> AnalyticsS
     return AnalyticsService(session, calendars)
 
 
+slots_cache: tuple[MutableMapping[tuple[int, int, date], tuple[list[Span], list[Span]]], threading.Lock] = (
+    TTLCache(maxsize=2048, ttl=60),
+    threading.Lock(),
+)
+
+
+def get_slots_cache() -> (
+    tuple[MutableMapping[tuple[int, int, date], tuple[list[Span], list[Span]]], threading.Lock] | None
+):
+    return slots_cache
+
+
 def get_booking(
-    session: SessionDep, calendars: CalendarSyncDep, bus: Annotated[EventBus, Depends(get_bus)]
+    session: SessionDep,
+    calendars: CalendarSyncDep,
+    bus: Annotated[EventBus, Depends(get_bus)],
+    cache_pair: Annotated[
+        tuple[MutableMapping[tuple[int, int, date], tuple[list[Span], list[Span]]], threading.Lock] | None,
+        Depends(get_slots_cache),
+    ] = None,
 ) -> BookingService:
-    return BookingService(session, calendars, ClientService(session), links, bus)
+    return BookingService(session, calendars, ClientService(session), links, bus, slots_cache=cache_pair)
+
+
+def get_business_card(session: SessionDep) -> BusinessCardService:
+    return BusinessCardService(session)
 
 
 def get_catalog(session: SessionDep) -> CatalogService:
@@ -275,6 +301,7 @@ EngineDep = Annotated[WorkflowEngine, Depends(get_engine)]
 AssistantDep = Annotated[AssistantAgent, Depends(get_assistant)]
 GoogleDep = Annotated[OAuthConnector, Depends(get_google)]
 BookingDep = Annotated[BookingService, Depends(get_booking)]
+BusinessCardDep = Annotated[BusinessCardService, Depends(get_business_card)]
 CatalogDep = Annotated[CatalogService, Depends(get_catalog)]
 AnalyticsDep = Annotated[AnalyticsService, Depends(get_analytics)]
 WaitlistDep = Annotated[WaitlistService, Depends(get_waitlist)]

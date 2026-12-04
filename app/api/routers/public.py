@@ -1,10 +1,13 @@
 from datetime import UTC, date, datetime
+from pathlib import Path
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, status
+from fastapi import APIRouter, Depends, Query, status
+from fastapi.responses import FileResponse
 
 from app.api.deps import (
     BookingDep,
+    BusinessCardDep,
     ClientsDep,
     OrgsDep,
     SessionDep,
@@ -16,16 +19,23 @@ from app.api.deps import (
 from app.api.schemas import (
     BookedOut,
     BookingIn,
+    CityOut,
     MoveIn,
+    PhotoOut,
     PublicBookingOut,
+    PublicCardStaffOut,
+    PublicCategoryOut,
     PublicOrgOut,
+    PublicReviewOut,
     PublicStaffOut,
+    ReviewsPageOut,
     ServiceOut,
     SlotOut,
     TelegramLinkOut,
     UnsubscribedOut,
     WaitlistIn,
 )
+from app.config import settings
 from app.domain.booking import ClientData
 from app.domain.clock import MINSK
 from app.domain.entities import Client, Organization
@@ -83,13 +93,59 @@ def unsubscribe(token: str, session: SessionDep, clients: ClientsDep) -> Unsubsc
 
 
 @router.get("/{slug}")
-def get_org(org: PublicOrg, bookings: BookingDep, usage: UsageDep) -> PublicOrgOut:
+def get_org(org: PublicOrg, cards: BusinessCardDep, usage: UsageDep) -> PublicOrgOut:
+    card = cards.get_card(org)
     return PublicOrgOut(
-        name=org.name,
-        slug=org.slug,
-        services=[ServiceOut.model_validate(service) for service in bookings.services(org)],
+        name=card.org.name,
+        slug=card.org.slug,
+        description=card.org.description,
+        address=card.org.address,
+        phone=card.org.phone,
+        city=CityOut.model_validate(card.city) if card.city is not None else None,
+        categories=[PublicCategoryOut.model_validate(cat) for cat in card.categories],
+        photos=[
+            PhotoOut(
+                id=photo.id,
+                url=f"/api/public/{card.org.slug}/photos/{photo.id}",
+                position=photo.position,
+                width=photo.width,
+                height=photo.height,
+            )
+            for photo in card.photos
+        ],
+        services=[ServiceOut.model_validate(service) for service in card.services],
+        staff=[PublicCardStaffOut.model_validate(member) for member in card.staff],
+        rating=card.rating,
+        reviews_count=card.reviews_count,
         ai_voice=usage.remaining_seconds(org) > 0,
     )
+
+
+@router.get("/{slug}/reviews")
+def get_reviews(
+    org: PublicOrg,
+    cards: BusinessCardDep,
+    page: Annotated[int, Query(ge=1)] = 1,
+    limit: Annotated[int, Query(ge=1, le=50)] = 10,
+) -> ReviewsPageOut:
+    result = cards.list_reviews(org, page=page, limit=limit)
+    return ReviewsPageOut(
+        items=[PublicReviewOut.model_validate(item) for item in result.items],
+        total=result.total,
+        page=result.page,
+        limit=result.limit,
+        pages=result.pages,
+    )
+
+
+@router.get("/{slug}/photos/{photo_id}")
+def get_photo(org: PublicOrg, photo_id: int, cards: BusinessCardDep) -> FileResponse:
+    photo = cards.get_photo(org, photo_id)
+    root = Path(settings.storage_path).resolve()
+    file_path = (root / photo.storage_key).resolve()
+    if not file_path.is_relative_to(root) or not file_path.is_file():
+        raise NotFound("Фото не найдено")
+    return FileResponse(file_path, headers={"Cache-Control": "public, max-age=86400"})
 
 
 @router.get("/{slug}/staff")
