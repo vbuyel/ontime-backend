@@ -92,12 +92,25 @@ connectors: dict[str, CredentialConnector] = {
 }
 
 
-def telegram_link(kind: str, entity_id: int) -> str | None:
+def telegram_link(kind: str, entity_id: int, bot_username: str | None = None) -> str | None:
     """Deep link `t.me/<bot>?start=<kind>_<token>` that binds a chat to an organization (`o`) or a client (`c`)."""
-    if not settings.shared_bot_username:
+    username = bot_username or settings.shared_bot_username
+    if not username:
         return None
     token = telegram_signers[kind].dumps({kind: entity_id})
-    return f"https://t.me/{settings.shared_bot_username}?start={kind}_{token}"
+    return f"https://t.me/{username}?start={kind}_{token}"
+
+
+def org_bot_username(credentials: CredentialService, org_id: int) -> str | None:
+    """Username of the organization's own bot when saved, falling back to the shared OnTime bot."""
+    own = credentials.own(org_id, "telegram_bot")
+    username = own.get("username") if own else None
+    return username or settings.shared_bot_username or None
+
+
+def client_telegram_link(credentials: CredentialService, org_id: int, client_id: int) -> str | None:
+    """Deep link for a client using the organization's own bot when available, otherwise the shared bot."""
+    return telegram_link("c", client_id, org_bot_username(credentials, org_id))
 
 
 def get_registry() -> CompanyRegistry:
