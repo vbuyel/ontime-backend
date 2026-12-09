@@ -68,6 +68,10 @@ class CalendarSync(ABC):
         """The time each calendar's events take between `start` and `end`, overlapping events merged."""
 
     @abstractmethod
+    def events_between(self, token: str, calendar_id: str, start: datetime, end: datetime) -> dict[str, CalendarEvent]:
+        """Opaque events overlapping the requested interval, keyed by Google event ID."""
+
+    @abstractmethod
     def changes(
         self, token: str, calendar_id: str, sync_token: str | None
     ) -> tuple[dict[str, CalendarEvent | None], str]:
@@ -77,6 +81,26 @@ class CalendarSync(ABC):
     @abstractmethod
     def watch(self, token: str, calendar_id: str, channel_id: str) -> datetime:
         """Asks Google to push the calendar's changes to OnTime under `channel_id`; returns the channel's expiry."""
+
+
+class PersonalCalendar(ABC):
+    @abstractmethod
+    def personal_changes(
+        self, token: str, calendar_id: str, sync_token: str | None
+    ) -> tuple[dict[str, CalendarEvent | None], str, bool]:
+        """Return changed events, the next token, and whether the result replaces the local snapshot."""
+
+    @abstractmethod
+    def personal_watch(self, token: str, calendar_id: str, channel_id: str) -> tuple[str, datetime]: ...
+
+    @abstractmethod
+    def stop_watch(self, token: str, channel_id: str, resource_id: str) -> None: ...
+
+    @abstractmethod
+    def put(self, token: str, calendar_id: str, event_id: str, event: CalendarEvent) -> None: ...
+
+    @abstractmethod
+    def delete(self, token: str, calendar_id: str, event_id: str) -> None: ...
 
 
 class CredentialVault(ABC):
