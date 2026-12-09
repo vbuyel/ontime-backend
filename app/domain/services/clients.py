@@ -17,7 +17,7 @@ class ClientService:
     def __init__(self, session: Session) -> None:
         self.session = session
 
-    def upsert(self, org_id: int, data: ClientData) -> Client:
+    def upsert(self, org_id: int, data: ClientData, *, commit: bool = True) -> Client:
         """Adds the client or refreshes their name; a known email is kept when none is given."""
         new = insert(Client).values(organization_id=org_id, phone=data.phone, name=data.name, email=data.email)
         client = self.session.scalars(
@@ -27,7 +27,8 @@ class ClientService:
             ).returning(Client),
             execution_options={"populate_existing": True},
         ).one()
-        self.session.commit()
+        if commit:
+            self.session.commit()
         return client
 
     def link_telegram(self, org_id: int | None, phone: str, name: str, chat_id: int) -> int:
@@ -74,13 +75,14 @@ class ClientService:
             .where(Client.marketing_consent_at.is_not(None))
         )
 
-    def consent(self, **match: Any) -> None:
+    def consent(self, *, commit: bool = True, **match: Any) -> None:
         """Marketing messages to the matching clients from now on; consenting again after unsubscribing resubscribes."""
         self.session.execute(
             update(Client).filter_by(**match).values(marketing_consent_at=func.now(), unsubscribed_at=None),
             execution_options={"synchronize_session": "fetch"},
         )
-        self.session.commit()
+        if commit:
+            self.session.commit()
 
     def unsubscribe(self, **match: Any) -> None:
         """Stops marketing messages to the matching clients; the first unsubscribe time is kept."""

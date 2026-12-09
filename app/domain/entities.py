@@ -334,6 +334,8 @@ class Record(Entity):
     ends_at: Mapped[datetime]
     created_at: Mapped[datetime] = created_at()
     confirmed_at: Mapped[datetime | None]
+    platform_managed: Mapped[bool] = mapped_column(server_default=text("false"))
+    conflict_ack: Mapped[str | None]
 
     staff: Mapped[Staff] = relationship()
     service: Mapped[Service] = relationship()
@@ -367,6 +369,90 @@ class Record(Entity):
             client,
             None if self.confirmed_at else self.confirm_by,
         )
+
+
+class CalendarShift(Entity):
+    __tablename__ = "calendar_shifts"
+    __table_args__ = (
+        CheckConstraint("starts_at < ends_at", "time_order"),
+        CheckConstraint("kind IN ('shift', 'block')", "kind_known"),
+        ExcludeConstraint(
+            (column("staff_id"), "="),
+            (text("tstzrange(starts_at, ends_at)"), "&&"),
+            where=text("kind = 'shift'"),
+            using="gist",
+            name="ex_calendar_shifts_staff_overlap",
+        ),
+    )
+
+    staff_id: Mapped[int] = mapped_column(ForeignKey("staff.id", ondelete="CASCADE"), index=True)
+    location_id: Mapped[int] = mapped_column(ForeignKey("locations.id"), index=True)
+    kind: Mapped[str]
+    title: Mapped[str | None]
+    starts_at: Mapped[datetime]
+    ends_at: Mapped[datetime]
+
+
+calendar_event_participants = Table(
+    "calendar_event_participants",
+    Base.metadata,
+    Column("event_id", ForeignKey("calendar_events.id", ondelete="CASCADE"), primary_key=True),
+    Column("user_id", ForeignKey("users.id", ondelete="CASCADE"), primary_key=True),
+)
+
+
+class CalendarEventEntry(Entity):
+    __tablename__ = "calendar_events"
+    __table_args__ = (CheckConstraint("starts_at < ends_at", "time_order"),)
+
+    author_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
+    location_id: Mapped[int | None] = mapped_column(ForeignKey("locations.id"), index=True)
+    title: Mapped[str]
+    description: Mapped[str | None]
+    starts_at: Mapped[datetime]
+    ends_at: Mapped[datetime]
+
+    author: Mapped[User] = relationship()
+    participants: Mapped[list[User]] = relationship(secondary=calendar_event_participants, lazy="selectin")
+
+
+class UserGoogleCredential(Base):
+    __tablename__ = "user_google_credentials"
+
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    email: Mapped[str]
+    secret: Mapped[bytes] = mapped_column(LargeBinary)
+    calendar_id: Mapped[str] = mapped_column(server_default="primary")
+    sync_enabled: Mapped[bool] = mapped_column(server_default=text("true"))
+    last_synced_at: Mapped[datetime | None]
+    sync_token: Mapped[str | None]
+    watch_channel_id: Mapped[str | None] = mapped_column(unique=True)
+    watch_expires_at: Mapped[datetime | None]
+    watch_resource_id: Mapped[str | None]
+
+
+class ExternalBusySlot(Entity):
+    __tablename__ = "external_busy_slots"
+    __table_args__ = (
+        CheckConstraint("starts_at < ends_at", "time_order"),
+        UniqueConstraint("user_id", "google_event_id"),
+    )
+
+    user_id: Mapped[int] = mapped_column(ForeignKey("user_google_credentials.user_id", ondelete="CASCADE"))
+    google_event_id: Mapped[str]
+    starts_at: Mapped[datetime]
+    ends_at: Mapped[datetime]
+
+
+class UserGoogleExport(Base):
+    __tablename__ = "user_google_exports"
+
+    user_id: Mapped[int] = mapped_column(
+        ForeignKey("user_google_credentials.user_id", ondelete="CASCADE"), primary_key=True
+    )
+    source_id: Mapped[str] = mapped_column(primary_key=True)
+    google_event_id: Mapped[str] = mapped_column(unique=True)
+    fingerprint: Mapped[str]
 
 
 class WaitlistEntry(Entity):

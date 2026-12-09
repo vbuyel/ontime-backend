@@ -2,6 +2,7 @@ import json
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import select
@@ -182,3 +183,42 @@ def test_a_push_pulls_the_calendar(
     assert events == []
     assert push() == 200
     assert [type(event) for event in events] == [RecordCancelled]
+
+
+def test_personal_sync_rebuilds_an_expired_snapshot() -> None:
+    requests = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        params = request.url.params
+        if params.get("syncToken") == "expired":
+            return httpx.Response(410)
+        if params.get("pageToken") != "second":
+            return httpx.Response(200, json={"items": [], "nextPageToken": "second"})
+        return httpx.Response(
+            200,
+            json={
+                "timeZone": "Europe/Warsaw",
+                "items": [
+                    {"id": "removed", "status": "cancelled"},
+                    {
+                        "id": "busy",
+                        "status": "confirmed",
+                        "start": {"date": "2030-01-15"},
+                        "end": {"date": "2030-01-16"},
+                    },
+                ],
+                "nextSyncToken": "fresh",
+            },
+        )
+
+    google = GoogleCalendar(
+        GoogleConnector("id", "secret", "uri"), "https://x/api/webhooks/google", "token", httpx.MockTransport(respond)
+    )
+    google.access["r"] = "access"
+    events, token, full = google.personal_changes("r", "primary", "expired")
+    assert full and token == "fresh" and events["removed"] is None
+    assert events["busy"].starts_at == datetime(2030, 1, 14, 23, tzinfo=UTC)
+    assert requests[0].url.params.get("timeMin") is None
+    assert requests[1].url.params.get("timeMin") == requests[2].url.params.get("timeMin")
+    assert requests[1].url.params.get("syncToken") is None

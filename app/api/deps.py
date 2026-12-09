@@ -7,7 +7,7 @@ from fastapi import Cookie, Depends
 from sqlalchemy.orm import Session
 
 from app.adapters.db import SessionLocal, get_session
-from app.adapters.dev_google import DevCalendar, DevGoogleConnector
+from app.adapters.dev_google import DevCalendar, DevGoogleConnector, DevPersonalCalendar
 from app.adapters.email_smtp import SmtpConnector, SmtpNotifier
 from app.adapters.fernet_vault import FernetVault
 from app.adapters.google_calendar import GoogleCalendar, GoogleConnector
@@ -38,6 +38,7 @@ from app.domain.ports import (
     LLMClient,
     Notifier,
     OAuthConnector,
+    PersonalCalendar,
     SpeechToText,
     TextToSpeech,
 )
@@ -51,6 +52,8 @@ from app.domain.services.catalog import CatalogService
 from app.domain.services.clients import ClientService
 from app.domain.services.credentials import CredentialService
 from app.domain.services.organizations import OrganizationService
+from app.domain.services.personal_calendar import PersonalCalendarService
+from app.domain.services.platform_calendar import PlatformCalendar
 from app.domain.services.usage import UsageService
 from app.domain.services.waitlist import WaitlistService
 from app.domain.services.workflows import WorkflowService
@@ -70,6 +73,7 @@ llm = OpenAICompatLLM(settings.llm_base_url, settings.llm_api_key, settings.llm_
 reset_signer = ItsDangerousSigner(settings.token_secret, salt="password-reset")
 change_signer = SealedSigner(settings.token_secret, salt="login-change")
 google_state_signer = ItsDangerousSigner(settings.token_secret, salt="google-oauth")
+user_google_state_signer = ItsDangerousSigner(settings.token_secret, salt="user-google-oauth")
 unsubscribe_signer = ItsDangerousSigner(settings.token_secret, salt="unsubscribe")
 links = Links(settings.public_base_url, ItsDangerousSigner(settings.token_secret, salt="record"), unsubscribe_signer)
 telegram_signers = {
@@ -87,6 +91,21 @@ if settings.development_mode:
 else:
     google = GoogleConnector(settings.google_client_id, settings.google_client_secret, google_callback)
     calendar = GoogleCalendar(google, f"{settings.public_base_url}/api/webhooks/google", settings.google_webhook_secret)
+user_google_callback = f"{settings.public_base_url}/api/calendar/google/callback"
+user_google: OAuthConnector
+user_calendar: PersonalCalendar
+if settings.development_mode:
+    user_google, user_calendar = DevGoogleConnector(user_google_callback), DevPersonalCalendar()
+else:
+    user_google = GoogleConnector(
+        settings.google_client_id,
+        settings.google_client_secret,
+        user_google_callback,
+        scope="openid email https://www.googleapis.com/auth/calendar.events.owned",
+    )
+    user_calendar = GoogleCalendar(
+        user_google, f"{settings.public_base_url}/api/webhooks/google", settings.google_webhook_secret
+    )
 connectors: dict[str, CredentialConnector] = {
     "telegram_bot": TelegramConnector(f"{settings.public_base_url}/api/telegram"),
     "google": google,
@@ -312,3 +331,34 @@ def current_org(user: CurrentUser) -> Organization:
 
 
 CurrentOrg = Annotated[Organization, Depends(current_org)]
+
+
+def get_platform_calendar(access: Access, booking: BookingDep) -> PlatformCalendar:
+    return PlatformCalendar(access, booking)
+
+
+PlatformCalendarDep = Annotated[PlatformCalendar, Depends(get_platform_calendar)]
+
+
+def get_user_google() -> OAuthConnector:
+    return user_google
+
+
+def get_user_calendar() -> PersonalCalendar:
+    return user_calendar
+
+
+def get_user_calendar_service(
+    session: SessionDep,
+    connector: Annotated[OAuthConnector, Depends(get_user_google)],
+    calendar: Annotated[PersonalCalendar, Depends(get_user_calendar)],
+    vault: Annotated[CredentialVault, Depends(get_vault)],
+) -> PersonalCalendarService:
+    return PersonalCalendarService(session, connector, calendar, vault)
+
+
+UserCalendarDep = Annotated[PersonalCalendarService, Depends(get_user_calendar_service)]
+
+
+def poll_user_calendars(session: Session) -> None:
+    get_user_calendar_service(session, user_google, user_calendar, vault).poll()

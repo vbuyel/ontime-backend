@@ -137,6 +137,13 @@ class FakeCalendar(CalendarSync):
             for calendar_id in calendar_ids
         }
 
+    def events_between(self, token: str, calendar_id: str, start: datetime, end: datetime) -> dict[str, CalendarEvent]:
+        return {
+            key: event
+            for key, event in self.events[calendar_id].items()
+            if event.starts_at < end and event.ends_at > start
+        }
+
     def changes(
         self, token: str, calendar_id: str, sync_token: str | None
     ) -> tuple[dict[str, CalendarEvent | None], str]:

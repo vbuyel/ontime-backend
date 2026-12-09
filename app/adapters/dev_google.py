@@ -4,7 +4,7 @@ from typing import Any
 from urllib.parse import urlencode
 
 from app.domain.clock import MINSK
-from app.domain.ports import CalendarEvent, CalendarSync, OAuthConnector, Span
+from app.domain.ports import CalendarEvent, CalendarSync, OAuthConnector, PersonalCalendar, Span
 
 HOURS = (time(10), time(20))  # every master works these hours every day
 HOURS_PREFIX = "dev-hours-"
@@ -20,13 +20,13 @@ class DevGoogleConnector(OAuthConnector):
         return f"{self.redirect_uri}?{urlencode({'state': state, 'code': uuid.uuid4().hex})}"
 
     def connect(self, form: dict[str, Any]) -> tuple[str, dict[str, Any]]:
-        return f"{form['code']}@dev.local", {"refresh_token": "dev"}
+        return f"{form['code']}@dev.local", {"refresh_token": form["code"]}
 
     def test(self, secret: dict[str, Any]) -> None:
         pass
 
 
-class DevCalendar(CalendarSync):
+class DevCalendar(CalendarSync, PersonalCalendar):
     """DEVELOPMENT_MODE: events live in memory until the backend restarts; working-hours calendars are always
     HOURS, and no one edits the calendars from outside."""
 
@@ -54,6 +54,24 @@ class DevCalendar(CalendarSync):
             for calendar_id in calendar_ids
         }
 
+    def events_between(self, token: str, calendar_id: str, start: datetime, end: datetime) -> dict[str, CalendarEvent]:
+        return {
+            event_id: event
+            for event_id, event in self.events.get(calendar_id, {}).items()
+            if event.starts_at < end and event.ends_at > start
+        }
+
+    def personal_changes(
+        self, token: str, calendar_id: str, sync_token: str | None
+    ) -> tuple[dict[str, CalendarEvent | None], str, bool]:
+        return dict(self.events.get(f"{token}:{calendar_id}", {})), "dev", True
+
+    def personal_watch(self, token: str, calendar_id: str, channel_id: str) -> tuple[str, datetime]:
+        return channel_id, self.watch(token, calendar_id, channel_id)
+
+    def stop_watch(self, token: str, channel_id: str, resource_id: str) -> None:
+        pass
+
     def changes(
         self, token: str, calendar_id: str, sync_token: str | None
     ) -> tuple[dict[str, CalendarEvent | None], str]:
@@ -75,3 +93,11 @@ class DevCalendar(CalendarSync):
                 spans.append((max(opens, start), min(closes, end)))
             day += timedelta(days=1)
         return spans
+
+
+class DevPersonalCalendar(DevCalendar):
+    def put(self, token: str, calendar_id: str, event_id: str, event: CalendarEvent) -> None:
+        super().put(token, f"{token}:{calendar_id}", event_id, event)
+
+    def delete(self, token: str, calendar_id: str, event_id: str) -> None:
+        super().delete(token, f"{token}:{calendar_id}", event_id)
