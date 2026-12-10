@@ -11,6 +11,7 @@ using namespace scheduling;
 using Bounds = std::pair<Tick, Tick>;
 using InputWindow = std::tuple<StaffId, Bounds, std::vector<Bounds>>;
 using InputLocatedSpan = std::tuple<StaffId, std::optional<LocationId>, Bounds>;
+using InputBusySpan = std::tuple<Bounds, std::optional<StaffId>, std::optional<std::vector<LocationId>>>;
 
 std::vector<Span> spans(const std::vector<Bounds>& busy) {
     std::vector<Span> result;
@@ -62,4 +63,24 @@ PYBIND11_MODULE(_scheduling, module) {
             return calendar_workload(located_spans(shifts), located_spans(bookings), {bounds.first, bounds.second});
         }
     );
+    pybind11::class_<BusyIndex>(module, "BusyIndex")
+        .def(pybind11::init([](std::vector<InputBusySpan> input) {
+            std::vector<ScopedBusySpan> busy;
+            busy.reserve(input.size());
+            for (auto& [bounds, staff, locations] : input) {
+                busy.push_back({{bounds.first, bounds.second}, staff, std::move(locations)});
+            }
+            return BusyIndex(std::move(busy));
+        }))
+        .def(
+            "matching",
+            [](const BusyIndex& index, StaffId staff, std::optional<LocationId> location,
+               std::optional<Bounds> bounds) {
+                std::optional<Span> span;
+                if (bounds) {
+                    span = Span{bounds->first, bounds->second};
+                }
+                return index.matching(staff, location, span);
+            }
+        );
 }

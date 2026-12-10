@@ -70,6 +70,41 @@ inline std::pair<double, double> calendar_workload(
     return {capacity, occupied};
 }
 
+struct ScopedBusySpan {
+    Span span;
+    std::optional<StaffId> staff_id;
+    std::optional<std::vector<LocationId>> location_ids;
+
+    bool applies(StaffId staff, std::optional<LocationId> location) const {
+        if (staff_id && *staff_id != staff) {
+            return false;
+        }
+        return !location_ids ||
+               (location && std::find(location_ids->begin(), location_ids->end(), *location) != location_ids->end());
+    }
+};
+
+class BusyIndex {
+public:
+    explicit BusyIndex(std::vector<ScopedBusySpan> entries) : entries_(std::move(entries)) {}
+
+    std::vector<std::size_t> matching(
+        StaffId staff, std::optional<LocationId> location, std::optional<Span> booking = std::nullopt
+    ) const {
+        std::vector<std::size_t> found;
+        for (std::size_t index = 0; index < entries_.size(); ++index) {
+            const auto& entry = entries_[index];
+            if (entry.applies(staff, location) && (!booking || booking->overlaps(entry.span))) {
+                found.push_back(index);
+            }
+        }
+        return found;
+    }
+
+private:
+    std::vector<ScopedBusySpan> entries_;
+};
+
 struct WorkWindow {
     StaffId staff_id;
     Span work;

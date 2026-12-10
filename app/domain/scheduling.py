@@ -14,6 +14,7 @@ _TICK = timedelta(microseconds=1)
 type _Bounds = tuple[int, int]
 type _InputWindow = tuple[int, _Bounds, list[_Bounds]]
 type LocatedSpan = tuple[int, int | None, Span]
+type ScopedBusySpan = tuple[Span, int | None, frozenset[int] | None]
 
 
 def _ticks(at: datetime) -> int:
@@ -60,9 +61,24 @@ def can_book(work: Span, busy: list[Span], starts_at: datetime, duration: timede
     )
 
 
-def calendar_workload(shifts: Iterable[LocatedSpan], bookings: Iterable[LocatedSpan], bounds: Span) -> tuple[float, float]:
+def calendar_workload(
+    shifts: Iterable[LocatedSpan], bookings: Iterable[LocatedSpan], bounds: Span
+) -> tuple[float, float]:
     return _scheduling.calendar_workload(
         [(staff, location, _bounds(span)) for staff, location, span in shifts],
         [(staff, location, _bounds(span)) for staff, location, span in bookings],
         _bounds(bounds),
     )
+
+
+class BusyIndex:
+    def __init__(self, blocks: Iterable[ScopedBusySpan]) -> None:
+        self._index = _scheduling.BusyIndex(
+            [
+                (_bounds(span), staff, list(locations) if locations is not None else None)
+                for span, staff, locations in blocks
+            ]
+        )
+
+    def matching(self, staff_id: int, location_id: int | None, span: Span | None = None) -> list[int]:
+        return self._index.matching(staff_id, location_id, _bounds(span) if span is not None else None)

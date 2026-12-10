@@ -2,9 +2,9 @@
 
 ## Scheduling engine
 
-The C++ engine computes available slots and validates the time for creating or moving a booking. FastAPI loads shifts
-and busy periods, converts their times to UTC and calls the engine through pybind11. The database transaction still
-enforces booking exclusivity.
+The C++ engine computes available slots, validates booking times, calculates calendar workload and matches busy
+periods from Google Calendar to staff and locations. FastAPI loads the data, converts times to UTC and calls the
+engine through pybind11. The database transaction still enforces booking exclusivity.
 
 The public schedule returns the first available staff member at each start time. The cabinet schedule returns one
 slot per staff member. A slot can start or end at the boundary of a busy interval.

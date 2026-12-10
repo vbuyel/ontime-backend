@@ -43,4 +43,17 @@ int main() {
     const auto [capacity, occupied] = calendar_workload(shifts, bookings, {0, 60 * minute});
     assert(capacity == 120);
     assert(occupied == 50);
+
+    const BusyIndex busy_index({
+        {{0, 30}, std::nullopt, std::nullopt},
+        {{15, 45}, 7, std::vector<LocationId>{10}},
+        {{15, 45}, 7, std::vector<LocationId>{11}},
+        {{15, 45}, 8, std::nullopt},
+        {{15, 45}, std::nullopt, std::vector<LocationId>{}},
+        {{45, 60}, std::nullopt, std::nullopt},
+        {{60, 75}, std::nullopt, std::nullopt},
+    });
+    assert((busy_index.matching(7, 10) == std::vector<std::size_t>{0, 1, 5, 6}));
+    assert((busy_index.matching(7, 10, Span{30, 60}) == std::vector<std::size_t>{1, 5}));
+    assert((busy_index.matching(7, std::nullopt, Span{30, 60}) == std::vector<std::size_t>{5}));
 }

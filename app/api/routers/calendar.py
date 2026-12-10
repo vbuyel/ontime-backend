@@ -157,7 +157,7 @@ def calendar(
     events: list[EventOut] = []
     conflicts = 0
     for record in records:
-        key = conflict_key(record, schedule.google)
+        key = conflict_key(record, schedule)
         active = key is not None and key != record.conflict_ack
         events.append(record_out(record, platform.can_manage, active))
         conflicts += int(active)
