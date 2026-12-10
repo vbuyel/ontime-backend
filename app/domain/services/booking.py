@@ -17,31 +17,12 @@ from app.domain.errors import Conflict, DomainError, NotFound, SlotTaken
 from app.domain.events import EventBus, RecordCancelled, RecordChanged, RecordConfirmed, RecordCreated, RecordDeclined
 from app.domain.links import Links
 from app.domain.ports import Span
+from app.domain.scheduling import can_book, free_slots
 from app.domain.services.calendar_sync import CalendarSyncService
 from app.domain.services.catalog import CatalogService
 from app.domain.services.clients import ClientService
 
 log = logging.getLogger(__name__)
-
-STEP = timedelta(minutes=15)
-
-
-def free_slots(
-    days: Iterable[tuple[int, list[Span], list[Span]]], duration: timedelta, earliest: datetime
-) -> list[Slot]:
-    """Starts every 15 min from the beginning of a working span that fit it, overlap nothing busy and are not before
-    `earliest`. One slot per time: the first master wins."""
-    slots: dict[datetime, Slot] = {}
-    for staff_id, hours, busy in days:
-        for start, end in hours:
-            moment = start
-            while moment + duration <= end:
-                if moment >= earliest and all(
-                    moment + duration <= b_start or moment >= b_end for b_start, b_end in busy
-                ):
-                    slots.setdefault(moment, Slot(staff_id, moment))
-                moment += STEP
-    return sorted(slots.values(), key=lambda slot: slot.starts_at)
 
 
 @dataclass(frozen=True)
@@ -308,14 +289,11 @@ class BookingService:
         staff = self.catalog.performers(org, service.id, staff_id)
         schedule = self.schedule(org, staff, (start, start + timedelta(days=2)))
         duration = moving.ends_at - moving.starts_at if moving else timedelta(minutes=service.duration_min)
+        earliest = datetime.now(UTC)
         for work in schedule.work:
             if location_id is not None and work.location_id != location_id:
                 continue
-            if starts_at < max(work.span[0], datetime.now(UTC)) or starts_at + duration > work.span[1]:
-                continue
-            if (starts_at - work.span[0]) % STEP != timedelta(0):
-                continue
             busy = schedule.busy(staff_id, work.location_id, moving.id if moving else None)
-            if all(starts_at + duration <= left or starts_at >= right for left, right in busy):
+            if can_book(work.span, busy, starts_at, duration, earliest):
                 return work
         raise SlotTaken

@@ -29,7 +29,8 @@ from app.domain.booking import ClientData
 from app.domain.entities import CalendarEventEntry, CalendarShift, Record
 from app.domain.errors import NotFound
 from app.domain.ports import Span
-from app.domain.services.booking import STEP, BookingService, free_slots
+from app.domain.scheduling import STEP, free_slots
+from app.domain.services.booking import BookingService
 from app.domain.services.platform_calendar import conflict_key
 
 router = APIRouter(prefix="/calendar")
@@ -226,15 +227,12 @@ def slots(
         work = [
             clipped_work(shift, (start, end + duration)) for shift in schedule.work if shift.location_id == location.id
         ]
-        by_staff: dict[int, list[WorkingSpan]] = defaultdict(list)
-        for shift in work:
-            by_staff[shift.staff_id].append(shift)
-        for spans in by_staff.values():
-            result.extend(
-                CalendarSlot(staff_id=slot.staff_id, starts_at=slot.starts_at, location_id=location.id)
-                for slot in free_slots(BookingService.slot_spans(schedule, spans), duration, max(start, now))
-                if slot.starts_at < end
-            )
+        available = free_slots(BookingService.slot_spans(schedule, work), duration, max(start, now), per_staff=True)
+        result.extend(
+            CalendarSlot(staff_id=slot.staff_id, starts_at=slot.starts_at, location_id=location.id)
+            for slot in available
+            if slot.starts_at < end
+        )
     return sorted(result, key=lambda slot: (slot.starts_at, slot.staff_id, slot.location_id))
 
 

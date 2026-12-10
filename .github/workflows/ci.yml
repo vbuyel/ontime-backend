@@ -1,6 +1,8 @@
 name: CI
 
 on:
+  push:
+    branches: [coursework/cpp-scheduling]
   pull_request:
     branches: [dev, main]
 
@@ -73,7 +75,14 @@ jobs:
           cache: pip
 
       - name: Install dependencies
-        run: pip install -r requirements.txt
+        run: |
+          pip install -r requirements.txt
+          pip install -e .
+
+      - name: Run C++ scheduling tests
+        run: |
+          c++ -std=c++17 -Wall -Wextra -Werror -pedantic -I native native/tests/scheduling_test.cpp -o /tmp/ontime-scheduling-test
+          /tmp/ontime-scheduling-test
 
       - name: Run tests
         run: pytest -v
