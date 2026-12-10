@@ -13,6 +13,7 @@ namespace scheduling {
 
 using Tick = std::int64_t;
 using StaffId = std::int64_t;
+using LocationId = std::int64_t;
 
 template <typename Time>
 struct Interval {
@@ -25,6 +26,49 @@ struct Interval {
 };
 
 using Span = Interval<Tick>;
+
+struct LocatedSpan {
+    StaffId staff_id;
+    std::optional<LocationId> location_id;
+    Span span;
+};
+
+inline Span intersect(Span first, Span second) {
+    return {std::max(first.start, second.start), std::min(first.end, second.end)};
+}
+
+inline double minutes(Span span) {
+    constexpr double microseconds_per_second = 1'000'000;
+    return static_cast<double>(std::max(Tick{0}, span.end - span.start)) / microseconds_per_second / 60;
+}
+
+inline std::pair<double, double> calendar_workload(
+    const std::vector<LocatedSpan>& shifts, const std::vector<LocatedSpan>& bookings, Span bounds
+) {
+    std::map<StaffId, std::vector<std::pair<std::optional<LocationId>, Span>>> work_by_staff;
+    double capacity = 0;
+    for (const auto& shift : shifts) {
+        const auto clipped = intersect(shift.span, bounds);
+        if (clipped.start < clipped.end) {
+            capacity += minutes(clipped);
+            work_by_staff[shift.staff_id].emplace_back(shift.location_id, clipped);
+        }
+    }
+
+    double occupied = 0;
+    for (const auto& booking : bookings) {
+        const auto work = work_by_staff.find(booking.staff_id);
+        if (work == work_by_staff.end()) {
+            continue;
+        }
+        for (const auto& [location_id, span] : work->second) {
+            if (!booking.location_id || booking.location_id == location_id) {
+                occupied += minutes(intersect(booking.span, span));
+            }
+        }
+    }
+    return {capacity, occupied};
+}
 
 struct WorkWindow {
     StaffId staff_id;

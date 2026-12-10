@@ -13,6 +13,7 @@ _TICK = timedelta(microseconds=1)
 
 type _Bounds = tuple[int, int]
 type _InputWindow = tuple[int, _Bounds, list[_Bounds]]
+type LocatedSpan = tuple[int, int | None, Span]
 
 
 def _ticks(at: datetime) -> int:
@@ -56,4 +57,12 @@ def can_book(work: Span, busy: list[Span], starts_at: datetime, duration: timede
         duration // _TICK,
         _ticks(earliest),
         STEP // _TICK,
+    )
+
+
+def calendar_workload(shifts: Iterable[LocatedSpan], bookings: Iterable[LocatedSpan], bounds: Span) -> tuple[float, float]:
+    return _scheduling.calendar_workload(
+        [(staff, location, _bounds(span)) for staff, location, span in shifts],
+        [(staff, location, _bounds(span)) for staff, location, span in bookings],
+        _bounds(bounds),
     )

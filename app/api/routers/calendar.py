@@ -1,4 +1,3 @@
-from collections import defaultdict
 from datetime import UTC, date, datetime, time, timedelta
 from typing import Annotated
 from zoneinfo import ZoneInfo
@@ -29,7 +28,7 @@ from app.domain.booking import ClientData
 from app.domain.entities import CalendarEventEntry, CalendarShift, Record
 from app.domain.errors import NotFound
 from app.domain.ports import Span
-from app.domain.scheduling import STEP, free_slots
+from app.domain.scheduling import STEP, calendar_workload, free_slots
 from app.domain.services.booking import BookingService
 from app.domain.services.platform_calendar import conflict_key
 
@@ -113,27 +112,16 @@ def clipped_work(shift: WorkingSpan, span: Span) -> WorkingSpan:
     )
 
 
-def minutes(span: Span, bounds: Span) -> float:
-    return max(0, (min(span[1], bounds[1]) - max(span[0], bounds[0])).total_seconds() / 60)
-
-
 def summarize(
     schedule: Schedule, work: list[WorkingSpan], records: list[Record], span: Span, conflicts: int
 ) -> CalendarSummary:
     now = max(datetime.now(UTC), span[0])
-    staff_work: dict[int, list[WorkingSpan]] = defaultdict(list)
-    for shift in work:
-        staff_work[shift.staff_id].append(shift)
-    available = sum(
-        len(free_slots(BookingService.slot_spans(schedule, [clipped_work(s, span) for s in shifts]), STEP, now))
-        for shifts in staff_work.values()
-    )
-    capacity = sum(minutes(shift.span, span) for shift in work)
-    occupied = sum(
-        minutes((record.starts_at, record.ends_at), (max(shift.span[0], span[0]), min(shift.span[1], span[1])))
-        for record in records
-        for shift in staff_work[record.staff_id]
-        if record.location_id == shift.location_id or record.location_id is None
+    windows = BookingService.slot_spans(schedule, [clipped_work(shift, span) for shift in work])
+    available = len(free_slots(windows, STEP, now, per_staff=True))
+    capacity, occupied = calendar_workload(
+        ((shift.staff_id, shift.location_id, shift.span) for shift in work),
+        ((record.staff_id, record.location_id, (record.starts_at, record.ends_at)) for record in records),
+        span,
     )
     return CalendarSummary(
         bookings_count=len(records),

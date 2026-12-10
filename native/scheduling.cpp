@@ -10,12 +10,22 @@ namespace {
 using namespace scheduling;
 using Bounds = std::pair<Tick, Tick>;
 using InputWindow = std::tuple<StaffId, Bounds, std::vector<Bounds>>;
+using InputLocatedSpan = std::tuple<StaffId, std::optional<LocationId>, Bounds>;
 
 std::vector<Span> spans(const std::vector<Bounds>& busy) {
     std::vector<Span> result;
     result.reserve(busy.size());
     for (const auto& [start, end] : busy) {
         result.push_back({start, end});
+    }
+    return result;
+}
+
+std::vector<LocatedSpan> located_spans(const std::vector<InputLocatedSpan>& input) {
+    std::vector<LocatedSpan> result;
+    result.reserve(input.size());
+    for (const auto& [staff, location, bounds] : input) {
+        result.push_back({staff, location, {bounds.first, bounds.second}});
     }
     return result;
 }
@@ -44,6 +54,12 @@ PYBIND11_MODULE(_scheduling, module) {
             const Search search{duration, earliest, step};
             search.validate();
             return fits({work.first, work.second}, spans(busy), start, search);
+        }
+    );
+    module.def(
+        "calendar_workload",
+        [](const std::vector<InputLocatedSpan>& shifts, const std::vector<InputLocatedSpan>& bookings, Bounds bounds) {
+            return calendar_workload(located_spans(shifts), located_spans(bookings), {bounds.first, bounds.second});
         }
     );
 }

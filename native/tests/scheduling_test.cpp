@@ -25,4 +25,22 @@ int main() {
     const std::vector<Slot> all{{0, 0}, {1, 0}, {0, 15}, {1, 15}};
     assert(free_slots(windows, search, FirstStaffAtTime{}) == first);
     assert(free_slots(windows, search, SlotPerStaff{}) == all);
+
+    constexpr Tick minute = 60'000'000;
+    const std::vector<LocatedSpan> shifts{
+        {7, 10, {-15 * minute, 45 * minute}},
+        {7, 11, {45 * minute, 75 * minute}},
+        {9, 10, {0, 60 * minute}},
+        {7, 10, {75 * minute, 90 * minute}},
+    };
+    const std::vector<LocatedSpan> bookings{
+        {7, 10, {10 * minute, 30 * minute}},
+        {7, 20, {30 * minute, 40 * minute}},
+        {7, std::nullopt, {40 * minute, 55 * minute}},
+        {9, 10, {45 * minute, 75 * minute}},
+        {2, 10, {0, 60 * minute}},
+    };
+    const auto [capacity, occupied] = calendar_workload(shifts, bookings, {0, 60 * minute});
+    assert(capacity == 120);
+    assert(occupied == 50);
 }
