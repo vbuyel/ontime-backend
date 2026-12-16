@@ -5,4 +5,7 @@ __pycache__/
 .ruff_cache/
 node_modules/
 dist/
+build/
+*.egg-info/
+*.so
 .DS_Store

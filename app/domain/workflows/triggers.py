@@ -107,7 +107,12 @@ class VisitTimer(RecordTrigger):
 
     def still_valid(self, ctx: RunContext, data: dict[str, Any]) -> bool:
         record = ctx.session.get(Record, data["record_id"])
-        return record is not None and record.confirmed_at is not None and utc_iso(record.starts_at) == data["starts_at"]
+        return (
+            record is not None
+            and record.confirmed_at is not None
+            and record.client.deleted_at is None
+            and utc_iso(record.starts_at) == data["starts_at"]
+        )
 
 
 class BeforeVisit(VisitTimer):
