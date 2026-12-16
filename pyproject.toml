@@ -1,7 +1,14 @@
+[build-system]
+requires = ["setuptools>=70", "pybind11>=3,<4"]
+build-backend = "setuptools.build_meta"
+
 [project]
 name = "ontime-backend"
 version = "0.1.0"
 requires-python = ">=3.12"
+
+[tool.setuptools.packages.find]
+include = ["app", "app.*"]
 
 [tool.ruff]
 line-length = 120

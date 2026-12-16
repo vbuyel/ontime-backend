@@ -94,6 +94,27 @@ def test_calendar_without_google(client: TestClient, session: Session, org: Orga
     assert client.delete(f"{PATH}/shifts/{block['entity_id']}").status_code == 204
 
 
+def test_public_slots_offer_one_staff_member_and_cabinet_slots_keep_both(
+    client: TestClient, session: Session, org: Organization
+) -> None:
+    staff, service, branch, _ = setup(client, session, org)
+    colleague = Staff(organization_id=org.id, name="Второй мастер", services=[service])
+    session.add(colleague)
+    session.flush()
+    session.execute(insert(staff_locations).values(staff_id=colleague.id, location_id=branch.id))
+    data = {"staff_id": colleague.id, "location_id": branch.id, **times(START, START + HOUR)}
+    assert client.post(f"{PATH}/shifts", json=data).status_code == 201
+
+    query = {"day": str(START.date()), "service_id": service.id}
+    public = client.get(f"/api/public/{org.slug}/slots", params=query)
+    cabinet = client.get(f"{PATH}/slots", params=query | {"location_id": branch.id})
+    for response, expected in ((public, [staff.id]), (cabinet, [staff.id, colleague.id])):
+        assert response.status_code == 200, response.text
+        assert [
+            slot["staff_id"] for slot in response.json() if datetime.fromisoformat(slot["starts_at"]) == START
+        ] == expected
+
+
 def test_location_and_author_access(client: TestClient, session: Session, org: Organization) -> None:
     staff, service, branch, other = setup(client, session, org)
     manager = User(
