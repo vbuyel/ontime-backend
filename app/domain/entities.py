@@ -1,6 +1,6 @@
 from datetime import date, datetime, time
 from decimal import Decimal
-from typing import Any
+from typing import Any, Literal
 
 from sqlalchemy import (
     CHAR,
@@ -33,6 +33,8 @@ from sqlalchemy.sql import ColumnElement
 from app.domain.booking import ClientData, RecordData
 
 Day = date  # for columns named `date`, which shadow the type in the class body
+UserRole = Literal["director", "manager", "master"]
+MediaKind = Literal["avatar", "post", "highlight"]
 
 
 class Base(DeclarativeBase):
@@ -64,17 +66,37 @@ def created_at() -> Mapped[datetime]:
 
 class User(Entity):
     __tablename__ = "users"
-    __table_args__ = (CheckConstraint(r"phone ~ '^\+375[0-9]{9}$'", "phone_format"),)
+    __table_args__ = (
+        CheckConstraint(r"phone ~ '^\+375[0-9]{9}$'", "phone_format"),
+        CheckConstraint("token_version >= 0", "token_version_non_negative"),
+        CheckConstraint("role IN ('director', 'manager', 'master')", "role_known"),
+        CheckConstraint("(role = 'director') = (member_organization_id IS NULL)", "role_membership"),
+    )
 
     email: Mapped[str] = mapped_column(CITEXT, unique=True)
     password_hash: Mapped[str]
     first_name: Mapped[str]
     last_name: Mapped[str]
     phone: Mapped[str | None]
+    role: Mapped[UserRole] = mapped_column(Text, server_default="director")
+    is_active: Mapped[bool] = mapped_column(server_default=text("true"))
+    member_organization_id: Mapped[int | None] = mapped_column(
+        ForeignKey("organizations.id", use_alter=True), index=True
+    )
+    token_version: Mapped[int] = mapped_column(Integer, server_default=text("0"))
     deleted_at: Mapped[datetime | None]
     created_at: Mapped[datetime] = created_at()
 
-    organization: Mapped["Organization | None"] = relationship(back_populates="owner")
+    owned_organization: Mapped["Organization | None"] = relationship(
+        back_populates="owner", foreign_keys="Organization.owner_id"
+    )
+    member_organization: Mapped["Organization | None"] = relationship(foreign_keys=[member_organization_id])
+
+    @property
+    def organization(self) -> "Organization | None":
+        if self.role == "director":
+            return self.owned_organization
+        return self.member_organization
 
 
 class City(Entity):
@@ -130,7 +152,7 @@ class Organization(Entity):
     daily_broadcast_limit: Mapped[int] = mapped_column(Integer, server_default=text("300"))
     created_at: Mapped[datetime] = created_at()
 
-    owner: Mapped[User] = relationship(back_populates="organization")
+    owner: Mapped[User] = relationship(back_populates="owned_organization", foreign_keys=[owner_id])
     city: Mapped[City | None] = relationship()
     organization_categories: Mapped[list["OrganizationCategory"]] = relationship(
         back_populates="organization", cascade="all, delete-orphan", passive_deletes=True
@@ -182,6 +204,92 @@ class Photo(Entity):
     size_bytes: Mapped[int] = mapped_column(Integer)
 
     organization: Mapped[Organization] = relationship(back_populates="photos")
+
+
+class Location(Entity):
+    __tablename__ = "locations"
+
+    organization_id: Mapped[int] = mapped_column(ForeignKey("organizations.id"), index=True)
+    name: Mapped[str]
+    address: Mapped[str | None]
+    phone: Mapped[str | None]
+    timezone: Mapped[str] = mapped_column(server_default="Europe/Minsk")
+    is_active: Mapped[bool] = mapped_column(server_default=text("true"))
+
+
+manager_locations = Table(
+    "manager_locations",
+    Base.metadata,
+    Column("manager_id", ForeignKey("users.id", ondelete="CASCADE"), primary_key=True),
+    Column("location_id", ForeignKey("locations.id"), primary_key=True),
+)
+
+
+class MediaFile(Entity):
+    __tablename__ = "media_files"
+    __table_args__ = (
+        CheckConstraint("kind IN ('avatar', 'post', 'highlight')", "kind_known"),
+        CheckConstraint("width > 0 AND height > 0", "positive_dimensions"),
+    )
+
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
+    kind: Mapped[MediaKind] = mapped_column(Text)
+    width: Mapped[int] = mapped_column(Integer)
+    height: Mapped[int] = mapped_column(Integer)
+    content: Mapped[bytes] = mapped_column(LargeBinary, deferred=True)
+
+
+class UserProfile(Base):
+    __tablename__ = "user_profiles"
+
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    username: Mapped[str | None]
+    bio: Mapped[str | None]
+    status_text: Mapped[str | None]
+    avatar_media_id: Mapped[int | None] = mapped_column(ForeignKey("media_files.id"))
+    contacts: Mapped[dict[str, str | None]] = mapped_column(JSONB, server_default=text("'{}'::jsonb"))
+
+
+class ProfilePost(Entity):
+    __tablename__ = "profile_posts"
+
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    location_id: Mapped[int | None] = mapped_column(ForeignKey("locations.id"))
+    caption: Mapped[str] = mapped_column(server_default="")
+    created_at: Mapped[datetime] = created_at()
+
+    media: Mapped[list[MediaFile]] = relationship(
+        secondary="profile_post_media", order_by="profile_post_media.c.position", lazy="selectin", viewonly=True
+    )
+
+
+profile_post_media = Table(
+    "profile_post_media",
+    Base.metadata,
+    Column("post_id", ForeignKey("profile_posts.id", ondelete="CASCADE"), primary_key=True),
+    Column("media_id", ForeignKey("media_files.id"), primary_key=True),
+    Column("position", Integer, nullable=False),
+    UniqueConstraint("post_id", "position"),
+)
+
+
+class ProfileHighlight(Entity):
+    __tablename__ = "profile_highlights"
+
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    title: Mapped[str]
+    cover_media_id: Mapped[int] = mapped_column(ForeignKey("media_files.id"))
+    created_at: Mapped[datetime] = created_at()
+
+
+highlight_posts = Table(
+    "highlight_posts",
+    Base.metadata,
+    Column("highlight_id", ForeignKey("profile_highlights.id", ondelete="CASCADE"), primary_key=True),
+    Column("post_id", ForeignKey("profile_posts.id", ondelete="CASCADE"), primary_key=True),
+    Column("position", Integer, nullable=False),
+    UniqueConstraint("highlight_id", "position"),
+)
 
 
 class Credential(Entity):
@@ -290,11 +398,19 @@ staff_services = Table(
     Column("service_id", ForeignKey("services.id", ondelete="CASCADE"), primary_key=True),
 )
 
+staff_locations = Table(
+    "staff_locations",
+    Base.metadata,
+    Column("staff_id", ForeignKey("staff.id", ondelete="CASCADE"), primary_key=True),
+    Column("location_id", ForeignKey("locations.id"), primary_key=True),
+)
+
 
 class Staff(Entity):
     __tablename__ = "staff"
 
     organization_id: Mapped[int] = mapped_column(ForeignKey("organizations.id"))
+    user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), unique=True)
     name: Mapped[str]
     is_active: Mapped[bool] = mapped_column(server_default=text("true"))
 
@@ -348,10 +464,13 @@ class Record(Entity):
     staff_id: Mapped[int] = mapped_column(ForeignKey("staff.id"))
     service_id: Mapped[int] = mapped_column(ForeignKey("services.id"))
     client_id: Mapped[int] = mapped_column(ForeignKey("clients.id"))
+    location_id: Mapped[int | None] = mapped_column(ForeignKey("locations.id"), index=True)
     starts_at: Mapped[datetime]
     ends_at: Mapped[datetime]
     created_at: Mapped[datetime] = created_at()
     confirmed_at: Mapped[datetime | None]
+    platform_managed: Mapped[bool] = mapped_column(server_default=text("false"))
+    conflict_ack: Mapped[str | None]
 
     staff: Mapped[Staff] = relationship()
     service: Mapped[Service] = relationship()
@@ -385,6 +504,90 @@ class Record(Entity):
             client,
             None if self.confirmed_at else self.confirm_by,
         )
+
+
+class CalendarShift(Entity):
+    __tablename__ = "calendar_shifts"
+    __table_args__ = (
+        CheckConstraint("starts_at < ends_at", "time_order"),
+        CheckConstraint("kind IN ('shift', 'block')", "kind_known"),
+        ExcludeConstraint(
+            (column("staff_id"), "="),
+            (text("tstzrange(starts_at, ends_at)"), "&&"),
+            where=text("kind = 'shift'"),
+            using="gist",
+            name="ex_calendar_shifts_staff_overlap",
+        ),
+    )
+
+    staff_id: Mapped[int] = mapped_column(ForeignKey("staff.id", ondelete="CASCADE"), index=True)
+    location_id: Mapped[int] = mapped_column(ForeignKey("locations.id"), index=True)
+    kind: Mapped[str]
+    title: Mapped[str | None]
+    starts_at: Mapped[datetime]
+    ends_at: Mapped[datetime]
+
+
+calendar_event_participants = Table(
+    "calendar_event_participants",
+    Base.metadata,
+    Column("event_id", ForeignKey("calendar_events.id", ondelete="CASCADE"), primary_key=True),
+    Column("user_id", ForeignKey("users.id", ondelete="CASCADE"), primary_key=True),
+)
+
+
+class CalendarEventEntry(Entity):
+    __tablename__ = "calendar_events"
+    __table_args__ = (CheckConstraint("starts_at < ends_at", "time_order"),)
+
+    author_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
+    location_id: Mapped[int | None] = mapped_column(ForeignKey("locations.id"), index=True)
+    title: Mapped[str]
+    description: Mapped[str | None]
+    starts_at: Mapped[datetime]
+    ends_at: Mapped[datetime]
+
+    author: Mapped[User] = relationship()
+    participants: Mapped[list[User]] = relationship(secondary=calendar_event_participants, lazy="selectin")
+
+
+class UserGoogleCredential(Base):
+    __tablename__ = "user_google_credentials"
+
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    email: Mapped[str]
+    secret: Mapped[bytes] = mapped_column(LargeBinary)
+    calendar_id: Mapped[str] = mapped_column(server_default="primary")
+    sync_enabled: Mapped[bool] = mapped_column(server_default=text("true"))
+    last_synced_at: Mapped[datetime | None]
+    sync_token: Mapped[str | None]
+    watch_channel_id: Mapped[str | None] = mapped_column(unique=True)
+    watch_expires_at: Mapped[datetime | None]
+    watch_resource_id: Mapped[str | None]
+
+
+class ExternalBusySlot(Entity):
+    __tablename__ = "external_busy_slots"
+    __table_args__ = (
+        CheckConstraint("starts_at < ends_at", "time_order"),
+        UniqueConstraint("user_id", "google_event_id"),
+    )
+
+    user_id: Mapped[int] = mapped_column(ForeignKey("user_google_credentials.user_id", ondelete="CASCADE"))
+    google_event_id: Mapped[str]
+    starts_at: Mapped[datetime]
+    ends_at: Mapped[datetime]
+
+
+class UserGoogleExport(Base):
+    __tablename__ = "user_google_exports"
+
+    user_id: Mapped[int] = mapped_column(
+        ForeignKey("user_google_credentials.user_id", ondelete="CASCADE"), primary_key=True
+    )
+    source_id: Mapped[str] = mapped_column(primary_key=True)
+    google_event_id: Mapped[str] = mapped_column(unique=True)
+    fingerprint: Mapped[str]
 
 
 class WaitlistEntry(Entity):

@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session
 
 from app.domain.clock import MINSK
 from app.domain.entities import Credential, Organization, Record, Staff, StaffCalendar
-from app.domain.errors import CalendarUnavailable, InvalidCredential, NotFound
+from app.domain.errors import CalendarUnavailable, DomainError, InvalidCredential, NotFound
 from app.domain.events import CalendarConflict, EventBus, RecordCancelled, RecordChanged, RecordDeclined
 from app.domain.ports import CalendarEvent, CalendarSync, Span
 from app.domain.services.credentials import CredentialService
@@ -162,6 +162,33 @@ class CalendarSyncService:
         google_unavailable = attempted > 0 and succeeded == 0 and failed_unavailable == attempted
         return result, google_unavailable
 
+    def schedule(
+        self, org_id: int, staff: list[Staff], start: datetime, end: datetime, native: set[int]
+    ) -> tuple[dict[int, list[Span]], list[tuple[int, str, str, Span]]]:
+        token = self._token(org_id)
+        if token is None:
+            return {}, []
+        hours: dict[int, list[Span]] = {}
+        events: list[tuple[int, str, str, Span]] = []
+        for member in staff:
+            calendar = member.calendar
+            if calendar is None:
+                continue
+            try:
+                if member.id not in native:
+                    key = calendar.hours_calendar_id
+                    hours[member.id] = self.calendar.busy(token, [key], start, end)[key]
+                external = self.calendar.events_between(token, calendar.google_calendar_id, start, end)
+                events.extend(
+                    (member.id, calendar.google_calendar_id, key, (event.starts_at, event.ends_at))
+                    for key, event in external.items()
+                    if not RECORD_EVENT.fullmatch(key)
+                )
+            except DomainError:
+                hours.pop(member.id, None)
+                log.warning("Google availability unavailable for master %s", member.id)
+        return hours, events
+
     def write(self, record: Record) -> None:
         calendar, token = record.staff.calendar, self._token(record.staff.organization_id)
         if calendar is None or token is None:
@@ -169,9 +196,12 @@ class CalendarSyncService:
         self.calendar.put(token, calendar.google_calendar_id, record.event_id, as_event(record))
 
     def erase(self, record: Record) -> None:
-        calendar, token = record.staff.calendar, self._token(record.staff.organization_id)
+        self.erase_from(record.staff, record.event_id)
+
+    def erase_from(self, staff: Staff, event_id: str) -> None:
+        calendar, token = staff.calendar, self._token(staff.organization_id)
         if calendar is not None and token is not None:
-            self.calendar.delete(token, calendar.google_calendar_id, record.event_id)
+            self.calendar.delete(token, calendar.google_calendar_id, event_id)
 
     def on_push(self, channel_id: str) -> None:
         """Google says a watched calendar changed; pushes of renewed-away channels are ignored."""
@@ -217,6 +247,10 @@ class CalendarSyncService:
                 record = self.session.get(Record, int(match[1]))
                 if record is None or record.staff_id != staff_calendar.staff_id:
                     continue  # cancelled in OnTime
+                if record.platform_managed:
+                    if event is not None and (event.starts_at, event.ends_at) != (record.starts_at, record.ends_at):
+                        self.write(record)
+                    continue
                 if event is None:
                     removed = RecordCancelled if record.confirmed_at else RecordDeclined
                     events.append(removed(org_id, record.data()))

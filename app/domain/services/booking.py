@@ -3,53 +3,27 @@ from collections.abc import Iterable, MutableMapping
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
 from threading import Lock
+from zoneinfo import ZoneInfo
 
 from psycopg.errors import ExclusionViolation
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from app.domain.availability import Schedule, WorkingSpan, load_schedule
 from app.domain.booking import ClientData, RecordData, Slot
 from app.domain.clock import MINSK
-from app.domain.entities import Organization, Record, Service, Staff
+from app.domain.entities import Location, Organization, Record, Service, Staff
 from app.domain.errors import ClientBlocked, Conflict, DomainError, NotFound, SlotTaken
 from app.domain.events import EventBus, RecordCancelled, RecordChanged, RecordConfirmed, RecordCreated, RecordDeclined
 from app.domain.links import Links
 from app.domain.ports import Span
+from app.domain.scheduling import can_book, free_slots
 from app.domain.services.calendar_sync import CalendarSyncService
 from app.domain.services.catalog import CatalogService
 from app.domain.services.clients import ClientService
 
 log = logging.getLogger(__name__)
-
-STEP = timedelta(minutes=15)
-
-
-def subtract(spans: list[Span], cut: Span) -> list[Span]:
-    return [
-        piece
-        for start, end in spans
-        for piece in ((start, min(end, cut[0])), (max(start, cut[1]), end))
-        if piece[0] < piece[1]
-    ]
-
-
-def free_slots(
-    days: Iterable[tuple[int, list[Span], list[Span]]], duration: timedelta, earliest: datetime
-) -> list[Slot]:
-    """Starts every 15 min from the beginning of a working span that fit it, overlap nothing busy and are not before
-    `earliest`. One slot per time: the first master wins."""
-    slots: dict[datetime, Slot] = {}
-    for staff_id, hours, busy in days:
-        for start, end in hours:
-            moment = start
-            while moment + duration <= end:
-                if moment >= earliest and all(
-                    moment + duration <= b_start or moment >= b_end for b_start, b_end in busy
-                ):
-                    slots.setdefault(moment, Slot(staff_id, moment))
-                moment += STEP
-    return sorted(slots.values(), key=lambda slot: slot.starts_at)
 
 
 @dataclass(frozen=True)
@@ -103,15 +77,31 @@ class BookingService:
         service = self.catalog.service(org, service_id)
         start = datetime.combine(day, time(), MINSK)
         staff = self.catalog.performers(org, service_id, staff_id)
-        days = self._hours_and_busy(org.id, staff, start, day, use_cache=use_cache and moving is None)
-        if moving is not None and moving.staff_id in days:
-            hours, busy = days[moving.staff_id]
-            days[moving.staff_id] = hours, subtract(busy, (moving.starts_at, moving.ends_at))
-        return free_slots(
-            ((staff_id, *days[staff_id]) for staff_id in (member.id for member in staff) if staff_id in days),
-            timedelta(minutes=service.duration_min),
-            datetime.now(UTC),
-        )
+        end = start + timedelta(days=1)
+        duration = moving.ends_at - moving.starts_at if moving else timedelta(minutes=service.duration_min)
+        schedule = self.schedule(org, staff, (start, end + duration))
+        return [
+            slot
+            for slot in free_slots(
+                self.slot_spans(schedule, schedule.work, moving.id if moving else None),
+                duration,
+                max(start, datetime.now(UTC)),
+            )
+            if slot.starts_at < end
+        ]
+
+    def schedule(self, org: Organization, staff: list[Staff], span: Span) -> Schedule:
+        return load_schedule(self.session, self.calendars, org, staff, span)
+
+    @staticmethod
+    def slot_spans(
+        schedule: Schedule, work: list[WorkingSpan], skip_record: int | None = None
+    ) -> Iterable[tuple[int, list[Span], list[Span]]]:
+        for shift in work:
+            yield shift.staff_id, [shift.span], schedule.busy(shift.staff_id, shift.location_id, skip_record)
+
+    def lock_staff(self, staff_ids: set[int]) -> None:
+        self.session.execute(select(Staff.id).where(Staff.id.in_(staff_ids)).order_by(Staff.id).with_for_update()).all()
 
     def _hours_and_busy(
         self, org_id: int, staff: list[Staff], start: datetime, day: date, *, use_cache: bool
@@ -153,19 +143,45 @@ class BookingService:
         client: ClientData,
         marketing: bool = False,
     ) -> str:
-        """Returns the token of the record's link. `marketing`: the client ticked «Получать акции и новости»."""
+        """Returns the token of the record's link. Public requests still require confirmation."""
+        record = self.create_record(org, service_id, staff_id, starts_at, client, marketing=marketing)
+        return self.links.record_token(org.id, record.id)
+
+    def create_record(
+        self,
+        org: Organization,
+        service_id: int,
+        staff_id: int,
+        starts_at: datetime,
+        client: ClientData,
+        *,
+        location_id: int | None = None,
+        confirmed: bool = False,
+        marketing: bool = False,
+    ) -> Record:
         service = self.catalog.service(org, service_id)
-        self._offered(org, service_id, staff_id, starts_at)
-        contact = self.clients.upsert(org.id, client, reject_blocked=True)
+        self.lock_staff({staff_id})
+        work = self._offered(org, service, staff_id, starts_at, location_id=location_id)
+        contact = self.clients.upsert(org.id, client, reject_blocked=True, commit=False)
         if marketing:
-            self.clients.consent(id=contact.id)
-        ends_at = starts_at + timedelta(minutes=service.duration_min)
-        record = Record(staff_id=staff_id, service=service, client=contact, starts_at=starts_at, ends_at=ends_at)
+            self.clients.consent(id=contact.id, commit=False)
+        record = Record(
+            staff_id=staff_id,
+            service=service,
+            client=contact,
+            starts_at=starts_at,
+            ends_at=starts_at + timedelta(minutes=service.duration_min),
+            location_id=work.location_id,
+            confirmed_at=datetime.now(UTC) if confirmed else None,
+            platform_managed=confirmed or work.shift_id is not None,
+        )
         self.session.add(record)
         self._save(record)
         self._invalidate_cache(org.id, staff_id, starts_at)
         self.bus.publish(RecordCreated(org.id, record.data()))
-        return self.links.record_token(org.id, record.id)
+        if confirmed:
+            self.bus.publish(RecordConfirmed(org.id, record.data()))
+        return record
 
     def get(self, token: str) -> Booking:
         found = self.links.read_record_token(token)
@@ -218,14 +234,44 @@ class BookingService:
         record = booking.record
         if record.client.blocked_at is not None:
             raise ClientBlocked
-        self._offered(booking.org, record.service_id, record.staff_id, starts_at, record)
         old_starts_at = record.starts_at
-        record.starts_at, record.ends_at = starts_at, starts_at + (record.ends_at - record.starts_at)
-        self._save(record)
+        self.move_record(booking.org, record, starts_at, record.staff_id, record.location_id)
         self._invalidate_cache(booking.org.id, record.staff_id, old_starts_at)
         self._invalidate_cache(booking.org.id, record.staff_id, starts_at)
-        self.bus.publish(RecordChanged(booking.org.id, record.data()))
         return booking
+
+    def move_record(
+        self,
+        org: Organization,
+        record: Record,
+        starts_at: datetime,
+        staff_id: int,
+        location_id: int | None,
+        *,
+        from_calendar: bool = False,
+    ) -> Record:
+        locked = self.session.get(Record, record.id, with_for_update=True, populate_existing=True)
+        if locked is None:
+            raise NotFound("Запись не найдена")
+        record = locked
+        old_staff = record.staff
+        self.lock_staff({old_staff.id, staff_id})
+        staff = self.catalog.staff(org, staff_id)
+        duration = record.ends_at - record.starts_at
+        work = self._offered(org, record.service, staff_id, starts_at, record, location_id)
+        record.starts_at, record.ends_at = starts_at, starts_at + duration
+        record.staff = staff
+        record.location_id = work.location_id
+        record.conflict_ack = None
+        record.platform_managed = record.platform_managed or from_calendar or work.shift_id is not None
+        self._save(record)
+        if old_staff.id != staff_id:
+            try:
+                self.calendars.erase_from(old_staff, record.event_id)
+            except DomainError:
+                log.warning("Could not remove record %s from previous master's Google Calendar", record.id)
+        self.bus.publish(RecordChanged(org.id, record.data()))
+        return record
 
     def _save(self, record: Record) -> None:
         """Writes the record to the database, then to Google; a time taken meanwhile raises SlotTaken."""
@@ -239,15 +285,23 @@ class BookingService:
         try:
             self.calendars.write(record)
         except DomainError:
-            self.session.rollback()
-            raise
+            if not record.platform_managed:
+                self.session.rollback()
+                raise
+            if record.staff.calendar is not None:
+                log.warning("Could not mirror record %s to Google Calendar", record.id)
         self.session.commit()
 
     def _remove(self, record: Record) -> RecordData:
         data = record.data()
         self.session.delete(record)
         self.session.flush()
-        self.calendars.erase(record)
+        try:
+            self.calendars.erase(record)
+        except DomainError:
+            if not record.platform_managed:
+                raise
+            log.warning("Could not remove record %s from Google Calendar", record.id)
         self.session.commit()
         return data
 
@@ -266,10 +320,28 @@ class BookingService:
         return booking
 
     def _offered(
-        self, org: Organization, service_id: int, staff_id: int, starts_at: datetime, moving: Record | None = None
-    ) -> None:
-        day = starts_at.astimezone(MINSK).date()
-        if not any(
-            slot.starts_at == starts_at for slot in self.slots(org, service_id, staff_id, day, moving, use_cache=False)
-        ):
-            raise SlotTaken
+        self,
+        org: Organization,
+        service: Service,
+        staff_id: int,
+        starts_at: datetime,
+        moving: Record | None = None,
+        location_id: int | None = None,
+    ) -> WorkingSpan:
+        zone = MINSK
+        if location_id is not None:
+            location = self.session.get(Location, location_id)
+            if location is not None:
+                zone = ZoneInfo(location.timezone)
+        start = datetime.combine(starts_at.astimezone(zone).date(), time(), zone)
+        staff = self.catalog.performers(org, service.id, staff_id)
+        schedule = self.schedule(org, staff, (start, start + timedelta(days=2)))
+        duration = moving.ends_at - moving.starts_at if moving else timedelta(minutes=service.duration_min)
+        earliest = datetime.now(UTC)
+        for work in schedule.work:
+            if location_id is not None and work.location_id != location_id:
+                continue
+            busy = schedule.busy(staff_id, work.location_id, moving.id if moving else None)
+            if can_book(work.span, busy, starts_at, duration, earliest):
+                return work
+        raise SlotTaken

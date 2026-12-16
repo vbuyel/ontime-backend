@@ -2,7 +2,7 @@ from datetime import UTC, datetime, timedelta
 
 import bcrypt
 import jwt
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -44,25 +44,48 @@ class AuthService:
             return False
 
     def issue_token(self, user: User) -> str:
-        payload = {"sub": str(user.id), "exp": datetime.now(UTC) + SESSION_TTL}
+        payload = {"sub": str(user.id), "exp": datetime.now(UTC) + SESSION_TTL, "token_version": user.token_version}
         return jwt.encode(payload, self.jwt_secret, algorithm="HS256")
 
     def user_from_token(self, token: str | None) -> User:
         try:
-            user_id = int(jwt.decode(token or "", self.jwt_secret, algorithms=["HS256"])["sub"])
-        except jwt.InvalidTokenError as error:
+            payload = jwt.decode(
+                token or "", self.jwt_secret, algorithms=["HS256"], options={"require": ["sub", "exp"]}
+            )
+            user_id = int(payload["sub"])
+        except (jwt.InvalidTokenError, TypeError, ValueError) as error:
             raise Unauthorized from error
+        version = payload.get("token_version", 0)
         user = self.session.get(User, user_id)
-        if user is None or user.deleted_at is not None:
+        if (
+            user is None
+            or not user.is_active
+            or user.deleted_at is not None
+            or type(version) is not int
+            or version != user.token_version
+        ):
             raise Unauthorized
         return user
+
+    def _revoke_sessions(self, user: User) -> None:
+        self.session.execute(update(User).where(User.id == user.id).values(token_version=User.token_version + 1))
+        self.session.refresh(user, ["token_version"])
+
+    def logout_all(self, user: User) -> None:
+        self._revoke_sessions(user)
+        self.session.commit()
 
     def _by_email(self, email: str) -> User | None:
         return self.session.scalar(select(User).filter_by(email=email))
 
     def login(self, email: str, password: str) -> User:
         user = self._by_email(email)
-        if user is None or user.deleted_at is not None or not self._password_matches(password, user.password_hash):
+        if (
+            user is None
+            or not user.is_active
+            or user.deleted_at is not None
+            or not self._password_matches(password, user.password_hash)
+        ):
             raise Unauthorized("Неверный email или пароль")
         return user
 
@@ -86,6 +109,7 @@ class AuthService:
         if not user or user.deleted_at is not None:
             raise DomainError("Ссылка недействительна или устарела")
         user.password_hash = self.hash_password(password)
+        self._revoke_sessions(user)
         self.session.commit()
 
     def request_change(self, user: User, current_password: str, email: str | None, password: str | None) -> None:
@@ -136,6 +160,8 @@ class AuthService:
         user.email = payload.get("new_email", user.email)
         user.password_hash = payload.get("new_hash", user.password_hash)
         try:
+            if "new_hash" in payload:
+                self._revoke_sessions(user)
             self.session.commit()
         except IntegrityError as error:
             self.session.rollback()

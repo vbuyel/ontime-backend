@@ -1,6 +1,6 @@
 from fastapi import APIRouter, Response, status
 
-from app.api.deps import SESSION_COOKIE, AuthDep, ClientAccountsDep, CurrentUser, OrgsDep
+from app.api.deps import SESSION_COOKIE, AuthDep, ClientAccountsDep, CurrentUser, OrgsDep, SessionDep
 from app.api.schemas import (
     ChangeConfirmIn,
     ChangeRequestIn,
@@ -9,12 +9,14 @@ from app.api.schemas import (
     CompanyOut,
     LoginIn,
     MeOut,
+    OrgOut,
     ResetIn,
     ResetRequestIn,
     SignupIn,
 )
 from app.config import settings
 from app.domain.entities import User
+from app.domain.services.cabinet_access import CabinetAccess
 
 router = APIRouter()
 
@@ -65,9 +67,36 @@ def logout(response: Response) -> None:
     response.delete_cookie(SESSION_COOKIE)
 
 
+@router.post("/auth/logout-all", status_code=status.HTTP_204_NO_CONTENT)
+def logout_all(response: Response, user: CurrentUser, auth: AuthDep) -> None:
+    auth.logout_all(user)
+    response.delete_cookie(SESSION_COOKIE)
+
+
 @router.get("/auth/me")
-def me(user: CurrentUser) -> MeOut:
-    return MeOut.model_validate(user)
+def me(user: CurrentUser, session: SessionDep) -> MeOut:
+    if user.organization is None:
+        return MeOut(
+            id=user.id,
+            email=user.email,
+            first_name=user.first_name,
+            last_name=user.last_name,
+            phone=user.phone,
+            role=user.role,
+            location_ids=[],
+            organization=None,
+        )
+    access = CabinetAccess(user, session)
+    return MeOut(
+        id=user.id,
+        email=user.email,
+        first_name=user.first_name,
+        last_name=user.last_name,
+        phone=user.phone,
+        role=user.role,
+        location_ids=access.location_ids(),
+        organization=OrgOut.model_validate(access.organization),
+    )
 
 
 @router.post("/auth/reset-request", status_code=status.HTTP_204_NO_CONTENT)

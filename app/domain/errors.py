@@ -22,7 +22,11 @@ class Unauthorized(DomainError):
 
 class Forbidden(DomainError):
     status_code = 403
-    message = "Доступ запрещён"
+    message = "Недостаточно прав"
+
+
+class Unprocessable(DomainError):
+    status_code = 422
 
 
 class UnpNotFound(NotFound):

@@ -74,10 +74,13 @@ class OrgOut(BaseModel):
 class MeOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
+    id: int
     email: str
     first_name: str
     last_name: str
     phone: str | None = None
+    role: Literal["director", "manager", "master"] = "director"
+    location_ids: list[int] = Field(default_factory=list)
     organization: OrgOut | None = None
 
 
@@ -561,6 +564,10 @@ class AnalyticsOut(BaseModel):
     new_clients: int
     load: int | None
     staff: list[MasterLoadOut]
+    average_check: Decimal | None = None
+    cancellation_rate: float | None = None
+    no_show_rate: float | None = None
+    delta_percent: float | None = None
 
 
 class ErrorOut(BaseModel):

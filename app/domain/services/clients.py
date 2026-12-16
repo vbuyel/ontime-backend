@@ -77,7 +77,7 @@ class ClientService:
         self.session = session
         self.now = now
 
-    def upsert(self, org_id: int, data: ClientData, *, reject_blocked: bool = False) -> Client:
+    def upsert(self, org_id: int, data: ClientData, *, reject_blocked: bool = False, commit: bool = True) -> Client:
         """Adds the client or refreshes their name; a known email is kept when none is given."""
         if reject_blocked:
             existing = self.session.scalar(
@@ -95,7 +95,8 @@ class ClientService:
             ).returning(Client),
             execution_options={"populate_existing": True},
         ).one()
-        self.session.commit()
+        if commit:
+            self.session.commit()
         return client
 
     def is_blocked(self, org_id: int, phone: str) -> bool:
@@ -174,7 +175,7 @@ class ClientService:
             .where(Client.marketing_consent_at.is_not(None))
         )
 
-    def consent(self, **match: Any) -> None:
+    def consent(self, *, commit: bool = True, **match: Any) -> None:
         """Marketing messages to the matching clients from now on; consenting again after unsubscribing resubscribes."""
         self.session.execute(
             update(Client)
@@ -182,7 +183,8 @@ class ClientService:
             .values(marketing_consent_at=func.now(), unsubscribed_at=None),
             execution_options={"synchronize_session": "fetch"},
         )
-        self.session.commit()
+        if commit:
+            self.session.commit()
 
     def unsubscribe(self, **match: Any) -> None:
         """Stops marketing messages to the matching clients; the first unsubscribe time is kept."""
