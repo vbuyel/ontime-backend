@@ -79,11 +79,15 @@ class BookingService:
         staff = self.catalog.performers(org, service_id, staff_id)
         end = start + timedelta(days=1)
         duration = moving.ends_at - moving.starts_at if moving else timedelta(minutes=service.duration_min)
-        schedule = self.schedule(org, staff, (start, end + duration))
+        if use_cache and moving is None and self._slots_cache is not None:
+            spans = self._cached_slot_spans(org, staff, start, end + duration, day)
+        else:
+            schedule = self.schedule(org, staff, (start, end + duration))
+            spans = list(self.slot_spans(schedule, schedule.work, moving.id if moving else None))
         return [
             slot
             for slot in free_slots(
-                self.slot_spans(schedule, schedule.work, moving.id if moving else None),
+                spans,
                 duration,
                 max(start, datetime.now(UTC)),
             )
@@ -103,28 +107,38 @@ class BookingService:
     def lock_staff(self, staff_ids: set[int]) -> None:
         self.session.execute(select(Staff.id).where(Staff.id.in_(staff_ids)).order_by(Staff.id).with_for_update()).all()
 
-    def _hours_and_busy(
-        self, org_id: int, staff: list[Staff], start: datetime, day: date, *, use_cache: bool
-    ) -> dict[int, tuple[list[Span], list[Span]]]:
-        if not use_cache or self._slots_cache is None:
-            return self.calendars.hours_and_busy(org_id, staff, start, start + timedelta(days=1))
+    def _cached_slot_spans(
+        self, org: Organization, staff: list[Staff], start: datetime, end: datetime, day: date
+    ) -> list[tuple[int, list[Span], list[Span]]]:
+        assert self._slots_cache is not None
         cache, lock = self._slots_cache
-        days: dict[int, tuple[list[Span], list[Span]]] = {}
+        cached_days: dict[int, tuple[list[Span], list[Span]]] = {}
         missing: list[Staff] = []
         with lock:
             for member in staff:
-                hit = cache.get((org_id, member.id, day))
+                hit = cache.get((org.id, member.id, day))
                 if hit is not None:
-                    days[member.id] = hit
+                    cached_days[member.id] = hit
                 else:
                     missing.append(member)
+        spans: list[tuple[int, list[Span], list[Span]]] = [
+            (member.id, *cached_days[member.id]) for member in staff if member.id in cached_days
+        ]
         if missing:
-            fetched = self.calendars.hours_and_busy(org_id, missing, start, start + timedelta(days=1))
+            schedule = self.schedule(org, missing, (start, end))
+            spans.extend(self.slot_spans(schedule, schedule.work))
+            by_staff: dict[int, tuple[list[Span], list[Span]]] = {}
+            location_ids: dict[int, set[int | None]] = {}
+            for shift in schedule.work:
+                location_ids.setdefault(shift.staff_id, set()).add(shift.location_id)
+                hours, busy = by_staff.setdefault(shift.staff_id, ([], []))
+                hours.append(shift.span)
+                busy.extend(schedule.busy(shift.staff_id, shift.location_id))
             with lock:
-                for member_id, spans in fetched.items():
-                    cache[(org_id, member_id, day)] = spans
-            days.update(fetched)
-        return days
+                for member in missing:
+                    if len(location_ids.get(member.id, set())) <= 1:
+                        cache[(org.id, member.id, day)] = by_staff.get(member.id, ([], []))
+        return spans
 
     def _invalidate_cache(self, org_id: int, staff_id: int, starts_at: datetime) -> None:
         if self._slots_cache is None:

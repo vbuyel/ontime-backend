@@ -32,10 +32,13 @@ def test_client_signup_and_get_account(client: TestClient) -> None:
     me = client.get("/api/auth/me")
     assert me.status_code == 200
     assert me.json() == {
+        "id": data["id"],
         "email": CLIENT_SIGNUP["email"],
         "first_name": "Иван",
         "last_name": "Петров",
         "phone": "+375291234567",
+        "role": "director",
+        "location_ids": [],
         "organization": None,
     }
 
