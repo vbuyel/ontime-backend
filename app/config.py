@@ -33,6 +33,7 @@ class Settings(BaseSettings):
     run_scheduler: bool = False
     # local testing: Google is replaced by app.adapters.dev_google, so GOOGLE_* may stay empty
     development_mode: bool = False
+    storage_path: str = "./storage/photos"
 
 
 settings = Settings()

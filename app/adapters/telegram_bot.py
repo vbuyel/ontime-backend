@@ -46,7 +46,10 @@ class TelegramConnector(CredentialConnector):
 
     def connect(self, form: dict[str, Any]) -> tuple[str, dict[str, Any]]:
         secret = {"token": form["token"], "webhook_secret": secrets.token_urlsafe(32)}
-        bot_id = str(self._call(secret, "getMe")["id"])
+        me = self._call(secret, "getMe")
+        bot_id = str(me["id"])
+        if username := me.get("username"):
+            secret["username"] = username
         self._call(
             secret, "setWebhook", url=self._url(bot_id), secret_token=secret["webhook_secret"], allowed_updates=UPDATES
         )

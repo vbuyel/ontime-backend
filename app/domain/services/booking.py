@@ -1,7 +1,8 @@
 import logging
-from collections.abc import Iterable
+from collections.abc import Iterable, MutableMapping
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
+from threading import Lock
 from zoneinfo import ZoneInfo
 
 from psycopg.errors import ExclusionViolation
@@ -13,7 +14,7 @@ from app.domain.availability import Schedule, WorkingSpan, load_schedule
 from app.domain.booking import ClientData, RecordData, Slot
 from app.domain.clock import MINSK
 from app.domain.entities import Location, Organization, Record, Service, Staff
-from app.domain.errors import Conflict, DomainError, NotFound, SlotTaken
+from app.domain.errors import ClientBlocked, Conflict, DomainError, NotFound, SlotTaken
 from app.domain.events import EventBus, RecordCancelled, RecordChanged, RecordConfirmed, RecordCreated, RecordDeclined
 from app.domain.links import Links
 from app.domain.ports import Span
@@ -47,6 +48,7 @@ class BookingService:
         clients: ClientService,
         links: Links,
         bus: EventBus,
+        slots_cache: tuple[MutableMapping[tuple[int, int, date], tuple[list[Span], list[Span]]], Lock] | None = None,
     ) -> None:
         self.session = session
         self.calendars = calendars
@@ -54,6 +56,7 @@ class BookingService:
         self.clients = clients
         self.links = links
         self.bus = bus
+        self._slots_cache = slots_cache
 
     def services(self, org: Organization) -> list[Service]:
         return self.catalog.services(org)
@@ -62,7 +65,13 @@ class BookingService:
         return self.catalog.performers(org, service_id)
 
     def slots(
-        self, org: Organization, service_id: int, staff_id: int | None, day: date, moving: Record | None = None
+        self,
+        org: Organization,
+        service_id: int,
+        staff_id: int | None,
+        day: date,
+        moving: Record | None = None,
+        use_cache: bool = True,
     ) -> list[Slot]:
         """`moving`: the record's own time counts as free."""
         service = self.catalog.service(org, service_id)
@@ -70,11 +79,15 @@ class BookingService:
         staff = self.catalog.performers(org, service_id, staff_id)
         end = start + timedelta(days=1)
         duration = moving.ends_at - moving.starts_at if moving else timedelta(minutes=service.duration_min)
-        schedule = self.schedule(org, staff, (start, end + duration))
+        if use_cache and moving is None and self._slots_cache is not None:
+            spans = self._cached_slot_spans(org, staff, start, end + duration, day)
+        else:
+            schedule = self.schedule(org, staff, (start, end + duration))
+            spans = list(self.slot_spans(schedule, schedule.work, moving.id if moving else None))
         return [
             slot
             for slot in free_slots(
-                self.slot_spans(schedule, schedule.work, moving.id if moving else None),
+                spans,
                 duration,
                 max(start, datetime.now(UTC)),
             )
@@ -93,6 +106,47 @@ class BookingService:
 
     def lock_staff(self, staff_ids: set[int]) -> None:
         self.session.execute(select(Staff.id).where(Staff.id.in_(staff_ids)).order_by(Staff.id).with_for_update()).all()
+
+    def _cached_slot_spans(
+        self, org: Organization, staff: list[Staff], start: datetime, end: datetime, day: date
+    ) -> list[tuple[int, list[Span], list[Span]]]:
+        assert self._slots_cache is not None
+        cache, lock = self._slots_cache
+        cached_days: dict[int, tuple[list[Span], list[Span]]] = {}
+        missing: list[Staff] = []
+        with lock:
+            for member in staff:
+                hit = cache.get((org.id, member.id, day))
+                if hit is not None:
+                    cached_days[member.id] = hit
+                else:
+                    missing.append(member)
+        spans: list[tuple[int, list[Span], list[Span]]] = [
+            (member.id, *cached_days[member.id]) for member in staff if member.id in cached_days
+        ]
+        if missing:
+            schedule = self.schedule(org, missing, (start, end))
+            spans.extend(self.slot_spans(schedule, schedule.work))
+            by_staff: dict[int, tuple[list[Span], list[Span]]] = {}
+            location_ids: dict[int, set[int | None]] = {}
+            for shift in schedule.work:
+                location_ids.setdefault(shift.staff_id, set()).add(shift.location_id)
+                hours, busy = by_staff.setdefault(shift.staff_id, ([], []))
+                hours.append(shift.span)
+                busy.extend(schedule.busy(shift.staff_id, shift.location_id))
+            with lock:
+                for member in missing:
+                    if len(location_ids.get(member.id, set())) <= 1:
+                        cache[(org.id, member.id, day)] = by_staff.get(member.id, ([], []))
+        return spans
+
+    def _invalidate_cache(self, org_id: int, staff_id: int, starts_at: datetime) -> None:
+        if self._slots_cache is None:
+            return
+        cache, lock = self._slots_cache
+        day = starts_at.astimezone(MINSK).date()
+        with lock:
+            cache.pop((org_id, staff_id, day), None)
 
     def book(
         self,
@@ -122,7 +176,7 @@ class BookingService:
         service = self.catalog.service(org, service_id)
         self.lock_staff({staff_id})
         work = self._offered(org, service, staff_id, starts_at, location_id=location_id)
-        contact = self.clients.upsert(org.id, client, commit=False)
+        contact = self.clients.upsert(org.id, client, reject_blocked=True, commit=False)
         if marketing:
             self.clients.consent(id=contact.id, commit=False)
         record = Record(
@@ -137,6 +191,7 @@ class BookingService:
         )
         self.session.add(record)
         self._save(record)
+        self._invalidate_cache(org.id, staff_id, starts_at)
         self.bus.publish(RecordCreated(org.id, record.data()))
         if confirmed:
             self.bus.publish(RecordConfirmed(org.id, record.data()))
@@ -154,7 +209,9 @@ class BookingService:
 
     def cancel(self, token: str) -> None:
         booking = self._upcoming(token)
-        self.bus.publish(RecordCancelled(booking.org.id, self._remove(booking.record)))
+        data = self._remove(booking.record)
+        self._invalidate_cache(booking.org.id, data.staff_id, data.starts_at)
+        self.bus.publish(RecordCancelled(booking.org.id, data))
 
     def pending(self, org: Organization) -> list[Record]:
         query = (
@@ -189,7 +246,12 @@ class BookingService:
         """To another time with the same master."""
         booking = self._upcoming(token)
         record = booking.record
+        if record.client.blocked_at is not None:
+            raise ClientBlocked
+        old_starts_at = record.starts_at
         self.move_record(booking.org, record, starts_at, record.staff_id, record.location_id)
+        self._invalidate_cache(booking.org.id, record.staff_id, old_starts_at)
+        self._invalidate_cache(booking.org.id, record.staff_id, starts_at)
         return booking
 
     def move_record(

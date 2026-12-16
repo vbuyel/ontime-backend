@@ -99,7 +99,8 @@ def test_the_database_refuses_a_second_record_over_the_same_time(
 
 def test_a_tampered_token_is_not_found(client: TestClient, session: Session, salon: Salon) -> None:
     token = book(client, salon, NOON)["token"]
-    for forged in (token[:-1] + ("A" if token[-1] != "A" else "B"), "garbage"):
+    tampered = token[:-2] + ("A" if token[-2] != "A" else "B") + token[-1]
+    for forged in (tampered, "garbage"):
         assert client.get(f"/api/public/bookings/{forged}").status_code == 404
         assert client.post(f"/api/public/bookings/{forged}/cancel").status_code == 404
     assert len(session.scalars(select(Record)).all()) == 1
