@@ -109,6 +109,8 @@ public:
         }
     }
 
+    Span span(std::size_t index) const { return entries_.at(index).span; }
+
     std::vector<std::size_t> matching(
         StaffId staff, std::optional<LocationId> location, std::optional<Span> booking = std::nullopt
     ) const {
@@ -215,43 +217,59 @@ public:
 
 using Slot = std::pair<std::size_t, Tick>;
 
-inline std::vector<Slot> free_slots(
-    const std::vector<WorkWindow>& windows, const Search& search, const SlotPolicy& policy
-) {
-    search.validate();
-    std::map<std::pair<Tick, std::optional<StaffId>>, std::size_t> selected;
-    for (std::size_t index = 0; index < windows.size(); ++index) {
-        const auto& window = windows[index];
-        const auto staff = policy.staff_key(window.staff_id);
-        auto start = first_start(window.work, search.earliest, search);
-        if (!start) {
-            continue;
-        }
-        const auto busy = merged_busy(window.busy);
+class SlotCollector {
+public:
+    explicit SlotCollector(Search search) : search_(search) {
+        search_.validate();
+    }
+
+    // Busy periods are disjoint and ordered. Search is anchored to the original shift start.
+    void add(std::size_t index, std::optional<StaffId> key, Span work, const std::vector<Span>& busy,
+             std::optional<Tick> start_before = std::nullopt) {
+        auto start = first_start(work, search_.earliest, search_);
         auto block = busy.begin();
-        while (start) {
+        while (start && (!start_before || *start < *start_before)) {
             while (block != busy.end() && block->end <= *start) {
                 ++block;
             }
-            if (block != busy.end() && block->start < *start + search.duration) {
-                start = first_start(window.work, block->end, search);
+            if (block != busy.end() && block->start < *start + search_.duration) {
+                start = first_start(work, block->end, search_);
                 ++block;
                 continue;
             }
-            selected.try_emplace(std::make_pair(*start, staff), index);
-            if (window.work.end - *start - search.duration < search.step) {
+            selected_.try_emplace(std::make_pair(*start, key), index);
+            if (work.end - *start - search_.duration < search_.step) {
                 break;
             }
-            *start += search.step;
+            *start += search_.step;
         }
     }
 
-    std::vector<Slot> result;
-    result.reserve(selected.size());
-    for (const auto& [key, index] : selected) {
-        result.emplace_back(index, key.first);
+    std::size_t count() const { return selected_.size(); }
+
+    std::vector<Slot> slots() const {
+        std::vector<Slot> result;
+        result.reserve(count());
+        for (const auto& [key, index] : selected_) {
+            result.emplace_back(index, key.first);
+        }
+        return result;
     }
-    return result;
+
+private:
+    Search search_;
+    std::map<std::pair<Tick, std::optional<StaffId>>, std::size_t> selected_;
+};
+
+inline std::vector<Slot> free_slots(
+    const std::vector<WorkWindow>& windows, const Search& search, const SlotPolicy& policy
+) {
+    SlotCollector collector(search);
+    for (std::size_t i = 0; i < windows.size(); ++i) {
+        const auto& window = windows[i];
+        collector.add(i, policy.staff_key(window.staff_id), window.work, merged_busy(window.busy));
+    }
+    return collector.slots();
 }
 
 }  // namespace scheduling

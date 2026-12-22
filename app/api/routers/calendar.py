@@ -28,8 +28,7 @@ from app.domain.booking import ClientData
 from app.domain.entities import CalendarEventEntry, CalendarShift, Record
 from app.domain.errors import NotFound
 from app.domain.ports import Span
-from app.domain.scheduling import STEP, calendar_workload, free_slots
-from app.domain.services.booking import BookingService
+from app.domain.scheduling import calendar_workload
 from app.domain.services.platform_calendar import conflict_key
 
 router = APIRouter(prefix="/calendar")
@@ -104,20 +103,11 @@ def event_out(event: CalendarEventEntry, can_edit: bool) -> EventOut:
     )
 
 
-def clipped_work(shift: WorkingSpan, span: Span) -> WorkingSpan:
-    left, right = shift.span
-    steps = -((left - span[0]) // STEP)
-    return WorkingSpan(
-        shift.staff_id, shift.location_id, (left + max(steps, 0) * STEP, min(right, span[1])), shift.shift_id
-    )
-
-
 def summarize(
     schedule: Schedule, work: list[WorkingSpan], records: list[Record], span: Span, conflicts: int
 ) -> CalendarSummary:
     now = max(datetime.now(UTC), span[0])
-    windows = BookingService.slot_spans(schedule, [clipped_work(shift, span) for shift in work])
-    available = len(free_slots(windows, STEP, now, per_staff=True))
+    available = schedule.availability(work).count(now, span[1])
     capacity, occupied = calendar_workload(
         ((shift.staff_id, shift.location_id, shift.span) for shift in work),
         ((record.staff_id, record.location_id, (record.starts_at, record.ends_at)) for record in records),
@@ -212,14 +202,11 @@ def slots(
         start = datetime.combine(day, time(), ZoneInfo(location.timezone))
         end = start + timedelta(days=1)
         schedule = platform.booking.schedule(platform.org, members, (start, end + duration))
-        work = [
-            clipped_work(shift, (start, end + duration)) for shift in schedule.work if shift.location_id == location.id
-        ]
-        available = free_slots(BookingService.slot_spans(schedule, work), duration, max(start, now), per_staff=True)
+        work = [shift for shift in schedule.work if shift.location_id == location.id]
+        available = schedule.availability(work).slots(duration, max(start, now), end, per_staff=True)
         result.extend(
             CalendarSlot(staff_id=slot.staff_id, starts_at=slot.starts_at, location_id=location.id)
             for slot in available
-            if slot.starts_at < end
         )
     return sorted(result, key=lambda slot: (slot.starts_at, slot.staff_id, slot.location_id))
 

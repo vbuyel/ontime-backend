@@ -1,4 +1,4 @@
-#include "scheduling.hpp"
+#include "availability.hpp"
 
 #include <tuple>
 
@@ -9,6 +9,7 @@ namespace {
 
 using namespace scheduling;
 using Bounds = std::pair<Tick, Tick>;
+using InputReservation = std::tuple<StaffId, std::optional<RecordId>, Bounds>;
 using InputWindow = std::tuple<StaffId, Bounds, std::vector<Bounds>>;
 using InputLocatedSpan = std::tuple<StaffId, std::optional<LocationId>, Bounds>;
 using InputBusySpan = std::tuple<Bounds, std::optional<StaffId>, std::optional<std::vector<LocationId>>>;
@@ -86,4 +87,46 @@ PYBIND11_MODULE(_scheduling, module) {
                 return index.matching(staff, location, span);
             }
         );
+
+    pybind11::class_<Availability>(module, "Availability")
+        .def(pybind11::init([](const std::vector<InputLocatedSpan>& shifts,
+                               const std::vector<InputReservation>& local, const BusyIndex& external,
+                               std::optional<RecordId> moving, const std::map<StaffId, std::vector<Bounds>>& cached) {
+            std::vector<Reservation> reservations;
+            reservations.reserve(local.size());
+            for (const auto& [staff, record, bounds] : local) {
+                reservations.push_back({staff, record, {bounds.first, bounds.second}});
+            }
+            std::map<StaffId, std::vector<Span>> hits;
+            for (const auto& [staff, intervals] : cached) {
+                hits.emplace(staff, spans(intervals));
+            }
+            return Availability(located_spans(shifts), reservations, external, moving, std::move(hits));
+        }))
+        .def("cache_day", [](const Availability& plan, StaffId staff) -> pybind11::object {
+            const auto* day = plan.cache_day(staff);
+            if (!day) {
+                return pybind11::none();
+            }
+            std::vector<Bounds> blocked;
+            blocked.reserve(day->busy.size());
+            for (const auto& span : day->busy) {
+                blocked.emplace_back(span.start, span.end);
+            }
+            return pybind11::make_tuple(day->indices, blocked);
+        })
+        .def("offered", [](const Availability& plan, StaffId staff, Location location, Tick start,
+                           Tick duration, Tick earliest, Tick step) {
+            return plan.offered(staff, location, start, {duration, earliest, step});
+        })
+        .def("slots", [](const Availability& plan, Tick duration, Tick earliest, Tick step, Tick end, bool per_staff) {
+            const Search search{duration, earliest, step};
+            if (per_staff) {
+                return plan.slots(search, end, SlotPerStaff{});
+            }
+            return plan.slots(search, end, FirstStaffAtTime{});
+        })
+        .def("count", [](const Availability& plan, Tick start, Tick end, Tick step) {
+            return plan.count({step, start, step}, end);
+        });
 }

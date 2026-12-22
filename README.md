@@ -9,6 +9,10 @@ engine through pybind11. The database transaction still enforces booking exclusi
 The public schedule returns the first available staff member at each start time. The cabinet schedule returns one
 slot per staff member. A slot can start or end at the boundary of a busy interval.
 
+Availability is computed once per staff member and location for each search. Moving a booking skips only
+the original record. The day cache is limited to staff working at one location, and booking validation always
+uses a fresh schedule.
+
 ## Analytics
 
 The C++ reports module aggregates daily revenue, booking statuses, top services and staff, and results by

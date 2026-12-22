@@ -1,2 +1,3 @@
 include native/analytics.hpp
 include native/scheduling.hpp
+include native/availability.hpp

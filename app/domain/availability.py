@@ -19,7 +19,7 @@ from app.domain.entities import (
     staff_locations,
 )
 from app.domain.ports import Span
-from app.domain.scheduling import BusyIndex
+from app.domain.scheduling import Availability, BusyIndex, StaffDay
 from app.domain.services.calendar_sync import CalendarSyncService
 
 
@@ -69,15 +69,22 @@ class Schedule:
     def google_busy_for(self, staff_id: int, location_id: int | None, span: Span | None = None) -> list[GoogleBusy]:
         return [self.google[index] for index in self._google_index.matching(staff_id, location_id, span)]
 
-    def busy(self, staff_id: int, location_id: int | None, skip_record: int | None = None) -> list[Span]:
-        return (
-            [(block.starts_at, block.ends_at) for block in self.blocks if block.staff_id == staff_id]
-            + [
-                (record.starts_at, record.ends_at)
-                for record in self.records
-                if record.staff_id == staff_id and record.id != skip_record
-            ]
-            + [busy.span for busy in self.google_busy_for(staff_id, location_id)]
+    def availability(
+        self,
+        work: list[WorkingSpan] | None = None,
+        *,
+        moving: int | None = None,
+        cached: dict[int, StaffDay] | None = None,
+    ) -> Availability:
+        shifts = self.work if work is None else work
+        blocks = [(block.staff_id, None, (block.starts_at, block.ends_at)) for block in self.blocks]
+        records = [(record.staff_id, record.id, (record.starts_at, record.ends_at)) for record in self.records]
+        return Availability(
+            ((shift.staff_id, shift.location_id, shift.span) for shift in shifts),
+            blocks + records,
+            self._google_index,
+            moving,
+            cached,
         )
 
 

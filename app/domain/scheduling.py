@@ -86,3 +86,53 @@ class BusyIndex:
 
     def matching(self, staff_id: int, location_id: int | None, span: Span | None = None) -> list[int]:
         return self._index.matching(staff_id, location_id, _bounds(span) if span is not None else None)
+
+
+type StaffDay = tuple[list[Span], list[Span]]
+
+
+class Availability:
+    """A read-only schedule for one search. Indices refer to the caller's original shift order."""
+
+    def __init__(
+        self,
+        shifts: Iterable[LocatedSpan],
+        local: Iterable[tuple[int, int | None, Span]],
+        google: BusyIndex,
+        moving: int | None = None,
+        cached: dict[int, StaffDay] | None = None,
+    ) -> None:
+        hits = cached or {}
+        self._shifts = [(staff, None, span) for staff, (hours, _) in hits.items() for span in hours]
+        self._shifts.extend(shifts)
+        self._plan = _scheduling.Availability(
+            [(staff, location, _bounds(span)) for staff, location, span in self._shifts],
+            [(staff, record, _bounds(span)) for staff, record, span in local],
+            google._index,
+            moving,
+            {staff: [_bounds(span) for span in busy] for staff, (_, busy) in hits.items()},
+        )
+
+    def cache_day(self, staff_id: int) -> StaffDay | None:
+        day = self._plan.cache_day(staff_id)
+        if day is None:
+            return None
+        indices, busy = day
+        return [self._shifts[i][2] for i in indices], [
+            (_EPOCH + start * _TICK, _EPOCH + end * _TICK) for start, end in busy
+        ]
+
+    def slots(self, duration: timedelta, earliest: datetime, end: datetime, *, per_staff: bool = False) -> list[Slot]:
+        matches = self._plan.slots(duration // _TICK, _ticks(earliest), STEP // _TICK, _ticks(end), per_staff)
+        return [
+            Slot(self._shifts[i][0], (_EPOCH + value * _TICK).astimezone(self._shifts[i][2][0].tzinfo))
+            for i, value in matches
+        ]
+
+    def count(self, earliest: datetime, end: datetime) -> int:
+        return self._plan.count(_ticks(earliest), _ticks(end), STEP // _TICK)
+
+    def offered(
+        self, staff: int, location: int | None, start: datetime, duration: timedelta, earliest: datetime
+    ) -> int | None:
+        return self._plan.offered(staff, location, _ticks(start), duration // _TICK, _ticks(earliest), STEP // _TICK)
