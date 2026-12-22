@@ -57,6 +57,9 @@ PYBIND11_MODULE(_scheduling, module) {
             return fits({work.first, work.second}, spans(busy), start, search);
         }
     );
+    module.def("working_minutes", [](const std::vector<Bounds>& shifts, Bounds bounds) {
+        return working_minutes(spans(shifts), {bounds.first, bounds.second});
+    });
     module.def(
         "calendar_workload",
         [](const std::vector<InputLocatedSpan>& shifts, const std::vector<InputLocatedSpan>& bookings, Bounds bounds) {

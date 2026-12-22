@@ -56,4 +56,24 @@ int main() {
     assert((busy_index.matching(7, 10) == std::vector<std::size_t>{0, 1, 5, 6}));
     assert((busy_index.matching(7, 10, Span{30, 60}) == std::vector<std::size_t>{1, 5}));
     assert((busy_index.matching(7, std::nullopt, Span{30, 60}) == std::vector<std::size_t>{5}));
+
+    const std::vector<Span> blocked{{56, 68}, {13, 30}, {5, 23}, {30, 43}, {13, 30}, {90, 110}};
+    const auto merged = merged_busy(blocked);
+    assert(merged.size() == 3 && merged[0].start == 5 && merged[0].end == 43);
+    assert(merged[1].start == 56 && merged[1].end == 68);
+    assert(working_minutes({{-minute, minute / 2}, {minute, 3 * minute}}, {0, 2 * minute}) == 1);
+
+    // Check the faster search against separate booking validation on each grid point.
+    for (Tick earliest = -10; earliest < 130; earliest += 7) {
+        for (Tick duration = 1; duration <= 44; ++duration) {
+            const Search query{duration, earliest, 5};
+            std::vector<Slot> expected;
+            for (Tick start = 2; start < 132; start += 5) {
+                if (fits({2, 132}, blocked, start, query)) {
+                    expected.emplace_back(0, start);
+                }
+            }
+            assert(free_slots({{9, {2, 132}, blocked}}, query, SlotPerStaff{}) == expected);
+        }
+    }
 }

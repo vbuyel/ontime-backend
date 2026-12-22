@@ -61,6 +61,10 @@ def can_book(work: Span, busy: list[Span], starts_at: datetime, duration: timede
     )
 
 
+def working_minutes(shifts: list[Span], bounds: Span) -> int:
+    return _scheduling.working_minutes([_bounds(shift) for shift in shifts], _bounds(bounds))
+
+
 def calendar_workload(
     shifts: Iterable[LocatedSpan], bookings: Iterable[LocatedSpan], bounds: Span
 ) -> tuple[float, float]:

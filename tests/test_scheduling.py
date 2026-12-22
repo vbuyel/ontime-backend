@@ -30,3 +30,14 @@ def test_native_booking_checks_microseconds_and_busy_boundaries() -> None:
     assert not can_book(work, busy, busy[0][1] + timedelta(microseconds=1), duration, start)
     assert not can_book(work, busy, busy[0][0], duration, start)
     assert not can_book(work, busy, start, duration, start + timedelta(microseconds=1))
+
+
+def test_overlapping_blocks_keep_the_original_grid_and_half_open_boundaries() -> None:
+    start = datetime(2030, 5, 7, 9, 5, tzinfo=UTC)
+    minute = timedelta(minutes=1)
+    work = (start, start + 120 * minute)
+    busy = [(start + i * minute, start + j * minute) for i, j in [(46, 61), (30, 45), (34, 52), (30, 45)]]
+    days = [(7, [work], busy)]
+    slots = free_slots(days, 30 * minute, start)
+    assert slots == [Slot(7, start + offset * minute) for offset in (0, 75, 90)]
+    assert free_slots(days, 30 * minute, start + timedelta(microseconds=1)) == slots[1:]

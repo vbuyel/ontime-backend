@@ -12,7 +12,7 @@ from app.domain._analytics import load_percent
 from app.domain.clock import MINSK
 from app.domain.entities import Client, Location, Organization, Record, Service, Staff, staff_locations
 from app.domain.errors import CalendarUnavailable, InvalidCredential, Unprocessable
-from app.domain.ports import Span
+from app.domain.scheduling import working_minutes
 from app.domain.services.calendar_sync import CalendarSyncService
 
 log = logging.getLogger(__name__)
@@ -187,8 +187,4 @@ class AnalyticsService:
         except (CalendarUnavailable, InvalidCredential) as error:
             log.warning("Analytics of organization %s without working hours: %s", org.id, error)
             return {}
-        return {staff_id: minutes(hours, start, end) for staff_id, (hours, _) in days.items()}
-
-
-def minutes(spans: list[Span], start: datetime, end: datetime) -> int:
-    return sum(max(int((min(e, end) - max(s, start)).total_seconds()), 0) for s, e in spans) // 60
+        return {staff_id: working_minutes(hours, (start, end)) for staff_id, (hours, _) in days.items()}
