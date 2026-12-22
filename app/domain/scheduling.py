@@ -3,9 +3,9 @@
 from collections.abc import Iterable
 from datetime import UTC, datetime, timedelta
 
-from app.domain import _scheduling
+from app.domain import _calendar_import, _scheduling
 from app.domain.booking import Slot
-from app.domain.ports import Span
+from app.domain.ports import CalendarEvent, Span
 
 STEP = timedelta(minutes=15)
 _EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
@@ -25,6 +25,19 @@ def _bounds(span: Span) -> _Bounds:
 
 def _window(staff_id: int, work: Span, busy: list[Span]) -> _InputWindow:
     return staff_id, _bounds(work), [_bounds(block) for block in busy]
+
+
+def plan_calendar_import(
+    changes: dict[str, CalendarEvent | None], saved: Iterable[tuple[str, datetime, datetime]], *, full: bool
+) -> _calendar_import.ImportPlan:
+    return _calendar_import.plan_import(
+        [
+            (key, _bounds((event.starts_at, event.ends_at)) if event is not None else None)
+            for key, event in changes.items()
+        ],
+        {key: _bounds((start, end)) for key, start, end in saved},
+        full=full,
+    )
 
 
 def free_slots(
