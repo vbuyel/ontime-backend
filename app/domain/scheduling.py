@@ -91,6 +91,24 @@ class BusyIndex:
 type StaffDay = tuple[list[Span], list[Span]]
 
 
+def nearest_openings(days: list[tuple[int, list[int], StaffDay]], earliest: datetime) -> dict[int, datetime]:
+    """Return each organization's first opening in the timezone of the selected shift."""
+    minute = timedelta(minutes=1) // _TICK
+    openings = _scheduling.nearest_openings(
+        [
+            (org, [duration * minute for duration in durations], list(map(_bounds, shifts)), list(map(_bounds, busy)))
+            for org, durations, (shifts, busy) in days
+        ],
+        _ticks(earliest),
+        STEP // _TICK,
+    )
+    result = {}
+    for org, (member, shift, ticks) in openings.items():
+        hours, _ = days[member][2]
+        result[org] = (_EPOCH + ticks * _TICK).astimezone(hours[shift][0].tzinfo)
+    return result
+
+
 class Availability:
     """A read-only schedule for one search. Indices refer to the caller's original shift order."""
 

@@ -79,3 +79,26 @@ def test_move_skips_only_the_booking_being_moved_and_respects_location() -> None
     assert Availability(shifts, local, external).cache_day(2) is None
     assert moving.slots(step, start, start + step) == [Slot(2, start)]
     assert moving.count(start, start + step - timedelta(microseconds=1)) == 0
+
+
+def test_nearest_openings_keep_company_and_timezone_when_start_times_tie() -> None:
+    from app.domain.scheduling import nearest_openings
+
+    minsk = ZoneInfo("Europe/Minsk")
+    start = datetime(2030, 1, 15, 11, 5, tzinfo=minsk)
+    step = timedelta(minutes=15)
+    shift = (start, start + 4 * step)
+    other = (start.astimezone(UTC), shift[1].astimezone(UTC))
+    busy = [(start, start + timedelta(minutes=18))]
+    days = [
+        (2, [60, 30], ([shift], busy)),
+        (1, [30], ([other], [])),
+        (2, [15], ([other], busy)),
+        (3, [45], ([shift], busy)),
+        (4, [], ([shift], [])),
+    ]
+    openings = nearest_openings(days, start)
+    assert openings == {1: start, 2: start + 2 * step}
+    assert openings[1].tzinfo is UTC
+    assert openings[2].tzinfo is minsk
+    assert nearest_openings([], start) == {}

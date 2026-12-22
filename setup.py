@@ -12,7 +12,12 @@ setup(
         Pybind11Extension(
             "app.domain._scheduling",
             ["native/scheduling.cpp"],
-            depends=["native/scheduling.hpp", "native/availability.hpp", "native/calendar_export.hpp"],
+            depends=[
+                "native/scheduling.hpp",
+                "native/availability.hpp",
+                "native/calendar_export.hpp",
+                "native/market.hpp",
+            ],
             cxx_std=17,
         ),
     ],

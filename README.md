@@ -13,6 +13,9 @@ Availability is computed once per staff member and location for each search. Mov
 the original record. The day cache is limited to staff working at one location, and booking validation always
 uses a fresh schedule.
 
+The catalog searches all candidate organizations in a single batch. Each staff member contributes the first
+opening that fits their shortest active service. The catalog keeps the earliest opening per organization.
+
 The personal calendar planner compares a full or incremental Google update with previously exported events.
 It returns the operations to apply. Python retains access to credentials, network calls and database transactions.
 

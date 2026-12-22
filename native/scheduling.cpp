@@ -1,5 +1,6 @@
 #include "availability.hpp"
 #include "calendar_export.hpp"
+#include "market.hpp"
 
 #include <tuple>
 
@@ -51,6 +52,19 @@ PYBIND11_MODULE(_scheduling, module) {
             return free_slots(windows, search, FirstStaffAtTime{});
         }
     );
+    using MarketDay = std::tuple<OrganizationId, std::vector<Tick>, std::vector<Bounds>, std::vector<Bounds>>;
+    module.def("nearest_openings", [](std::vector<MarketDay> days, Tick earliest, Tick step) {
+        std::vector<StaffSchedule> input;
+        input.reserve(days.size());
+        for (auto& [org, durations, work, busy] : days) {
+            input.push_back({org, std::move(durations), spans(work), spans(busy)});
+        }
+        std::map<OrganizationId, std::tuple<std::size_t, std::size_t, Tick>> result;
+        for (const auto& [org, slot] : nearest_openings(std::move(input), earliest, step)) {
+            result.emplace(org, std::make_tuple(slot.member, slot.shift, slot.start));
+        }
+        return result;
+    });
     module.def(
         "can_book",
         [](Bounds work, const std::vector<Bounds>& busy, Tick start, Tick duration, Tick earliest, Tick step) {

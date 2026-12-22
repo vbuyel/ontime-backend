@@ -195,6 +195,47 @@ inline std::vector<Span> merged_busy(std::vector<Span> spans) {
     return spans;
 }
 
+// Walk a shift on its original grid. The catalog only reads the first result.
+class OpeningCursor {
+public:
+    OpeningCursor(Span work, const std::vector<Span>& busy, Search search)
+        : work_(work), search_(search), block_(busy.begin()), end_(busy.end()) {
+        search_.validate();
+        start_ = first_start(work, search.earliest, search);
+        if (start_) {
+            block_ = std::upper_bound(block_, end_, *start_, [](Tick time, Span span) { return time < span.end; });
+        }
+    }
+
+    std::optional<Tick> next() {
+        while (start_) {
+            while (block_ != end_ && block_->end <= *start_) {
+                ++block_;
+            }
+            if (block_ != end_ && block_->start < *start_ + search_.duration) {
+                start_ = first_start(work_, block_->end, search_);
+                ++block_;
+                continue;
+            }
+            const auto result = *start_;
+            if (work_.end - result - search_.duration < search_.step) {
+                start_.reset();
+            } else {
+                *start_ += search_.step;
+            }
+            return result;
+        }
+        return std::nullopt;
+    }
+
+private:
+    Span work_;
+    Search search_;
+    std::optional<Tick> start_;
+    std::vector<Span>::const_iterator block_;
+    std::vector<Span>::const_iterator end_;
+};
+
 class SlotPolicy {
 public:
     virtual ~SlotPolicy() = default;
@@ -226,22 +267,12 @@ public:
     // Busy periods are disjoint and ordered. Search is anchored to the original shift start.
     void add(std::size_t index, std::optional<StaffId> key, Span work, const std::vector<Span>& busy,
              std::optional<Tick> start_before = std::nullopt) {
-        auto start = first_start(work, search_.earliest, search_);
-        auto block = busy.begin();
-        while (start && (!start_before || *start < *start_before)) {
-            while (block != busy.end() && block->end <= *start) {
-                ++block;
-            }
-            if (block != busy.end() && block->start < *start + search_.duration) {
-                start = first_start(work, block->end, search_);
-                ++block;
-                continue;
-            }
-            selected_.try_emplace(std::make_pair(*start, key), index);
-            if (work.end - *start - search_.duration < search_.step) {
+        OpeningCursor cursor(work, busy, search_);
+        while (auto start = cursor.next()) {
+            if (start_before && *start >= *start_before) {
                 break;
             }
-            *start += search_.step;
+            selected_.try_emplace(std::make_pair(*start, key), index);
         }
     }
 

@@ -19,7 +19,6 @@ from app.domain.events import EventBus, RecordCancelled, RecordChanged, RecordCo
 from app.domain.links import Links
 from app.domain.ports import Span
 from app.domain.scheduling import Availability, StaffDay
-from app.domain.scheduling import free_slots as free_slots
 from app.domain.services.calendar_sync import CalendarSyncService
 from app.domain.services.catalog import CatalogService
 from app.domain.services.clients import ClientService
