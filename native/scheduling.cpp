@@ -1,4 +1,5 @@
 #include "availability.hpp"
+#include "calendar_export.hpp"
 
 #include <tuple>
 
@@ -129,4 +130,25 @@ PYBIND11_MODULE(_scheduling, module) {
         .def("count", [](const Availability& plan, Tick start, Tick end, Tick step) {
             return plan.count({step, start, step}, end);
         });
+
+    pybind11::enum_<RemoteState>(module, "RemoteState")
+        .value("UNSEEN", RemoteState::unseen)
+        .value("DELETED", RemoteState::deleted)
+        .value("UNCHANGED", RemoteState::unchanged)
+        .value("MODIFIED", RemoteState::modified);
+    pybind11::enum_<ExportAction>(module, "ExportAction")
+        .value("REMOVE", ExportAction::remove)
+        .value("CREATE", ExportAction::create)
+        .value("UPDATE", ExportAction::update)
+        .value("REPLACE", ExportAction::replace);
+    module.def("plan_exports", [](const std::vector<std::pair<std::string, bool>>& current,
+                                  const std::vector<std::tuple<std::string, bool, RemoteState>>& previous,
+                                  bool full) {
+        std::vector<SavedEvent> saved;
+        saved.reserve(previous.size());
+        for (const auto& [key, same, state] : previous) {
+            saved.push_back({key, same, state});
+        }
+        return plan_exports(current, saved, full);
+    });
 }

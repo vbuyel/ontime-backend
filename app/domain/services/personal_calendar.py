@@ -8,6 +8,7 @@ from sqlalchemy import delete, or_, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
+from app.domain._scheduling import ExportAction, RemoteState, plan_exports
 from app.domain.entities import (
     CalendarEventEntry,
     ExternalBusySlot,
@@ -25,6 +26,17 @@ from app.domain.services.calendar_sync import RECORD_EVENT
 
 log = logging.getLogger(__name__)
 EXPORT_ID = re.compile(r"ontimep[0-9a-f]{48}")
+
+
+def remote_state(
+    changes: dict[str, CalendarEvent | None], google_id: str, expected: CalendarEvent | None
+) -> RemoteState:
+    if google_id not in changes:
+        return RemoteState.UNSEEN
+    event = changes[google_id]
+    if event is None:
+        return RemoteState.DELETED
+    return RemoteState.UNCHANGED if event == expected else RemoteState.MODIFIED
 
 
 class PersonalCalendarService:
@@ -227,40 +239,44 @@ class PersonalCalendarService:
             for entry in self.session.scalars(select(UserGoogleExport).where(UserGoogleExport.user_id == user.id))
         }
         calendar_id = connection.calendar_id
-        for key, entry in saved.items():
-            if key not in current:
-                self.calendar.delete(token, calendar_id, entry.google_event_id)
-                self.session.delete(entry)
-        for key, event in current.items():
-            entry = saved.get(key)
-            if entry is None and event.ends_at <= now:
+        fingerprints = {
+            key: sha256(repr(event).encode()).hexdigest()
+            for key, event in current.items()
+            if key in saved or event.ends_at > now
+        }
+        actions = plan_exports(
+            [(key, event.ends_at > now) for key, event in current.items()],
+            [
+                (
+                    key,
+                    entry.fingerprint == fingerprints.get(key),
+                    remote_state(changes, entry.google_event_id, current.get(key)),
+                )
+                for key, entry in saved.items()
+            ],
+            full,
+        )
+        for key, action in actions:
+            if action == ExportAction.REMOVE:
+                self.calendar.delete(token, calendar_id, saved[key].google_event_id)
+                self.session.delete(saved[key])
                 continue
-            fingerprint = sha256(repr(event).encode()).hexdigest()
-            old_id = entry.google_event_id if entry is not None else None
-            missing = old_id is not None and (
-                (old_id in changes and changes[old_id] is None)
-                or (full and event.ends_at > now and old_id not in changes)
-            )
-            if (
-                entry is not None
-                and not missing
-                and entry.fingerprint == fingerprint
-                and (old_id not in changes or changes[old_id] == event)
-            ):
-                continue
-            if missing:
-                self.calendar.delete(token, calendar_id, old_id)
-            if entry is None or missing:
-                seed = f"{token}:{calendar_id}:{user.id}:{key}:{old_id or ''}"
-                google_id = f"ontimep{sha256(seed.encode()).hexdigest()[:48]}"
+            if action == ExportAction.UPDATE:
+                google_id = saved[key].google_event_id
             else:
-                google_id = entry.google_event_id
-            self.calendar.put(token, calendar_id, google_id, event)
+                old_id = ""
+                if action == ExportAction.REPLACE:
+                    old_id = saved[key].google_event_id
+                    self.calendar.delete(token, calendar_id, old_id)
+                seed = f"{token}:{calendar_id}:{user.id}:{key}:{old_id}"
+                google_id = f"ontimep{sha256(seed.encode()).hexdigest()[:48]}"
+            entry = saved.get(key)
+            self.calendar.put(token, calendar_id, google_id, current[key])
             if entry is None:
                 entry = UserGoogleExport(user_id=user.id, source_id=key, google_event_id=google_id)
                 self.session.add(entry)
             entry.google_event_id = google_id
-            entry.fingerprint = fingerprint
+            entry.fingerprint = fingerprints[key]
 
     def _platform_events(self, user: User) -> dict[str, CalendarEvent]:
         access = CabinetAccess(user, self.session)

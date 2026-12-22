@@ -13,6 +13,9 @@ Availability is computed once per staff member and location for each search. Mov
 the original record. The day cache is limited to staff working at one location, and booking validation always
 uses a fresh schedule.
 
+The personal calendar planner compares a full or incremental Google update with previously exported events.
+It returns the operations to apply. Python retains access to credentials, network calls and database transactions.
+
 ## Analytics
 
 The C++ reports module aggregates daily revenue, booking statuses, top services and staff, and results by
