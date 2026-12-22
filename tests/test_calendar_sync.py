@@ -5,6 +5,7 @@ from typing import Any
 import httpx
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import event as sql_event
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -222,3 +223,82 @@ def test_personal_sync_rebuilds_an_expired_snapshot() -> None:
     assert requests[0].url.params.get("timeMin") is None
     assert requests[1].url.params.get("timeMin") == requests[2].url.params.get("timeMin")
     assert requests[1].url.params.get("syncToken") is None
+
+
+def test_personal_events_share_one_booking_query_and_keep_input_order(
+    session: Session, org: Organization, salon: Salon, events: list[object]
+) -> None:
+    hour = timedelta(hours=1)
+    first = make_record(session, salon)
+    second = make_record(session, salon, START + 2 * hour, "+375295556677")
+    later = CalendarEvent("Вторая", START + 2 * hour, START + 3 * hour)
+    between = CalendarEvent("Перерыв", START + hour, START + 2 * hour)
+    both = CalendarEvent("Две записи", START, START + 3 * hour)
+    external = [later, between, both, later]
+    for i, item in enumerate(external):
+        salon.calendar.edit("cal-1", f"personal-{i}", item)
+    reads = []
+
+    def track_reads(conn, cursor, statement, params, context, many):
+        if "FROM records" in statement:
+            reads.append(statement)
+
+    connection = session.connection()
+    sql_event.listen(connection, "before_cursor_execute", track_reads)
+    try:
+        salon.sync.poll()
+    finally:
+        sql_event.remove(connection, "before_cursor_execute", track_reads)
+
+    assert len(reads) == 1
+    assert events == [
+        CalendarConflict(org.id, later, second.data()),
+        CalendarConflict(org.id, both, first.data()),
+        CalendarConflict(org.id, both, second.data()),
+        CalendarConflict(org.id, later, second.data()),
+    ]
+
+
+def test_events_on_opposite_sides_of_a_move_see_different_booking_times(
+    session: Session, org: Organization, salon: Salon, events: list[object]
+) -> None:
+    record = make_record(session, salon)
+    previous = record.data()
+    before = CalendarEvent("Раньше", START, START + timedelta(hours=1))
+    after = CalendarEvent("Позже", START + timedelta(hours=2), START + timedelta(hours=3))
+    salon.calendar.edit("cal-1", "first", before)
+    salon.calendar.edit("cal-1", record.event_id, after)
+    salon.calendar.edit("cal-1", "second", before)
+    salon.calendar.edit("cal-1", "third", after)
+    salon.sync.poll()
+
+    assert events == [
+        CalendarConflict(org.id, before, previous),
+        RecordChanged(org.id, record.data()),
+        CalendarConflict(org.id, after, record.data()),
+    ]
+
+
+def test_cancelled_booking_is_absent_from_later_conflicts(
+    session: Session, org: Organization, salon: Salon, events: list[object]
+) -> None:
+    record = make_record(session, salon)
+    previous = record.data()
+    personal = CalendarEvent("Личное", START, START + timedelta(hours=1))
+    salon.calendar.edit("cal-1", "before", personal)
+    salon.calendar.edit("cal-1", record.event_id, None)
+    salon.calendar.edit("cal-1", "after", personal)
+    salon.sync.poll()
+    assert events == [CalendarConflict(org.id, personal, previous), RecordCancelled(org.id, previous)]
+
+
+def test_zero_duration_event_keeps_strict_boundary_checks(
+    session: Session, org: Organization, salon: Salon, events: list[object]
+) -> None:
+    record = make_record(session, salon)
+    in_visit = START + timedelta(minutes=15)
+    point = CalendarEvent("Отметка", in_visit, in_visit)
+    salon.calendar.edit("cal-1", "boundary", CalendarEvent("Граница", START, START))
+    salon.calendar.edit("cal-1", "point", point)
+    salon.sync.poll()
+    assert events == [CalendarConflict(org.id, point, record.data())]

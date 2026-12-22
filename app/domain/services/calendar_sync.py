@@ -6,15 +6,17 @@ from collections.abc import Mapping, MutableMapping
 from datetime import UTC, date, datetime, time, timedelta
 
 from psycopg.errors import ExclusionViolation
-from sqlalchemy import select
+from sqlalchemy import func, select
+from sqlalchemy.dialects.postgresql import MultiRange, Range
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, joinedload
 
 from app.domain.clock import MINSK
 from app.domain.entities import Credential, Organization, Record, Staff, StaffCalendar
 from app.domain.errors import CalendarUnavailable, DomainError, InvalidCredential, NotFound
 from app.domain.events import CalendarConflict, EventBus, RecordCancelled, RecordChanged, RecordDeclined
 from app.domain.ports import CalendarEvent, CalendarSync, Span
+from app.domain.scheduling import ConflictBatch
 from app.domain.services.credentials import CredentialService
 
 log = logging.getLogger(__name__)
@@ -242,8 +244,17 @@ class CalendarSyncService:
             token, staff_calendar.google_calendar_id, staff_calendar.sync_token
         )
         events: list[object] = []
+        pending: list[CalendarEvent] = []
+
+        def flush_pending() -> None:
+            if pending:
+                events.extend(self._calendar_conflicts(org_id, staff_calendar.staff_id, pending))
+                pending.clear()
+
         for event_id, event in changes.items():
             if match := RECORD_EVENT.fullmatch(event_id):
+                # Apply earlier calendar conflicts before a booking can move or disappear.
+                flush_pending()
                 record = self.session.get(Record, int(match[1]))
                 if record is None or record.staff_id != staff_calendar.staff_id:
                     continue  # cancelled in OnTime
@@ -258,11 +269,39 @@ class CalendarSyncService:
                 elif (event.starts_at, event.ends_at) != (record.starts_at, record.ends_at):
                     events += self._move(org_id, record, event)
             elif event is not None and event.ends_at > datetime.now(UTC):
-                span = (staff_calendar.staff_id, event.starts_at, event.ends_at)
-                events += [CalendarConflict(org_id, event, record.data()) for record in self._overlapping(span)]
+                if event.starts_at < event.ends_at:
+                    pending.append(event)
+                else:
+                    # Preserve the old comparison for degenerate events outside PostgreSQL range semantics.
+                    flush_pending()
+                    span = (staff_calendar.staff_id, event.starts_at, event.ends_at)
+                    events.extend(CalendarConflict(org_id, event, row.data()) for row in self._overlapping(span))
+        flush_pending()
         self.session.commit()
         for domain_event in events:
             self.bus.publish(domain_event)
+
+    def _calendar_conflicts(
+        self, org_id: int, staff_id: int, pending: list[CalendarEvent]
+    ) -> list[CalendarConflict]:
+        batch = ConflictBatch([(event.starts_at, event.ends_at) for event in pending])
+        windows = MultiRange([Range(start, end) for start, end in batch.windows()])
+        query = (
+            select(Record)
+            .options(joinedload(Record.client), joinedload(Record.service), joinedload(Record.staff))
+            .where(
+                Record.staff_id == staff_id,
+                func.tstzrange(Record.starts_at, Record.ends_at).bool_op("&&")(windows),
+            )
+            .order_by(Record.starts_at)
+        )
+        records = [row.data() for row in self.session.scalars(query)]
+        matches = batch.matches((row.starts_at, row.ends_at) for row in records)
+        return [
+            CalendarConflict(org_id, event, records[i])
+            for event, (first, stop) in zip(pending, matches, strict=True)
+            for i in range(first, stop)
+        ]
 
     def _move(self, org_id: int, record: Record, event: CalendarEvent) -> list[object]:
         """The record follows its event, unless the new time is another record's: then the event goes back."""
