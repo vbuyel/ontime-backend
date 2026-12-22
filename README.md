@@ -9,6 +9,12 @@ engine through pybind11. The database transaction still enforces booking exclusi
 The public schedule returns the first available staff member at each start time. The cabinet schedule returns one
 slot per staff member. A slot can start or end at the boundary of a busy interval.
 
+## Analytics
+
+The C++ reports module aggregates daily revenue, booking statuses, top services and staff, and results by
+location and manager. SQL limits the input to the requested organization, dates and permitted locations.
+The native code uses integer kopecks, with ties rounded to even for the average check.
+
 ## Build and test
 
 Use Python 3.12 and a compiler with C++17 support. Run these commands from the backend checkout, or run the same
@@ -17,7 +23,8 @@ installation steps in the backend container after copying the source. Use an iso
 ```sh
 python -m pip install -r requirements.txt
 python -m pip install -e .
-c++ -std=c++17 -Wall -Wextra -Werror -pedantic -I native native/tests/scheduling_test.cpp -o /tmp/ontime-scheduling-test
-/tmp/ontime-scheduling-test
+for test in native/tests/*.cpp; do
+  c++ -std=c++17 -Wall -Wextra -Werror -pedantic -I native "$test" -o /tmp/ontime-native-test && /tmp/ontime-native-test || break
+done
 python -m pytest -q
 ```

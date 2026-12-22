@@ -4,6 +4,12 @@ from setuptools import setup
 setup(
     ext_modules=[
         Pybind11Extension(
+            "app.domain._analytics",
+            ["native/analytics.cpp"],
+            depends=["native/analytics.hpp"],
+            cxx_std=17,
+        ),
+        Pybind11Extension(
             "app.domain._scheduling",
             ["native/scheduling.cpp"],
             depends=["native/scheduling.hpp"],

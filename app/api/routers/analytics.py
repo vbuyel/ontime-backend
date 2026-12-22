@@ -1,5 +1,4 @@
 from datetime import timedelta
-from operator import attrgetter
 from typing import Literal
 
 from fastapi import APIRouter
@@ -23,10 +22,11 @@ from app.api.analytics_schemas import (
 from app.api.cabinet_schemas import Id
 from app.api.deps import Access, AnalyticsDep, Director
 from app.api.schemas import AnalyticsOut
+from app.domain._analytics import Totals
 from app.domain.entities import Location, User, manager_locations
 from app.domain.errors import Forbidden
-from app.domain.services.analytics import DateRange, Period, percent, report_range
-from app.domain.services.cabinet_analytics import Totals, delta, groups, report_rows, totals
+from app.domain.services.analytics import DateRange, Period, report_range
+from app.domain.services.cabinet_analytics import cents, report
 
 router = APIRouter(prefix="/analytics")
 
@@ -47,10 +47,11 @@ def summary(
     dates = report_range(period, analytics.now())
     result = analytics.summary(org, period, scope, dates)
     previous = analytics.revenue(org, dates.previous_start, dates.start, scope)
+    value = Totals(result.records, cents(result.revenue))
     return AnalyticsOut.model_validate(result).model_copy(
         update={
-            "average_check": Totals(result.records, result.revenue).average_check,
-            "delta_percent": delta(result.revenue, previous),
+            "average_check": value.average_check,
+            "delta_percent": value.change(cents(previous)),
         }
     )
 
@@ -67,53 +68,36 @@ def charts(
     ids, scope = report_scope(access, location_id)
     org = access.organization
     dates = report_range(period, analytics.now(), starts_at, ends_at)
-    rows = report_rows(analytics, org, dates, scope)
-    current = totals(rows)
+    data = report(analytics, org, dates, scope)
+    current = data.total
     previous = analytics.revenue(org, dates.previous_start, dates.start, scope)
     summary = analytics.summary(org, period, scope, dates)
-    daily = groups(rows, attrgetter("day"))
-    revenue_series = []
-    day = dates.start.date()
-    last_day = (dates.end - timedelta(microseconds=1)).date()
-    while day <= last_day:
-        value = totals(daily.get(day, ()))
-        revenue_series.append(RevenueBucket(bucket=day, revenue=value.revenue, records=value.records))
-        if day == last_day:
-            break
-        day += timedelta(days=1)
-
-    confirmed = sum(row.confirmed for row in rows)
-    statuses = [
-        StatusSlice(status=status, count=count, pct=round(100 * count / current.records, 1))
-        for status, count in (("pending", current.records - confirmed), ("confirmed", confirmed))
-        if count
-    ]
-    services = []
-    for (service_id, title), members in groups(rows, attrgetter("service_id", "service_title")).items():
-        value = totals(members)
-        services.append(ServiceStats(service_id=service_id, title=title, records=value.records, revenue=value.revenue))
-    staff = []
+    first = dates.start.date()
+    last = (dates.end - timedelta(microseconds=1)).date()
+    daily = data.daily(first.toordinal(), last.toordinal())
     loads = {master.staff_id: master.load for master in summary.staff}
-    for (staff_id, name), members in groups(rows, attrgetter("staff_id", "staff_name")).items():
-        value = totals(members)
-        staff.append(
-            StaffStats(
-                staff_id=staff_id, name=name, records=value.records, revenue=value.revenue, load_pct=loads.get(staff_id)
-            )
-        )
     return AnalyticsCharts(
         scope=AnalyticsScope(role=access.user.role, location_ids=ids),
         kpi=AnalyticsKpi(
             revenue=current.revenue,
-            revenue_delta_pct=delta(current.revenue, previous),
+            revenue_delta_pct=current.change(cents(previous)),
             records_total=current.records,
             average_check=current.average_check,
             load_pct=summary.load,
         ),
-        revenue_series=revenue_series,
-        statuses_pie=statuses,
-        top_services=sorted(services, key=lambda service: (-service.records, service.service_id))[:10],
-        top_staff=sorted(staff, key=lambda master: (-master.records, master.staff_id))[:10],
+        revenue_series=[
+            RevenueBucket(bucket=first + timedelta(days=i), revenue=value.revenue, records=value.records)
+            for i, value in enumerate(daily)
+        ],
+        statuses_pie=[StatusSlice(status=status, count=n, pct=pct) for status, n, pct in data.statuses()],
+        top_services=[
+            ServiceStats(service_id=id_, title=title, records=value.records, revenue=value.revenue)
+            for (id_, title), value in data.top_services()
+        ],
+        top_staff=[
+            StaffStats(staff_id=id_, name=name, records=value.records, revenue=value.revenue, load_pct=loads.get(id_))
+            for (id_, name), value in data.top_staff()
+        ],
     )
 
 
@@ -130,13 +114,9 @@ def locations(
     ids = [location.id for location in locations]
     org = access.organization
     dates = report_range(period, analytics.now(), starts_at, ends_at)
-    rows = report_rows(analytics, org, dates, ids)
+    data = report(analytics, org, dates, ids)
     previous_dates = DateRange(dates.previous_start, dates.start, dates.previous_start)
-    previous = report_rows(analytics, org, previous_dates, ids)
-    current_total = totals(rows)
-    current_by_location = groups(rows, attrgetter("location_id"))
-    previous_by_location = groups(previous, attrgetter("location_id"))
-
+    previous = report(analytics, org, previous_dates, ids)
     managers_query = (
         select(manager_locations.c.location_id, User.id, User.first_name, User.last_name)
         .join_from(manager_locations, User)
@@ -163,41 +143,30 @@ def locations(
             location_id = next(iter(assigned))
             minutes_by_location.setdefault(location_id, {})[staff.staff_id] = staff.working_min
 
-    result = []
-    for location in locations:
-        current_rows = current_by_location.get(location.id, [])
-        current = totals(current_rows)
-        previous_total = totals(previous_by_location.get(location.id, ()))
-        working = minutes_by_location.get(location.id, {})
-        booked = sum((row.booked_seconds for row in current_rows if row.staff_id in working), 0)
-        by_service = groups(current_rows, attrgetter("service_id", "service_title"))
-        top_service = min(by_service, key=lambda service: (-totals(by_service[service]).records, service), default=None)
-        result.append(
-            LocationStats(
-                location_id=location.id,
-                name=location.name,
-                revenue=current.revenue,
-                revenue_share_pct=round(float(100 * current.revenue / current_total.revenue), 1)
-                if current_total.revenue
-                else None,
-                revenue_delta_pct=delta(current.revenue, previous_total.revenue),
-                records=current.records,
-                load_pct=percent(int(booked) // 60, sum(working.values())),
-                average_check=current.average_check,
-                top_service=top_service[1] if top_service else None,
-                managers=managers.get(location.id, []),
-            )
-        )
-    result.sort(key=lambda row: (getattr(row, sort_by) is None, -(getattr(row, sort_by) or 0), row.location_id))
-    loads = [item.load_pct for item in result if item.load_pct is not None]
+    names = {location.id: location.name for location in locations}
+    results = data.locations(ids, previous, minutes_by_location, sort_by)
     return LocationsAnalytics(
         totals=LocationTotals(
-            locations_count=len(result),
-            revenue=current_total.revenue,
-            records=current_total.records,
-            average_load_pct=round(sum(loads) / len(loads)) if loads else None,
+            locations_count=len(ids),
+            revenue=data.total.revenue,
+            records=data.total.records,
+            average_load_pct=results.average_load,
         ),
-        locations=result,
+        locations=[
+            LocationStats(
+                location_id=row.id,
+                name=names[row.id],
+                revenue=row.total.revenue,
+                revenue_share_pct=row.share,
+                revenue_delta_pct=row.change,
+                records=row.total.records,
+                load_pct=row.load,
+                average_check=row.total.average_check,
+                top_service=row.top_service,
+                managers=managers.get(row.id, []),
+            )
+            for row in results.rows
+        ],
     )
 
 
@@ -210,8 +179,7 @@ def managers(
 ) -> list[ManagerStats]:
     ids = access.scoped_location_ids(location_id)
     dates = report_range(period, analytics.now())
-    rows = report_rows(analytics, access.organization, dates, ids)
-    by_location = groups(rows, attrgetter("location_id"))
+    data = report(analytics, access.organization, dates, ids)
     assignments = (
         select(User.id, User.first_name, User.last_name, manager_locations.c.location_id)
         .outerjoin(manager_locations)
@@ -223,19 +191,15 @@ def managers(
         _, manager_ids = managers.setdefault(user_id, (f"{first_name} {last_name}", []))
         if assigned_id in ids:
             manager_ids.append(assigned_id)
-    result = []
-    for user_id, (name, manager_ids) in managers.items():
-        if location_id is not None and not manager_ids:
-            continue
-        value = totals(row for id_ in manager_ids for row in by_location.get(id_, ()))
-        result.append(
-            ManagerStats(
-                user_id=user_id,
-                full_name=name,
-                location_ids=manager_ids,
-                records=value.records,
-                revenue=value.revenue,
-                average_check=value.average_check,
-            )
+    selected = {id_: sites for id_, (_, sites) in managers.items() if location_id is None or sites}
+    return [
+        ManagerStats(
+            user_id=id_,
+            full_name=managers[id_][0],
+            location_ids=selected[id_],
+            records=value.records,
+            revenue=value.revenue,
+            average_check=value.average_check,
         )
-    return sorted(result, key=lambda manager: (-manager.revenue, manager.user_id))
+        for id_, value in data.managers({key: set(ids_) for key, ids_ in selected.items()})
+    ]

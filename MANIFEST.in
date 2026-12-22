@@ -1,1 +1,2 @@
+include native/analytics.hpp
 include native/scheduling.hpp
