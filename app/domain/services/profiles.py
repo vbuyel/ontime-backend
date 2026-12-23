@@ -1,8 +1,11 @@
+from collections.abc import Sequence
 from datetime import datetime, time
 from typing import Any
 
-from sqlalchemy import Select, func, insert, or_, select
+from sqlalchemy import Column, Row, Select, func, insert, or_, select
+from sqlalchemy.orm import undefer
 
+from app.domain import _profile_gallery
 from app.domain.clock import MINSK
 from app.domain.entities import (
     Location,
@@ -24,41 +27,44 @@ from app.domain.services.analytics import period_days
 from app.domain.services.cabinet_access import CabinetAccess, visible_locations
 
 
+def grouped[T: (ProfilePost, ProfileHighlight), U](
+    rows: Sequence[Row[tuple[T, int | None, U]]], limit: int | None = None
+) -> tuple[list[tuple[T, list[U]]], int | None]:
+    layout, cursor = _profile_gallery.layout([(parent.id, pos) for parent, pos, _ in rows], limit)
+    return [(rows[first][0], [rows[i][2] for i in children]) for first, children in layout], cursor
+
+
 class Profiles:
     def __init__(self, access: CabinetAccess) -> None:
         self.access = access
         self.session = access.session
         self.user = access.user
+        org = access.organization
+        self.organization_users = (User.id == org.owner_id) | (User.member_organization_id == org.id)
 
     def visible_users(self, location_ids: list[int]) -> Select[tuple[int]]:
         if self.user.role == "master":
             return select(User.id).where(User.id == self.user.id)
-        members = User.member_organization_id == self.access.organization.id
         if self.user.role == "director":
-            return select(User.id).where(or_(User.id == self.user.id, members))
+            return select(User.id).where(self.organization_users)
+        members = User.member_organization_id == self.access.organization.id
         managers = select(manager_locations.c.manager_id).where(manager_locations.c.location_id.in_(location_ids))
         masters = (
             select(Staff.user_id)
             .join(staff_locations)
             .where(Staff.is_active, staff_locations.c.location_id.in_(location_ids))
         )
-        return select(User.id).where(
-            or_(
-                User.id == self.user.id,
-                members & User.is_active & or_(User.id.in_(managers), User.id.in_(masters)),
-            )
-        )
+        shared = User.id.in_(managers) | User.id.in_(masters)
+        return select(User.id).where((User.id == self.user.id) | (members & User.is_active & shared))
 
     def member(self, user_id: int, location_ids: list[int]) -> User:
-        user = self.session.get(User, user_id)
-        if user is None or (
-            user.id != self.access.organization.owner_id and user.member_organization_id != self.access.organization.id
-        ):
+        visible = self.visible_users(location_ids).where(User.id == user_id)
+        user = self.session.scalar(visible.with_only_columns(User))
+        if user is not None:
+            return user
+        if self.session.scalar(select(User.id).where(User.id == user_id, self.organization_users)) is None:
             raise NotFound("Профиль не найден")
-        visible = self.session.scalar(self.visible_users(location_ids).where(User.id == user.id))
-        if visible is None:
-            raise Forbidden("Нет доступа к этому профилю")
-        return user
+        raise Forbidden("Нет доступа к этому профилю")
 
     def locations(self, user: User, location_ids: list[int]) -> list[Location]:
         query = visible_locations(user, self.access.organization).where(Location.id.in_(location_ids))
@@ -84,118 +90,102 @@ class Profiles:
             setattr(profile, field, value)
         self.session.commit()
 
-    def posts(self, user_id: int, location_ids: list[int], location_id: int | None = None) -> Select:
-        query = select(ProfilePost).where(ProfilePost.user_id == user_id)
+    def post_ids(self, author: int | None, locations: list[int], location_id: int | None = None) -> Select:
+        user = ProfilePost.user_id
+        scope = user == author if author is not None else user.in_(self.visible_users(locations))
+        posts = select(ProfilePost.id).where(scope)
         if location_id is not None:
-            return query.where(ProfilePost.location_id == location_id)
+            return posts.where(ProfilePost.location_id == location_id)
         if self.user.role == "director":
-            return query
-        return query.where(or_(ProfilePost.location_id.is_(None), ProfilePost.location_id.in_(location_ids)))
+            return posts
+        return posts.where(or_(ProfilePost.location_id.is_(None), ProfilePost.location_id.in_(locations)))
 
-    def check_post_location(self, user: User, location_id: int | None) -> None:
-        if location_id is not None and not self.session.scalar(
-            visible_locations(user, self.access.organization).where(Location.id == location_id)
-        ):
-            raise Forbidden("Нет доступа к этой точке")
+    def page(
+        self, user_id: int, location_id: int | None, cursor: int | None, limit: int
+    ) -> tuple[list[tuple[ProfilePost, list[MediaFile]]], int | None]:
+        ids = self.access.scoped_location_ids(location_id)
+        self.member(user_id, ids)
+        posts = self.post_ids(user_id, ids, location_id)
+        if cursor is not None:
+            posts = posts.where(ProfilePost.id < cursor)
+        links = profile_post_media.c
+        query = (
+            select(ProfilePost, links.position, MediaFile)
+            .outerjoin(profile_post_media, links.post_id == ProfilePost.id)
+            .outerjoin(MediaFile, MediaFile.id == links.media_id)
+            .where(ProfilePost.id.in_(posts.order_by(ProfilePost.id.desc()).limit(limit + 1)))
+        )
+        return grouped(self.session.execute(query).all(), limit)
 
-    def add_post(self, media_ids: list[int], caption: str, location_id: int | None) -> ProfilePost:
-        self.check_post_location(self.user, location_id)
-        self.uploads(media_ids, "post", {self.user.id})
-        post = ProfilePost(user_id=self.user.id, caption=caption, location_id=location_id)
-        self.session.add(post)
+    def _publish(self, item: ProfilePost | ProfileHighlight, owner: Column, child: Column, ids: list[int]) -> None:
+        self.session.add(item)
         self.session.flush()
         self.session.execute(
-            insert(profile_post_media),
-            [
-                {"post_id": post.id, "media_id": id_, "position": pos}
-                for pos, id_ in enumerate(dict.fromkeys(media_ids))
-            ],
+            insert(owner.table).values({owner: item.id}),
+            [{child.name: key, "position": pos} for pos, key in enumerate(ids)],
         )
         self.session.commit()
+
+    def add_post(self, media_ids: list[int], caption: str, location_id: int | None) -> ProfilePost:
+        if location_id is not None:
+            self.access.scoped_location_ids(location_id)
+        ids = self.uploads(media_ids, "post", {self.user.id})
+        post = ProfilePost(user_id=self.user.id, caption=caption, location_id=location_id)
+        self._publish(post, profile_post_media.c.post_id, profile_post_media.c.media_id, ids)
         return post
 
     def owned_item[T: (ProfilePost, ProfileHighlight)](self, model: type[T], id_: int) -> T:
-        item = self.session.scalar(select(model).where(model.id == id_).with_for_update())
+        query = select(model).join(User).where(model.id == id_, self.organization_users).with_for_update(of=model)
+        item = self.session.scalar(query)
         if item is None:
             raise NotFound("Публикация или подборка не найдена")
-        if item.user_id == self.user.id:
-            return item
-        user = self.session.get(User, item.user_id)
-        if user.member_organization_id != self.access.organization.id and user.id != self.access.organization.owner_id:
-            raise NotFound("Публикация или подборка не найдена")
-        if self.user.role != "director":
+        if item.user_id != self.user.id and self.user.role != "director":
             raise Forbidden()
         return item
 
     def highlights(self, user_id: int, location_ids: list[int]) -> list[tuple[ProfileHighlight, list[int]]]:
-        posts = self.posts(user_id, location_ids).with_only_columns(ProfilePost.id)
-        rows = self.session.execute(
-            select(ProfileHighlight, highlight_posts.c.post_id)
+        posts = self.post_ids(user_id, location_ids)
+        links = highlight_posts.c
+        query = (
+            select(ProfileHighlight, links.position, links.post_id)
             .join(highlight_posts)
-            .where(ProfileHighlight.user_id == user_id, highlight_posts.c.post_id.in_(posts))
-            .order_by(ProfileHighlight.id.desc(), highlight_posts.c.position)
+            .where(ProfileHighlight.user_id == user_id, links.post_id.in_(posts))
         )
-        highlights: dict[ProfileHighlight, list[int]] = {}
-        for highlight, post_id in rows:
-            highlights.setdefault(highlight, []).append(post_id)
-        return list(highlights.items())
+        return grouped(self.session.execute(query).all())[0]
 
-    def add_highlight(self, title: str, cover_media_id: int, post_ids: list[int]) -> ProfileHighlight:
+    def add_highlight(self, title: str, cover_media_id: int, post_ids: list[int]) -> tuple[ProfileHighlight, list[int]]:
         self.uploads([cover_media_id], "highlight", {self.user.id})
-        posts = self.posts(self.user.id, self.access.location_ids()).with_only_columns(ProfilePost.id)
-        visible = set(self.session.scalars(posts.where(ProfilePost.id.in_(post_ids)).with_for_update()))
-        if visible != set(post_ids):
+        posts = self.post_ids(self.user.id, self.access.location_ids())
+        visible = self.session.scalars(posts.where(ProfilePost.id.in_(post_ids)).with_for_update())
+        ids = _profile_gallery.select_ids(post_ids, set(visible))
+        if ids is None:
             raise NotFound("Публикация не найдена")
         highlight = ProfileHighlight(user_id=self.user.id, title=title, cover_media_id=cover_media_id)
-        self.session.add(highlight)
-        self.session.flush()
-        self.session.execute(
-            insert(highlight_posts),
-            [
-                {"highlight_id": highlight.id, "post_id": id_, "position": pos}
-                for pos, id_ in enumerate(dict.fromkeys(post_ids))
-            ],
-        )
-        self.session.commit()
-        return highlight
+        self._publish(highlight, highlight_posts.c.highlight_id, highlight_posts.c.post_id, ids)
+        return highlight, ids
 
-    def uploads(self, media_ids: list[int], kind: MediaKind, owners: set[int]) -> None:
-        available = set(
-            self.session.scalars(
-                select(MediaFile.id).where(
-                    MediaFile.id.in_(media_ids), MediaFile.kind == kind, MediaFile.user_id.in_(owners)
-                )
-            )
+    def uploads(self, media_ids: list[int], kind: MediaKind, owners: set[int]) -> list[int]:
+        files = select(MediaFile.id).where(
+            MediaFile.id.in_(media_ids), MediaFile.kind == kind, MediaFile.user_id.in_(owners)
         )
-        if available != set(media_ids):
+        ids = _profile_gallery.select_ids(media_ids, set(self.session.scalars(files)))
+        if ids is None:
             raise NotFound("Файл не найден")
+        return ids
 
     def media(self, media_id: int) -> MediaFile:
-        media = self.session.get(MediaFile, media_id)
-        if media is None:
-            raise NotFound("Файл не найден")
-        if media.user_id == self.user.id:
-            return media
-        location_ids = self.access.location_ids()
-        users = self.visible_users(location_ids)
-        post_filters = [ProfilePost.user_id.in_(users)]
-        if self.user.role != "director":
-            post_filters.append(or_(ProfilePost.location_id.is_(None), ProfilePost.location_id.in_(location_ids)))
+        locations = self.access.location_ids()
+        users = self.visible_users(locations)
+        posts = self.post_ids(None, locations)
         avatar = select(UserProfile.user_id).where(
-            UserProfile.user_id.in_(users), UserProfile.avatar_media_id == media_id
+            UserProfile.avatar_media_id == media_id, UserProfile.user_id.in_(users)
         )
-        post = (
-            select(ProfilePost.id)
-            .join(profile_post_media)
-            .where(*post_filters, profile_post_media.c.media_id == media_id)
-        )
-        highlight = (
-            select(ProfileHighlight.id)
-            .join(highlight_posts)
-            .join(ProfilePost)
-            .where(*post_filters, ProfileHighlight.cover_media_id == media_id)
-        )
-        if not self.session.scalar(select(or_(avatar.exists(), post.exists(), highlight.exists()))):
+        photo = posts.join(profile_post_media).where(profile_post_media.c.media_id == media_id)
+        cover = posts.join(highlight_posts).join(ProfileHighlight).where(ProfileHighlight.cover_media_id == media_id)
+        allowed = or_(MediaFile.user_id == self.user.id, avatar.exists(), photo.exists(), cover.exists())
+        query = select(MediaFile).where(MediaFile.id == media_id, allowed).options(undefer(MediaFile.content))
+        media = self.session.scalar(query)
+        if media is None:
             raise NotFound("Файл не найден")
         return media
 
@@ -217,7 +207,7 @@ class Profiles:
                 Staff.id.in_(select(staff_locations.c.staff_id).where(staff_locations.c.location_id.in_(ids)))
             )
             records = records.where(Record.location_id.in_(ids))
-        posts = self.posts(user.id, visible_ids, location_id).with_only_columns(func.count(ProfilePost.id))
+        posts = self.post_ids(user.id, visible_ids, location_id).with_only_columns(func.count(ProfilePost.id))
         return (
             self.session.scalar(select(func.count()).select_from(staff.where(Staff.is_active).subquery())) or 0,
             self.session.scalar(records) or 0,

@@ -259,7 +259,7 @@ class ProfilePost(Entity):
     created_at: Mapped[datetime] = created_at()
 
     media: Mapped[list[MediaFile]] = relationship(
-        secondary="profile_post_media", order_by="profile_post_media.c.position", lazy="selectin", viewonly=True
+        secondary="profile_post_media", order_by="profile_post_media.c.position", viewonly=True
     )
 
 

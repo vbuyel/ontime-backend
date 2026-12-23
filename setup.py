@@ -9,5 +9,10 @@ setup(
             depends=["native/scheduling.hpp"],
             cxx_std=17,
         ),
+        Pybind11Extension(
+            "app.domain._profile_gallery",
+            ["native/profile_gallery.cpp"],
+            cxx_std=17,
+        ),
     ],
 )
