@@ -28,6 +28,7 @@ from app.domain.availability import Schedule, WorkingSpan
 from app.domain.booking import ClientData
 from app.domain.entities import CalendarEventEntry, CalendarShift, Record
 from app.domain.errors import NotFound
+from app.domain.location_slots import LocationSlots
 from app.domain.ports import Span
 from app.domain.scheduling import STEP, free_slots
 from app.domain.services.booking import BookingService
@@ -217,10 +218,10 @@ def slots(
     members = [
         member for member in platform.members(location_id, staff_id) if member.is_active and service in member.services
     ]
-    locations = [platform.location(location_id)] if location_id else platform.access.locations()
     now, duration = datetime.now(UTC), timedelta(minutes=service.duration_min)
-    result: list[CalendarSlot] = []
-    for location in locations:
+    if location_id is not None:
+        result: list[CalendarSlot] = []
+        location = platform.location(location_id)
         start = datetime.combine(day, time(), ZoneInfo(location.timezone))
         end = start + timedelta(days=1)
         schedule = platform.booking.schedule(platform.org, members, (start, end + duration))
@@ -233,7 +234,13 @@ def slots(
             for slot in available
             if slot.starts_at < end
         )
-    return sorted(result, key=lambda slot: (slot.starts_at, slot.staff_id, slot.location_id))
+        return result
+
+    search = LocationSlots(platform.access.locations(), day, now, duration)
+    if not members or (bounds := search.bounds) is None:
+        return []
+    schedule = platform.booking.schedule(platform.org, members, bounds)
+    return [CalendarSlot(staff_id=staff, location_id=site, starts_at=at) for staff, site, at in search.slots(schedule)]
 
 
 @router.post("/bookings", status_code=status.HTTP_201_CREATED)
