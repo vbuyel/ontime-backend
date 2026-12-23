@@ -3,13 +3,13 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, time
 from typing import Any, ClassVar
 
-from babel.dates import format_date
 from jinja2 import StrictUndefined
 from jinja2.sandbox import SandboxedEnvironment
 from pydantic import BaseModel
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from app.domain.appointment_text import appointments
 from app.domain.booking import RecordData
 from app.domain.clock import MINSK
 from app.domain.entities import Client, Organization, Workflow, WorkflowRun, WorkflowRunStep, WorkflowVersion
@@ -197,53 +197,23 @@ def utc_iso(moment: datetime) -> str:
 
 
 def moment(at: datetime) -> str:
-    local = at.astimezone(MINSK)
-    return f"{format_date(local, 'd MMMM', locale='ru')} в {local:%H:%M}"
+    return appointments.moment(at)
 
 
 def shown(record: RecordData) -> dict[str, Any]:
-    """The record's variables as client messages show them; `confirm_by` only while the record awaits the owner."""
-    local = record.starts_at.astimezone(MINSK)
-    confirm_by = {"confirm_by": moment(record.confirm_by)} if record.confirm_by else {}
-    return {
-        "record": {"date": format_date(local, "d MMMM", locale="ru"), "time": local.strftime("%H:%M")} | confirm_by,
-        "service": {"title": record.service_title},
-        "master": {"name": record.staff_name},
-    }
+    """Only unconfirmed visits carry a confirmation deadline."""
+    return appointments.shown(record)
 
 
 def record_data(record: RecordData) -> dict[str, Any]:
-    """Trigger data of a record run. `record_id` and `starts_at` let the engine find and recheck the run later."""
-    client = record.client
-    return {
-        "record_id": record.id,
-        "starts_at": utc_iso(record.starts_at),
-        "client": {"name": client.name, "phone": client.phone, "email": client.email},
-        **shown(record),
-    }
+    """UTC timestamps identify a booking even when its displayed date differs."""
+    return appointments.record_data(record)
 
 
 def freed_data(record: RecordData) -> dict[str, Any]:
-    """Trigger data of a freed time: `slot` is what the waitlist is matched against (no `record_id`: the record is
-    gone, so it gets no cancel link)."""
-    slot = {
-        "service_id": record.service_id,
-        "staff_id": record.staff_id,
-        "starts_at": utc_iso(record.starts_at),
-    }
-    return {"slot": slot, **shown(record)}
+    """A waitlist run exposes the freed slot without the previous client's data."""
+    return appointments.freed_data(record)
 
 
 def conflict_data(event: CalendarEvent, record: RecordData) -> dict[str, Any]:
-    """Trigger data of a Google event over a record."""
-    start, end = event.starts_at.astimezone(MINSK), event.ends_at.astimezone(MINSK)
-    client = record.client
-    return {
-        "event": {
-            "title": event.title,
-            "date": format_date(start, "d MMMM", locale="ru"),
-            "time": f"{start:%H:%M}–{end:%H:%M}",
-        },
-        "client": {"name": client.name, "phone": client.phone},
-        **shown(record),
-    }
+    return appointments.conflict_data(event, record)
