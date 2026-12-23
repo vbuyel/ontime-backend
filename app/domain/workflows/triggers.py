@@ -6,7 +6,7 @@ from pydantic import BaseModel, Field
 
 from app.domain.booking import ClientData, RecordData
 from app.domain.clock import MINSK
-from app.domain.entities import Client, Record
+from app.domain.entities import Record
 from app.domain.events import (
     CalendarConflict,
     RecordCancelled,
@@ -20,6 +20,7 @@ from app.domain.events import (
 )
 from app.domain.ports import CalendarEvent
 from app.domain.services.clients import ClientService
+from app.domain.workflows._messages import Broadcast as BroadcastPlan
 from app.domain.workflows.nodes import (
     COMMON_OUTPUTS,
     CONFLICT_OUTPUTS,
@@ -191,15 +192,6 @@ class WebChatMessageTrigger(TriggerNode):
         return [Fire({"message": {"text": event.text}, "history": event.history})]
 
 
-def audience(ctx: RunContext) -> list[Client]:
-    """The clients a broadcast may go to; the send steps check consent again, along with the daily cap."""
-    return ClientService(ctx.session).audience(ctx.org.id)
-
-
-def client_data(client: Client) -> dict[str, Any]:
-    return {"client": {"name": client.name, "phone": client.phone, "email": client.email}}
-
-
 class Broadcast(TriggerNode):
     """One run per consenting client, started by the minute `Tick`."""
 
@@ -221,14 +213,13 @@ class InactiveClients(Broadcast):
     params_schema = Days
 
     def match(self, ctx: RunContext, event: Tick, params: Days) -> list[Fire]:
-        local = event.now.astimezone(MINSK)
-        if f"{local:%H:%M}" != "11:00":
+        plan = BroadcastPlan.inactive(event.now.astimezone(MINSK))
+        if plan is None:
             return []
         since = event.now - timedelta(days=params.days)
-        return [
-            Fire(client_data(client), f"inactive:{client.phone}:{utc_iso(visit)}")
-            for client, visit in ClientService(ctx.session).inactive(ctx.org.id, since)
-        ]
+        visits = ClientService(ctx.session).inactive(ctx.org.id, since)
+        contacts = ((client.name, client.phone, client.email, utc_iso(visit)) for client, visit in visits)
+        return plan.fires(contacts, Fire)
 
 
 WEEKDAYS = {
@@ -258,10 +249,8 @@ class Schedule(Broadcast):
     params_schema = Moment
 
     def match(self, ctx: RunContext, event: Tick, params: Moment) -> list[Fire]:
-        local = event.now.astimezone(MINSK)
-        day = list(WEEKDAYS)[1 + local.weekday()]
-        if f"{local:%H:%M}" != params.time or params.weekday not in ("daily", day):
+        plan = BroadcastPlan.scheduled(event.now.astimezone(MINSK), params.weekday, params.time)
+        if plan is None:
             return []
-        return [
-            Fire(client_data(client), f"schedule:{local:%Y-%m-%d %H:%M}:{client.phone}") for client in audience(ctx)
-        ]
+        clients = ClientService(ctx.session).audience(ctx.org.id)
+        return plan.fires(((client.name, client.phone, client.email) for client in clients), Fire)

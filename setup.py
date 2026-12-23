@@ -4,6 +4,11 @@ from setuptools import setup
 setup(
     ext_modules=[
         Pybind11Extension(
+            "app.domain.workflows._messages",
+            ["native/workflow_messages.cpp"],
+            cxx_std=17,
+        ),
+        Pybind11Extension(
             "app.domain._scheduling",
             ["native/scheduling.cpp"],
             depends=["native/scheduling.hpp"],
