@@ -10,9 +10,20 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from app.domain import _client_history
 from app.domain.booking import ClientData
-from app.domain.entities import Client, ClientTag, Credential, Organization, Record, Service, Staff
+from app.domain.entities import (
+    Client,
+    ClientTag,
+    Credential,
+    Organization,
+    Record,
+    Service,
+    Staff,
+    confirmation_deadline,
+)
 from app.domain.errors import ClientBlocked, Conflict, DomainError, NotFound
+from app.domain.scheduling import _ticks
 
 OWN_BOTS = select(Credential.organization_id).filter_by(kind="telegram_bot")
 MAX_TAGS = 10
@@ -361,47 +372,53 @@ class ClientService:
 
     def _card(self, client: Client) -> ClientCard:
         current = self.now()
-        rows = self.session.execute(
-            select(Record, Service.title, Service.price, Staff.name)
-            .join(Service, Record.service_id == Service.id)
-            .join(Staff, Record.staff_id == Staff.id)
+        query = (
+            select(
+                Record.id,
+                Record.starts_at,
+                Record.ends_at,
+                Record.confirmed_at,
+                Service.price,
+                Record.created_at,
+                Record.service_id,
+                Service.title,
+                Record.staff_id,
+                Staff.name,
+            )
+            .join_from(Record, Service, Record.service_id == Service.id)
+            .join_from(Record, Staff, Record.staff_id == Staff.id)
             .where(Record.client_id == client.id)
-            .order_by(Record.starts_at.desc(), Record.id.desc())
-        ).all()
-        records: list[ClientRecordItem] = []
-        visits_count = 0
-        revenue = Decimal(0)
-        last_visit_at: datetime | None = None
-
-        for record, service_title, service_price, staff_name in rows:
-            if record.confirmed_at is None:
-                status: RecordStatus = "pending"
-            elif record.ends_at <= current:
-                status = "done"
-                visits_count += 1
-                revenue += service_price
-                if last_visit_at is None or record.ends_at > last_visit_at:
-                    last_visit_at = record.ends_at
-            else:
-                status = "confirmed"
-
+        )
+        rows = self.session.execute(query).all()
+        # Only numeric visit data crosses the native boundary. Prices are NUMERIC(10, 2).
+        visits = [
+            (id_, _ticks(start), _ticks(end), confirmed is not None, int(price.scaleb(2)))
+            for id_, start, end, confirmed, price, *_ in rows
+        ]
+        history = _client_history.summarize(visits, _ticks(current))
+        records = []
+        for index, status in history.items:
+            id_, start, end, confirmed, price, created, service_id, title, staff_id, name = rows[index]
+            deadline = confirmation_deadline(created, start) if status == "pending" else None
             records.append(
                 ClientRecordItem(
-                    id=record.id,
-                    starts_at=record.starts_at,
-                    ends_at=record.ends_at,
-                    service_id=record.service_id,
-                    service=service_title,
-                    staff_id=record.staff_id,
-                    staff=staff_name,
-                    price=service_price,
+                    id=id_,
+                    starts_at=start,
+                    ends_at=end,
+                    service_id=service_id,
+                    service=title,
+                    staff_id=staff_id,
+                    staff=name,
+                    price=price,
                     status=status,
-                    confirmed_at=record.confirmed_at,
-                    confirm_by=None if record.confirmed_at else record.confirm_by,
+                    confirmed_at=confirmed,
+                    confirm_by=deadline,
                 )
             )
 
-        summary = self._summary(client, visits_count, revenue, last_visit_at)
+        last = history.last_visit_index
+        revenue = Decimal(history.revenue_cents).scaleb(-2) if history.visits_count else Decimal(0)
+        summary = self._summary(client, history.visits_count, revenue, rows[last].ends_at if last is not None else None)
         return ClientCard(
             **{f.name: getattr(summary, f.name) for f in fields(summary)},
             notes=client.notes,
