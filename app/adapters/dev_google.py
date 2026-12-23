@@ -4,6 +4,7 @@ from typing import Any
 from urllib.parse import urlencode
 
 from app.domain.clock import MINSK
+from app.domain.dates import daily_hours
 from app.domain.ports import CalendarEvent, CalendarSync, OAuthConnector, PersonalCalendar, Span
 
 HOURS = (time(10), time(20))  # every master works these hours every day
@@ -47,10 +48,9 @@ class DevCalendar(CalendarSync, PersonalCalendar):
         self.events.get(calendar_id, {}).pop(event_id, None)
 
     def busy(self, token: str, calendar_ids: list[str], start: datetime, end: datetime) -> dict[str, list[Span]]:
+        hours = daily_hours(start, end, MINSK, *HOURS) if any(i.startswith(HOURS_PREFIX) for i in calendar_ids) else []
         return {
-            calendar_id: self._hours(start, end)
-            if calendar_id.startswith(HOURS_PREFIX)
-            else self._taken(calendar_id, start, end)
+            calendar_id: hours.copy() if calendar_id.startswith(HOURS_PREFIX) else self._taken(calendar_id, start, end)
             for calendar_id in calendar_ids
         }
 
@@ -83,16 +83,6 @@ class DevCalendar(CalendarSync, PersonalCalendar):
     def _taken(self, calendar_id: str, start: datetime, end: datetime) -> list[Span]:
         events = self.events.get(calendar_id, {}).values()
         return sorted((e.starts_at, e.ends_at) for e in events if e.starts_at < end and e.ends_at > start)
-
-    @staticmethod
-    def _hours(start: datetime, end: datetime) -> list[Span]:
-        day, spans = start.astimezone(MINSK).date(), []
-        while (opens := datetime.combine(day, HOURS[0], MINSK)) < end:
-            closes = datetime.combine(day, HOURS[1], MINSK)
-            if closes > start:
-                spans.append((max(opens, start), min(closes, end)))
-            day += timedelta(days=1)
-        return spans
 
 
 class DevPersonalCalendar(DevCalendar):

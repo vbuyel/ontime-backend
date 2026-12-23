@@ -1,7 +1,7 @@
 import logging
 from collections.abc import Iterable, MutableMapping
 from dataclasses import dataclass
-from datetime import UTC, date, datetime, time, timedelta
+from datetime import UTC, date, datetime, timedelta
 from threading import Lock
 from zoneinfo import ZoneInfo
 
@@ -13,6 +13,7 @@ from sqlalchemy.orm import Session
 from app.domain.availability import Schedule, WorkingSpan, load_schedule
 from app.domain.booking import ClientData, RecordData, Slot
 from app.domain.clock import MINSK
+from app.domain.dates import day_window
 from app.domain.entities import Location, Organization, Record, Service, Staff
 from app.domain.errors import ClientBlocked, Conflict, DomainError, NotFound, SlotTaken
 from app.domain.events import EventBus, RecordCancelled, RecordChanged, RecordConfirmed, RecordCreated, RecordDeclined
@@ -75,9 +76,8 @@ class BookingService:
     ) -> list[Slot]:
         """`moving`: the record's own time counts as free."""
         service = self.catalog.service(org, service_id)
-        start = datetime.combine(day, time(), MINSK)
+        start, end = day_window(day, MINSK)
         staff = self.catalog.performers(org, service_id, staff_id)
-        end = start + timedelta(days=1)
         duration = moving.ends_at - moving.starts_at if moving else timedelta(minutes=service.duration_min)
         if use_cache and moving is None and self._slots_cache is not None:
             spans = self._cached_slot_spans(org, staff, start, end + duration, day)
@@ -347,9 +347,9 @@ class BookingService:
             location = self.session.get(Location, location_id)
             if location is not None:
                 zone = ZoneInfo(location.timezone)
-        start = datetime.combine(starts_at.astimezone(zone).date(), time(), zone)
+        window = day_window(starts_at.astimezone(zone).date(), zone, days=2)
         staff = self.catalog.performers(org, service.id, staff_id)
-        schedule = self.schedule(org, staff, (start, start + timedelta(days=2)))
+        schedule = self.schedule(org, staff, window)
         duration = moving.ends_at - moving.starts_at if moving else timedelta(minutes=service.duration_min)
         earliest = datetime.now(UTC)
         for work in schedule.work:

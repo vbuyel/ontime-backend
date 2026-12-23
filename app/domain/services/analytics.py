@@ -1,7 +1,7 @@
 import logging
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import UTC, date, datetime, time, timedelta
+from datetime import UTC, date, datetime
 from decimal import Decimal
 from typing import Literal
 
@@ -9,6 +9,8 @@ from sqlalchemy import Select, func, or_, select
 from sqlalchemy.orm import Session
 
 from app.domain.clock import MINSK
+from app.domain.dates import custom_period, report_period
+from app.domain.dates import period_days as calendar_days
 from app.domain.entities import Client, Location, Organization, Record, Service, Staff, staff_locations
 from app.domain.errors import CalendarUnavailable, InvalidCredential, Unprocessable
 from app.domain.ports import Span
@@ -21,13 +23,7 @@ Period = Literal["day", "week", "month"]
 
 def period_days(period: Period, today: date) -> tuple[date, date]:
     """The Minsk calendar day, Monday-to-Sunday week or month that holds `today`: first day, day after the last."""
-    if period == "day":
-        return today, today + timedelta(days=1)
-    if period == "week":
-        start = today - timedelta(days=today.weekday())
-        return start, start + timedelta(days=7)
-    start = today.replace(day=1)
-    return start, (start + timedelta(days=32)).replace(day=1)
+    return calendar_days(period, today)
 
 
 def percent(part: int, whole: int) -> int | None:
@@ -44,20 +40,16 @@ class DateRange:
 def report_range(
     period: Period, now: datetime, starts_at: datetime | None = None, ends_at: datetime | None = None
 ) -> DateRange:
-    if starts_at is not None or ends_at is not None:
+    try:
+        if starts_at is None and ends_at is None:
+            return DateRange(*report_period(period, now.astimezone(MINSK)))
         if starts_at is None or ends_at is None:
             raise Unprocessable("Укажите обе границы периода")
-        try:
-            start, end = starts_at.astimezone(MINSK), ends_at.astimezone(MINSK)
-            duration = end - start
-            if not timedelta(0) < duration <= timedelta(days=366):
-                raise Unprocessable("Период должен быть больше нуля и не превышать 366 дней")
-            return DateRange(start, end, start - duration)
-        except OverflowError as error:
-            raise Unprocessable("Укажите даты в допустимом диапазоне") from error
-    first, after = period_days(period, now.astimezone(MINSK).date())
-    previous, _ = period_days(period, first - timedelta(days=1))
-    return DateRange(*(datetime.combine(day, time(), MINSK) for day in (first, after, previous)))
+        return DateRange(*custom_period(starts_at.astimezone(MINSK), ends_at.astimezone(MINSK)))
+    except ValueError as error:
+        raise Unprocessable("Период должен быть больше нуля и не превышать 366 дней") from error
+    except OverflowError as error:
+        raise Unprocessable("Укажите даты в допустимом диапазоне") from error
 
 
 @dataclass(frozen=True)

@@ -6,6 +6,10 @@ The C++ engine computes available slots and validates the time for creating or m
 and busy periods, converts their times to UTC and calls the engine through pybind11. The database transaction still
 enforces booking exclusivity.
 
+The `app.domain.dates` extension converts aware datetimes to integer microseconds for scheduling and returns
+slots in the original shift's timezone. Report periods and daily quotas use local calendar boundaries in Minsk.
+A booking day ends at the next local midnight, including on days with an offset change.
+
 The public schedule returns the first available staff member at each start time. The cabinet schedule returns one
 slot per staff member. A slot can start or end at the boundary of a busy interval.
 

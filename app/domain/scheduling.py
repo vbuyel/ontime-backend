@@ -7,6 +7,8 @@ from app.domain import _scheduling
 from app.domain.booking import Slot
 from app.domain.ports import Span
 
+from . import dates
+
 STEP = timedelta(minutes=15)
 _EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 _TICK = timedelta(microseconds=1)
@@ -14,17 +16,15 @@ _TICK = timedelta(microseconds=1)
 type _Bounds = tuple[int, int]
 type _InputWindow = tuple[int, _Bounds, list[_Bounds]]
 
-
-def _ticks(at: datetime) -> int:
-    return (at - _EPOCH) // _TICK
+_ticks = dates.ticks
 
 
 def _bounds(span: Span) -> _Bounds:
-    return _ticks(span[0]), _ticks(span[1])
+    return dates.bounds(span)
 
 
 def _window(staff_id: int, work: Span, busy: list[Span]) -> _InputWindow:
-    return staff_id, _bounds(work), [_bounds(block) for block in busy]
+    return staff_id, _bounds(work), dates.intervals(busy)
 
 
 def free_slots(
@@ -42,16 +42,13 @@ def free_slots(
         STEP // _TICK,
         per_staff,
     )
-    return [
-        Slot(windows[index][0], (_EPOCH + ticks * _TICK).astimezone(windows[index][1][0].tzinfo))
-        for index, ticks in matches
-    ]
+    return dates.slots(windows, matches, Slot)
 
 
 def can_book(work: Span, busy: list[Span], starts_at: datetime, duration: timedelta, earliest: datetime) -> bool:
     return _scheduling.can_book(
         _bounds(work),
-        [_bounds(block) for block in busy],
+        dates.intervals(busy),
         _ticks(starts_at),
         duration // _TICK,
         _ticks(earliest),
