@@ -89,7 +89,7 @@ telegram_signers = {
 }
 
 bus = EventBus()
-occupancy_cache: TTLCache[tuple[str, date], list[Span]] = TTLCache(maxsize=4096, ttl=60)
+occupancy_cache: TTLCache[tuple[int, str, date], list[Span]] = TTLCache(maxsize=4096, ttl=60)
 occupancy_cache_lock = threading.Lock()
 vault = FernetVault(settings.credentials_key)
 google_callback = f"{settings.public_base_url}/api/integrations/google/callback"

@@ -70,7 +70,7 @@ class MarketService:
         self,
         session: Session,
         calendars: CalendarSyncService,
-        occupancy_cache: MutableMapping[tuple[str, date], list[Span]],
+        occupancy_cache: MutableMapping[tuple[int, str, date], list[Span]],
         cache_lock: threading.Lock,
     ) -> None:
         self.session = session

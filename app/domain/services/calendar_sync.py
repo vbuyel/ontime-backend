@@ -2,6 +2,7 @@ import logging
 import re
 import threading
 import uuid
+from collections import deque
 from collections.abc import Mapping, MutableMapping
 from datetime import UTC, date, datetime, time, timedelta
 
@@ -10,6 +11,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from app.domain._freebusy import FreeBusyPlan
 from app.domain.clock import MINSK
 from app.domain.entities import Credential, Organization, Record, Staff, StaffCalendar
 from app.domain.errors import CalendarUnavailable, DomainError, InvalidCredential, NotFound
@@ -21,7 +23,23 @@ log = logging.getLogger(__name__)
 
 RECORD_EVENT = re.compile(r"ontime(\d+)")  # Record.event_id
 NOT_CONNECTED = "Онлайн-запись пока не подключена"
-FREEBUSY_BATCH_SIZE = 50  # Google Calendar freeBusy accepts at most 50 calendars per request
+
+type BusyTimes = dict[str, list[Span]]
+type StaffDays = dict[int, tuple[list[Span], list[Span]]]
+
+
+def calendar_plan(staff: list[Staff]) -> FreeBusyPlan:
+    return FreeBusyPlan(
+        [
+            (calendar.staff_id, calendar.hours_calendar_id, calendar.google_calendar_id)
+            for member in staff
+            if (calendar := member.calendar) is not None
+        ]
+    )
+
+
+def staff_days(plan: FreeBusyPlan, spans: BusyTimes) -> StaffDays:
+    return {staff: (spans[hours], spans[busy]) for staff, hours, busy in plan.complete(set(spans))}
 
 
 def as_event(record: Record) -> CalendarEvent:
@@ -67,100 +85,76 @@ class CalendarSyncService:
         for calendar_id in (staff.calendar.google_calendar_id, staff.calendar.hours_calendar_id):
             self.calendar.share(token, calendar_id, email)
 
-    def hours_and_busy(
-        self, org_id: int, staff: list[Staff], start: datetime, end: datetime
-    ) -> dict[int, tuple[list[Span], list[Span]]]:
-        """Master id → (working hours, busy time) between `start` and `end`; masters without calendars are left out."""
+    def _read_busy(
+        self, token: str, batches: list[list[str]], start: datetime, end: datetime, *, allow_partial: bool = False
+    ) -> BusyTimes:
+        pending = deque(batches)
+        fetched: BusyTimes = {}
+        while pending:
+            batch = pending.popleft()
+            try:
+                response = self.calendar.busy(token, batch, start, end)
+                if any(key not in response for key in batch):
+                    raise CalendarUnavailable
+                fetched.update((key, response[key]) for key in batch)
+            except DomainError:
+                if not allow_partial:
+                    raise
+                # One inaccessible calendar can fail a group. Retry each ID at most once.
+                if len(batch) > 1:
+                    pending.extend([key] for key in batch)
+        return fetched
+
+    def hours_and_busy(self, org_id: int, staff: list[Staff], start: datetime, end: datetime) -> StaffDays:
+        """Master id → (working hours, busy time). Reports always read fresh calendar data."""
         token = self._token(org_id)
-        calendars = [member.calendar for member in staff if member.calendar]
-        if token is None or not calendars:
+        if token is None:
             return {}
-        ids = [i for c in calendars for i in (c.hours_calendar_id, c.google_calendar_id)]
-        busy = self.calendar.busy(token, ids, start, end)
-        return {c.staff_id: (busy[c.hours_calendar_id], busy[c.google_calendar_id]) for c in calendars}
+        plan = calendar_plan(staff)
+        return staff_days(plan, self._read_busy(token, plan.missing(set()), start, end))
 
     def cached_hours_and_busy_many(
         self,
         staff_by_org: Mapping[int, list[Staff]],
         day: date,
-        cache: MutableMapping[tuple[str, date], list[Span]],
+        cache: MutableMapping[tuple[int, str, date], list[Span]],
         lock: threading.Lock,
-    ) -> tuple[dict[int, dict[int, tuple[list[Span], list[Span]]]], bool]:
-        """Batch version of `hours_and_busy` using the process-level 60s occupancy cache.
-        Returns `(org_id -> {staff_id -> (hours, busy)}, google_unavailable)` where `google_unavailable` is True only
-        when Google Calendar failed for every uncached organization that had Google connected.
-        Never used when creating a booking."""
-        org_calendars: dict[int, list[StaffCalendar]] = {}
-        spans: dict[str, list[Span]] = {}
-        missing_by_org: dict[int, list[str]] = {}
+    ) -> tuple[dict[int, StaffDays], bool]:
+        """Catalog only. Disable date filtering if all connected accounts queried were unavailable."""
+        plans = {org: calendar_plan(members) for org, members in staff_by_org.items()}
+        spans: dict[int, BusyTimes] = {}
+        missing: dict[int, list[list[str]]] = {}
+        for org, plan in plans.items():
+            keys = plan.calendars
+            with lock:
+                spans[org] = {key: value for key in keys if (value := cache.get((org, key, day))) is not None}
+            if batches := plan.missing(set(spans[org])):
+                missing[org] = batches
 
-        with lock:
-            for org_id, members in staff_by_org.items():
-                calendars = [m.calendar for m in members if m.calendar is not None]
-                if not calendars:
-                    continue
-                org_calendars[org_id] = calendars
-                missing: list[str] = []
-                for cal in calendars:
-                    for cal_id in (cal.hours_calendar_id, cal.google_calendar_id):
-                        cached = cache.get((cal_id, day))
-                        if cached is not None:
-                            spans[cal_id] = cached
-                        else:
-                            missing.append(cal_id)
-                if missing:
-                    missing_by_org[org_id] = missing
-
-        # Batch-load credentials only for orgs with cache misses (zero DB queries on 100% cache hit).
-        attempted = 0
-        succeeded = 0
-        failed_unavailable = 0
-        if missing_by_org:
-            creds = {
-                cred.organization_id: cred
-                for cred in self.session.scalars(
-                    select(Credential).where(
-                        Credential.organization_id.in_(missing_by_org.keys()),
-                        Credential.kind == "google",
-                    )
-                )
-            }
+        attempted = unavailable = 0
+        if missing:
+            creds = select(Credential).where(Credential.organization_id.in_(missing), Credential.kind == "google")
             start = datetime.combine(day, time(), MINSK)
             end = start + timedelta(days=1)
-            for org_id, missing in missing_by_org.items():
-                cred = creds.get(org_id)
-                if cred is None:
-                    continue
-                token = self.credentials.vault.open(cred.secret)["refresh_token"]
+            for cred in self.session.scalars(creds).all():
+                org = cred.organization_id
                 attempted += 1
                 try:
-                    fetched: dict[str, list[Span]] = {}
-                    for offset in range(0, len(missing), FREEBUSY_BATCH_SIZE):
-                        batch = missing[offset : offset + FREEBUSY_BATCH_SIZE]
-                        fetched.update(self.calendar.busy(token, batch, start, end))
+                    token = self.credentials.vault.open(cred.secret)["refresh_token"]
+                    fetched = self._read_busy(token, missing[org], start, end)
                 except InvalidCredential:
                     continue
                 except CalendarUnavailable:
-                    failed_unavailable += 1
+                    unavailable += 1
                     continue
-                succeeded += 1
+                # Publish only after every batch for this organization succeeded.
                 with lock:
-                    for cal_id, value in fetched.items():
-                        cache[(cal_id, day)] = value
-                spans.update(fetched)
+                    for key, value in fetched.items():
+                        cache[org, key, day] = value
+                spans[org].update(fetched)
 
-        result: dict[int, dict[int, tuple[list[Span], list[Span]]]] = {}
-        for org_id, calendars in org_calendars.items():
-            org_days = {
-                cal.staff_id: (spans[cal.hours_calendar_id], spans[cal.google_calendar_id])
-                for cal in calendars
-                if cal.hours_calendar_id in spans and cal.google_calendar_id in spans
-            }
-            if org_days:
-                result[org_id] = org_days
-
-        google_unavailable = attempted > 0 and succeeded == 0 and failed_unavailable == attempted
-        return result, google_unavailable
+        result = {org: days for org, plan in plans.items() if (days := staff_days(plan, spans[org]))}
+        return result, attempted > 0 and unavailable == attempted
 
     def schedule(
         self, org_id: int, staff: list[Staff], start: datetime, end: datetime, native: set[int]
@@ -168,6 +162,8 @@ class CalendarSyncService:
         token = self._token(org_id)
         if token is None:
             return {}, []
+        batches = calendar_plan(staff).hours(native)
+        working = self._read_busy(token, batches, start, end, allow_partial=True)
         hours: dict[int, list[Span]] = {}
         events: list[tuple[int, str, str, Span]] = []
         for member in staff:
@@ -176,8 +172,9 @@ class CalendarSyncService:
                 continue
             try:
                 if member.id not in native:
-                    key = calendar.hours_calendar_id
-                    hours[member.id] = self.calendar.busy(token, [key], start, end)[key]
+                    if calendar.hours_calendar_id not in working:
+                        raise CalendarUnavailable
+                    hours[member.id] = working[calendar.hours_calendar_id]
                 external = self.calendar.events_between(token, calendar.google_calendar_id, start, end)
                 events.extend(
                     (member.id, calendar.google_calendar_id, key, (event.starts_at, event.ends_at))
