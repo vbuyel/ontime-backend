@@ -69,6 +69,11 @@ setup(
             ["native/location_slots.cpp"],
             depends=["native/scheduling.hpp"],
             cxx_std=17,
+        ),  # Slot search uses integer UTC microseconds.
+        Pybind11Extension(
+            "app.domain.dates",
+            ["native/calendar_time.cpp"],
+            cxx_std=17,
         ),
         Pybind11Extension(
             "app.domain._client_history",
