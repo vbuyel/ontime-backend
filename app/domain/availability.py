@@ -1,5 +1,6 @@
 from collections import defaultdict
 from dataclasses import dataclass
+from functools import cached_property
 from hashlib import sha256
 
 from sqlalchemy import select
@@ -18,6 +19,7 @@ from app.domain.entities import (
     staff_locations,
 )
 from app.domain.ports import Span
+from app.domain.scheduling import Availability, BusyIndex, StaffDay
 from app.domain.services.calendar_sync import CalendarSyncService
 
 
@@ -40,15 +42,6 @@ class GoogleBusy:
     calendar_id: str | None = None
     user_id: int | None = None
 
-    def applies(self, staff_id: int, location_id: int | None) -> bool:
-        return (self.staff_id is None or self.staff_id == staff_id) and (
-            self.location_ids is None or location_id in self.location_ids
-        )
-
-
-def overlaps(first: Span, second: Span) -> bool:
-    return first[0] < second[1] and second[0] < first[1]
-
 
 def staff_location_ids(session: Session, org: Organization, staff_ids: list[int]) -> dict[int, set[int]]:
     locations: dict[int, set[int]] = defaultdict(set)
@@ -62,22 +55,36 @@ def staff_location_ids(session: Session, org: Organization, staff_ids: list[int]
     return locations
 
 
-@dataclass
+@dataclass(frozen=True)
 class Schedule:
     work: list[WorkingSpan]
     blocks: list[CalendarShift]
     records: list[Record]
-    google: list[GoogleBusy]
+    google: tuple[GoogleBusy, ...]
 
-    def busy(self, staff_id: int, location_id: int | None, skip_record: int | None = None) -> list[Span]:
-        return (
-            [(block.starts_at, block.ends_at) for block in self.blocks if block.staff_id == staff_id]
-            + [
-                (record.starts_at, record.ends_at)
-                for record in self.records
-                if record.staff_id == staff_id and record.id != skip_record
-            ]
-            + [busy.span for busy in self.google if busy.applies(staff_id, location_id)]
+    @cached_property
+    def _google_index(self) -> BusyIndex:
+        return BusyIndex((event.span, event.staff_id, event.location_ids) for event in self.google)
+
+    def google_busy_for(self, staff_id: int, location_id: int | None, span: Span | None = None) -> list[GoogleBusy]:
+        return [self.google[index] for index in self._google_index.matching(staff_id, location_id, span)]
+
+    def availability(
+        self,
+        work: list[WorkingSpan] | None = None,
+        *,
+        moving: int | None = None,
+        cached: dict[int, StaffDay] | None = None,
+    ) -> Availability:
+        shifts = self.work if work is None else work
+        blocks = [(block.staff_id, None, (block.starts_at, block.ends_at)) for block in self.blocks]
+        records = [(record.staff_id, record.id, (record.starts_at, record.ends_at)) for record in self.records]
+        return Availability(
+            ((shift.staff_id, shift.location_id, shift.span) for shift in shifts),
+            blocks + records,
+            self._google_index,
+            moving,
+            cached,
         )
 
 
@@ -85,7 +92,7 @@ def load_schedule(
     session: Session, calendars: CalendarSyncService, org: Organization, staff: list[Staff], span: Span
 ) -> Schedule:
     if not staff:
-        return Schedule([], [], [], [])
+        return Schedule([], [], [], ())
     start, end = span
     ids = [member.id for member in staff]
     locations = staff_location_ids(session, org, ids)
@@ -131,7 +138,7 @@ def load_schedule(
         for staff_id, calendar_id, event_id, busy_span in master_busy
     ]
     google.extend(personal_busy(session, org, ids, span))
-    return Schedule(work, [shift for shift in shifts if shift.kind == "block"], records, google)
+    return Schedule(work, [shift for shift in shifts if shift.kind == "block"], records, tuple(google))
 
 
 def personal_busy(session: Session, org: Organization, staff_ids: list[int], span: Span) -> list[GoogleBusy]:

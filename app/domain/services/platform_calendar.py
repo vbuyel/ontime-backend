@@ -5,7 +5,7 @@ from psycopg.errors import ExclusionViolation
 from sqlalchemy import Select, or_, select
 from sqlalchemy.exc import IntegrityError
 
-from app.domain.availability import GoogleBusy, Schedule, overlaps
+from app.domain.availability import Schedule
 from app.domain.entities import CalendarEventEntry, CalendarShift, Location, Record, Staff, User, staff_locations
 from app.domain.errors import Conflict, Forbidden, NotFound, SlotTaken, Unprocessable
 from app.domain.ports import Span
@@ -18,14 +18,11 @@ def check_span(starts_at: datetime, ends_at: datetime) -> None:
         raise Unprocessable("Окончание должно быть позже начала")
 
 
-def conflict_key(record: Record, google: list[GoogleBusy], location_id: int | None = None) -> str | None:
+def conflict_key(record: Record, schedule: Schedule) -> str | None:
     span = record.starts_at, record.ends_at
-    if location_id is None:
-        location_id = record.location_id
     matching = sorted(
-        (busy.key, *[moment.timestamp() for moment in busy.span])
-        for busy in google
-        if busy.applies(record.staff_id, location_id) and overlaps(busy.span, span)
+        (event.key, event.span[0].timestamp(), event.span[1].timestamp())
+        for event in schedule.google_busy_for(record.staff_id, record.location_id, span)
     )
     return sha256(repr(matching).encode()).hexdigest() if matching else None
 
@@ -98,7 +95,7 @@ class PlatformCalendar:
     def active_conflict(self, record: Record) -> str:
         span = record.starts_at, record.ends_at
         schedule = self.booking.schedule(self.org, [record.staff], span)
-        key = conflict_key(record, schedule.google)
+        key = conflict_key(record, schedule)
         if key is None or key == record.conflict_ack:
             raise Conflict("У записи уже нет конфликта")
         return key

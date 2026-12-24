@@ -8,10 +8,11 @@ from typing import Literal
 from sqlalchemy import Select, func, or_, select
 from sqlalchemy.orm import Session
 
+from app.domain._analytics import load_percent
 from app.domain.clock import MINSK
 from app.domain.entities import Client, Location, Organization, Record, Service, Staff, staff_locations
 from app.domain.errors import CalendarUnavailable, InvalidCredential, Unprocessable
-from app.domain.ports import Span
+from app.domain.scheduling import working_minutes
 from app.domain.services.calendar_sync import CalendarSyncService
 
 log = logging.getLogger(__name__)
@@ -28,10 +29,6 @@ def period_days(period: Period, today: date) -> tuple[date, date]:
         return start, start + timedelta(days=7)
     start = today.replace(day=1)
     return start, (start + timedelta(days=32)).replace(day=1)
-
-
-def percent(part: int, whole: int) -> int | None:
-    return round(100 * part / whole) if whole else None
 
 
 @dataclass(frozen=True)
@@ -72,7 +69,7 @@ class MasterLoad:
 
     @property
     def load(self) -> int | None:
-        return percent(self.booked_min, self.working_min or 0)
+        return load_percent(self.booked_min, self.working_min or 0)
 
 
 @dataclass(frozen=True)
@@ -88,7 +85,7 @@ class Summary:
     def load(self) -> int | None:
         """Booked time of the masters whose hours are known over their working time."""
         known = [master for master in self.staff if master.working_min is not None]
-        return percent(sum(m.booked_min for m in known), sum(m.working_min or 0 for m in known))
+        return load_percent(sum(m.booked_min for m in known), sum(m.working_min or 0 for m in known))
 
 
 class AnalyticsService:
@@ -190,8 +187,4 @@ class AnalyticsService:
         except (CalendarUnavailable, InvalidCredential) as error:
             log.warning("Analytics of organization %s without working hours: %s", org.id, error)
             return {}
-        return {staff_id: minutes(hours, start, end) for staff_id, (hours, _) in days.items()}
-
-
-def minutes(spans: list[Span], start: datetime, end: datetime) -> int:
-    return sum(max(int((min(e, end) - max(s, start)).total_seconds()), 0) for s, e in spans) // 60
+        return {staff_id: working_minutes(hours, (start, end)) for staff_id, (hours, _) in days.items()}

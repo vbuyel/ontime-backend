@@ -1,5 +1,3 @@
-from operator import attrgetter
-
 from fastapi import APIRouter, status
 from sqlalchemy import delete, insert, select
 from sqlalchemy.exc import IntegrityError
@@ -23,7 +21,7 @@ from app.domain.errors import Conflict, Forbidden, NotFound
 from app.domain.services.analytics import report_range
 from app.domain.services.auth import EMAIL_TAKEN, AuthService
 from app.domain.services.cabinet_access import CabinetAccess, visible_locations
-from app.domain.services.cabinet_analytics import groups, report_rows, totals
+from app.domain.services.cabinet_analytics import report
 
 router = APIRouter()
 
@@ -118,10 +116,11 @@ def list_managers(access: Director, analytics: AnalyticsDep) -> list[ManagerList
     managers = [manager_out(manager, access) for manager in access.session.scalars(query.order_by(User.id))]
     ids = sorted({id_ for manager in managers for id_ in manager.location_ids})
     dates = report_range("month", analytics.now())
-    by_location = groups(report_rows(analytics, access.organization, dates, ids), attrgetter("location_id"))
+    data = report(analytics, access.organization, dates, ids)
+    by_manager = dict(data.managers({manager.id: set(manager.location_ids) for manager in managers}))
     result = []
     for manager in managers:
-        stats = totals(row for id_ in manager.location_ids for row in by_location.get(id_, ()))
+        stats = by_manager[manager.id]
         result.append(
             ManagerListOut(
                 **manager.model_dump(),

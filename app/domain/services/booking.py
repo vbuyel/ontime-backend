@@ -1,5 +1,5 @@
 import logging
-from collections.abc import Iterable, MutableMapping
+from collections.abc import MutableMapping
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
 from threading import Lock
@@ -18,7 +18,7 @@ from app.domain.errors import ClientBlocked, Conflict, DomainError, NotFound, Sl
 from app.domain.events import EventBus, RecordCancelled, RecordChanged, RecordConfirmed, RecordCreated, RecordDeclined
 from app.domain.links import Links
 from app.domain.ports import Span
-from app.domain.scheduling import can_book, free_slots
+from app.domain.scheduling import Availability, StaffDay
 from app.domain.services.calendar_sync import CalendarSyncService
 from app.domain.services.catalog import CatalogService
 from app.domain.services.clients import ClientService
@@ -48,7 +48,7 @@ class BookingService:
         clients: ClientService,
         links: Links,
         bus: EventBus,
-        slots_cache: tuple[MutableMapping[tuple[int, int, date], tuple[list[Span], list[Span]]], Lock] | None = None,
+        slots_cache: tuple[MutableMapping[tuple[int, int, date], StaffDay], Lock] | None = None,
     ) -> None:
         self.session = session
         self.calendars = calendars
@@ -80,39 +80,24 @@ class BookingService:
         end = start + timedelta(days=1)
         duration = moving.ends_at - moving.starts_at if moving else timedelta(minutes=service.duration_min)
         if use_cache and moving is None and self._slots_cache is not None:
-            spans = self._cached_slot_spans(org, staff, start, end + duration, day)
+            plan = self._cached_availability(org, staff, start, end + duration, day)
         else:
             schedule = self.schedule(org, staff, (start, end + duration))
-            spans = list(self.slot_spans(schedule, schedule.work, moving.id if moving else None))
-        return [
-            slot
-            for slot in free_slots(
-                spans,
-                duration,
-                max(start, datetime.now(UTC)),
-            )
-            if slot.starts_at < end
-        ]
+            plan = schedule.availability(moving=moving.id if moving else None)
+        return plan.slots(duration, max(start, datetime.now(UTC)), end)
 
     def schedule(self, org: Organization, staff: list[Staff], span: Span) -> Schedule:
         return load_schedule(self.session, self.calendars, org, staff, span)
 
-    @staticmethod
-    def slot_spans(
-        schedule: Schedule, work: list[WorkingSpan], skip_record: int | None = None
-    ) -> Iterable[tuple[int, list[Span], list[Span]]]:
-        for shift in work:
-            yield shift.staff_id, [shift.span], schedule.busy(shift.staff_id, shift.location_id, skip_record)
-
     def lock_staff(self, staff_ids: set[int]) -> None:
         self.session.execute(select(Staff.id).where(Staff.id.in_(staff_ids)).order_by(Staff.id).with_for_update()).all()
 
-    def _cached_slot_spans(
+    def _cached_availability(
         self, org: Organization, staff: list[Staff], start: datetime, end: datetime, day: date
-    ) -> list[tuple[int, list[Span], list[Span]]]:
+    ) -> Availability:
         assert self._slots_cache is not None
         cache, lock = self._slots_cache
-        cached_days: dict[int, tuple[list[Span], list[Span]]] = {}
+        cached_days: dict[int, StaffDay] = {}
         missing: list[Staff] = []
         with lock:
             for member in staff:
@@ -121,24 +106,16 @@ class BookingService:
                     cached_days[member.id] = hit
                 else:
                     missing.append(member)
-        spans: list[tuple[int, list[Span], list[Span]]] = [
-            (member.id, *cached_days[member.id]) for member in staff if member.id in cached_days
-        ]
-        if missing:
-            schedule = self.schedule(org, missing, (start, end))
-            spans.extend(self.slot_spans(schedule, schedule.work))
-            by_staff: dict[int, tuple[list[Span], list[Span]]] = {}
-            location_ids: dict[int, set[int | None]] = {}
-            for shift in schedule.work:
-                location_ids.setdefault(shift.staff_id, set()).add(shift.location_id)
-                hours, busy = by_staff.setdefault(shift.staff_id, ([], []))
-                hours.append(shift.span)
-                busy.extend(schedule.busy(shift.staff_id, shift.location_id))
-            with lock:
-                for member in missing:
-                    if len(location_ids.get(member.id, set())) <= 1:
-                        cache[(org.id, member.id, day)] = by_staff.get(member.id, ([], []))
-        return spans
+        schedule = self.schedule(org, missing, (start, end)) if missing else Schedule([], [], [], ())
+        plan = schedule.availability(cached=cached_days)
+        updates = {}
+        for member in missing:
+            value = plan.cache_day(member.id)
+            if value is not None:
+                updates[(org.id, member.id, day)] = value
+        with lock:
+            cache.update(updates)
+        return plan
 
     def _invalidate_cache(self, org_id: int, staff_id: int, starts_at: datetime) -> None:
         if self._slots_cache is None:
@@ -351,11 +328,8 @@ class BookingService:
         staff = self.catalog.performers(org, service.id, staff_id)
         schedule = self.schedule(org, staff, (start, start + timedelta(days=2)))
         duration = moving.ends_at - moving.starts_at if moving else timedelta(minutes=service.duration_min)
-        earliest = datetime.now(UTC)
-        for work in schedule.work:
-            if location_id is not None and work.location_id != location_id:
-                continue
-            busy = schedule.busy(staff_id, work.location_id, moving.id if moving else None)
-            if can_book(work.span, busy, starts_at, duration, earliest):
-                return work
-        raise SlotTaken
+        plan = schedule.availability(moving=moving.id if moving else None)
+        index = plan.offered(staff_id, location_id, starts_at, duration, datetime.now(UTC))
+        if index is None:
+            raise SlotTaken
+        return schedule.work[index]
