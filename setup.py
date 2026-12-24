@@ -24,6 +24,11 @@ setup(
             cxx_std=17,
         ),
         Pybind11Extension(
+            "app.domain._appointment_text",
+            ["native/appointment_text.cpp"],
+            cxx_std=17,
+        ),
+        Pybind11Extension(
             "app.domain._scheduling",
             ["native/scheduling.cpp"],
             depends=[
