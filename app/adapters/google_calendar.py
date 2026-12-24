@@ -27,15 +27,15 @@
 #       Pushes have no body; headers X-Goog-Channel-ID, X-Goog-Channel-Token, X-Goog-Resource-State (sync on
 #       creation, then exists / not_exists). Pushes may be missed, so calendars are also polled.
 import threading
-from datetime import UTC, date, datetime, time
+from datetime import UTC, datetime
 from typing import Any
 from urllib.parse import quote, urlencode
-from zoneinfo import ZoneInfo
 
 import httpx
 import jwt
 from cachetools import TTLCache
 
+from app.adapters._calendar_feed import EventFeed
 from app.domain.clock import MINSK
 from app.domain.errors import CalendarUnavailable, InvalidCredential
 from app.domain.ports import CalendarEvent, CalendarSync, OAuthConnector, PersonalCalendar, Span
@@ -96,24 +96,6 @@ class GoogleConnector(OAuthConnector):
         return response.json()
 
 
-def moment(value: dict[str, str], zone: ZoneInfo = MINSK) -> datetime:
-    """An event's `start`/`end`: `dateTime`, or `date` for all-day events (midnight in Minsk)."""
-    if "dateTime" in value:
-        timestamp = datetime.fromisoformat(value["dateTime"])
-        return (
-            timestamp
-            if timestamp.tzinfo
-            else timestamp.replace(tzinfo=ZoneInfo(value["timeZone"]) if "timeZone" in value else zone)
-        )
-    return datetime.combine(date.fromisoformat(value["date"]), time(), zone)
-
-
-def parse_event(item: dict[str, Any], zone: ZoneInfo = MINSK) -> CalendarEvent | None:
-    if item.get("status") == "cancelled" or item.get("transparency") == "transparent":
-        return None
-    return CalendarEvent(item.get("summary", ""), moment(item["start"], zone), moment(item["end"], zone))
-
-
 class GoogleCalendar(CalendarSync, PersonalCalendar):
     """Access tokens are cached for 50 minutes (Google issues them for an hour)."""
 
@@ -172,8 +154,9 @@ class GoogleCalendar(CalendarSync, PersonalCalendar):
             raise CalendarUnavailable from error
 
     def events_between(self, token: str, calendar_id: str, start: datetime, end: datetime) -> dict[str, CalendarEvent]:
-        events, _ = self._list(token, calendar_id, {"timeMin": start.isoformat(), "timeMax": end.isoformat()})
-        return {key: event for key, event in events.items() if event is not None}
+        feed = EventFeed(CalendarEvent, MINSK, start=start.isoformat(), end=end.isoformat())
+        events, _, _ = self._read(token, calendar_id, feed)
+        return events
 
     def changes(
         self, token: str, calendar_id: str, sync_token: str | None
@@ -184,27 +167,20 @@ class GoogleCalendar(CalendarSync, PersonalCalendar):
     def personal_changes(
         self, token: str, calendar_id: str, sync_token: str | None
     ) -> tuple[dict[str, CalendarEvent | None], str, bool]:
-        query = {"syncToken": sync_token} if sync_token else {"timeMin": datetime.now(UTC).isoformat()}
-        try:
-            changes, next_token = self._list(token, calendar_id, query)
-        except ExpiredSyncToken:
-            return self.personal_changes(token, calendar_id, None)
-        return changes, next_token, sync_token is None
+        feed = EventFeed(CalendarEvent, MINSK, start=datetime.now(UTC).isoformat(), sync_token=sync_token)
+        return self._read(token, calendar_id, feed)
 
-    def _list(
-        self, token: str, calendar_id: str, params: dict[str, str]
-    ) -> tuple[dict[str, CalendarEvent | None], str]:
+    def _read(self, token: str, calendar_id: str, feed: EventFeed) -> tuple[dict[str, CalendarEvent | None], str, bool]:
         path = f"/calendars/{quote(calendar_id, safe='')}/events"
-        query = {"singleEvents": "true", "showDeleted": "true", "maxResults": "2500"} | params
-        changed: dict[str, CalendarEvent | None] = {}
         while True:
-            data = self._call(token, "GET", path, expired_sync="syncToken" in query, params=query)
-            zone = ZoneInfo(data.get("timeZone") or MINSK.key)
-            for item in data.get("items", []):
-                changed[item["id"]] = parse_event(item, zone)
-            if "nextPageToken" not in data:
-                return changed, data.get("nextSyncToken", "")
-            query["pageToken"] = data["nextPageToken"]
+            try:
+                page = self._call(token, "GET", path, expired_sync=feed.incremental, params=feed.query())
+                if (result := feed.accept(page)) is not None:
+                    return result
+            except ExpiredSyncToken:
+                feed.restart(datetime.now(UTC).isoformat())
+            except (KeyError, TypeError, ValueError, OverflowError) as error:
+                raise CalendarUnavailable from error
 
     def watch(self, token: str, calendar_id: str, channel_id: str) -> datetime:
         return self.personal_watch(token, calendar_id, channel_id)[1]
