@@ -8,6 +8,7 @@ from sqlalchemy import func, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
+from app.domain._workflow import WorkflowPlan
 from app.domain.booking import RecordData
 from app.domain.entities import Workflow, WorkflowRun, WorkflowRunStep, WorkflowVersion
 from app.domain.errors import Conflict, DomainError
@@ -16,27 +17,6 @@ from app.domain.workflows.nodes import Fire, RunContext, Skip, Toolbox, Wait, ut
 from app.domain.workflows.registry import REGISTRY, TRIGGERS
 
 log = logging.getLogger(__name__)
-
-Steps = list[tuple[str, dict[str, Any]]]
-
-
-def flatten(steps: list[dict[str, Any]], prefix: str = "") -> Steps:
-    """`[a, if{then: [b]}, c]` → paths "0", "1", "1.then.0", "2": the order in which steps can run."""
-    flat: Steps = []
-    for n, step in enumerate(steps):
-        path = f"{prefix}{n}"
-        flat += [(path, step), *flatten(step.get("then", []), f"{path}.then.")]
-    return flat
-
-
-def following(steps: Steps, index: int, into_branch: bool) -> int:
-    """The index of the next step; `len(steps)` ends the run. The end of a `then` branch ends the run too."""
-    path, step = steps[index]
-    if into_branch:
-        return index + 1 if step.get("then") else len(steps)
-    after = index + 1 + len(flatten(step.get("then", [])))
-    scope = path[: path.rfind(".") + 1]
-    return after if after < len(steps) and steps[after][0].startswith(scope) else len(steps)
 
 
 def failure(error: Exception) -> str:
@@ -109,12 +89,15 @@ class WorkflowEngine:
             except DomainError as error:  # one organization never stops the others
                 log.warning("Trigger %s of workflow %s: %s", version.trigger_key, version.workflow_id, error)
                 continue
+            plan = None
             for fire in fires:
                 if fire.at is not None and fire.at <= now:
                     continue  # e.g. a 24 h reminder for a record made an hour before the visit
                 run = self._insert(version, fire)
                 if run is not None and run.status == "running":
-                    self._execute(run)
+                    if plan is None:
+                        plan = WorkflowPlan(version.steps)
+                    self._execute(run, plan)
                     executed.append(run)
         return executed
 
@@ -184,12 +167,13 @@ class WorkflowEngine:
         marketing, test = TRIGGERS[run.version.trigger_key].marketing, run.trigger_data.get("test", False)
         return RunContext(self.session, org, variables, datetime.now(UTC), self.toolbox, marketing, test)
 
-    def _execute(self, run: WorkflowRun) -> None:
+    def _execute(self, run: WorkflowRun, plan: WorkflowPlan | None = None) -> None:
         ctx = self._context(run)
-        steps = flatten(run.version.steps)
+        if plan is None:
+            plan = WorkflowPlan(run.version.steps)
         index = run.next_step
-        while index < len(steps):
-            path, step = steps[index]
+        while index < len(plan):
+            path, step = plan[index]
             node = REGISTRY[step["key"]]()
             try:
                 result = node.run(ctx, node.params_schema.model_validate(step.get("params", {})))
@@ -199,15 +183,15 @@ class WorkflowEngine:
                 return
             if isinstance(result, Skip):
                 self._log(run, path, "skipped", error=result.reason)
-                index = following(steps, index, into_branch=False)
+                index = plan.following(index)
             elif isinstance(result, Wait):
                 self._log(run, path, "success", {"resume_at": utc_iso(result.until)})
-                run.status, run.resume_at, run.next_step = "waiting", result.until, following(steps, index, False)
+                run.status, run.resume_at, run.next_step = "waiting", result.until, plan.following(index)
                 return
             else:
                 self._log(run, path, "success", result)
                 ctx.variables |= result
-                index = following(steps, index, into_branch=bool(result.get("passed")))
+                index = plan.following(index, into_branch=bool(result.get("passed")))
         run.status, run.next_step, run.finished_at = "success", index, datetime.now(UTC)
 
     def _log(
