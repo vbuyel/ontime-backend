@@ -4,7 +4,7 @@ from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 from uuid import uuid4
 
-from sqlalchemy import delete, or_, select
+from sqlalchemy import any_, delete, or_, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
@@ -21,6 +21,7 @@ from app.domain.entities import (
 )
 from app.domain.errors import Conflict, DomainError, NotFound, Unprocessable
 from app.domain.ports import CalendarEvent, CredentialVault, OAuthConnector, PersonalCalendar
+from app.domain.scheduling import plan_calendar_import
 from app.domain.services.cabinet_access import CabinetAccess
 from app.domain.services.calendar_sync import RECORD_EVENT
 
@@ -192,37 +193,42 @@ class PersonalCalendarService:
     def _sync(self, connection: UserGoogleCredential, user: User) -> None:
         token = self._token(connection)
         events, next_token, full = self.calendar.personal_changes(token, connection.calendar_id, connection.sync_token)
-        scope = delete(ExternalBusySlot).where(ExternalBusySlot.user_id == user.id)
-        slots = []
-        removed = []
-        for event_id, event in events.items():
-            if EXPORT_ID.fullmatch(event_id) or RECORD_EVENT.fullmatch(event_id):
-                continue
-            if event is None or event.starts_at >= event.ends_at:
-                removed.append(event_id)
-                continue
-            slots.append(
-                dict(user_id=user.id, google_event_id=event_id, starts_at=event.starts_at, ends_at=event.ends_at)
-            )
-        if full:
-            self.session.execute(
-                scope.where(ExternalBusySlot.google_event_id.not_in(row["google_event_id"] for row in slots))
-            )
-        elif removed:
-            self.session.execute(scope.where(ExternalBusySlot.google_event_id.in_(removed)))
-        if slots:
+        self._import_busy(user.id, events, full=full)
+        self._export(connection, user, token, events, full)
+        connection.sync_token = next_token
+        connection.last_synced_at = datetime.now(UTC)
+        self.session.commit()
+
+    def _import_busy(self, user_id: int, events: dict[str, CalendarEvent | None], *, full: bool) -> None:
+        changes = {
+            key: event
+            for key, event in events.items()
+            if not EXPORT_ID.fullmatch(key) and not RECORD_EVENT.fullmatch(key)
+        }
+        if not full and not changes:
+            return
+
+        scope = ExternalBusySlot.user_id == user_id
+        key = ExternalBusySlot.google_event_id
+        saved = select(key, ExternalBusySlot.starts_at, ExternalBusySlot.ends_at).where(scope)
+        if not full:
+            saved = saved.where(key == any_(list(changes)))
+        plan = plan_calendar_import(changes, self.session.execute(saved), full=full)
+        if removed := plan.remove:
+            self.session.execute(delete(ExternalBusySlot).where(scope, key == any_(removed)))
+        if writes := plan.write:
             new = insert(ExternalBusySlot)
             self.session.execute(
                 new.on_conflict_do_update(
                     index_elements=["user_id", "google_event_id"],
                     set_={"starts_at": new.excluded.starts_at, "ends_at": new.excluded.ends_at},
                 ),
-                slots,
+                [
+                    dict(user_id=user_id, google_event_id=event_id, starts_at=event.starts_at, ends_at=event.ends_at)
+                    for event_id in writes
+                    if (event := changes[event_id]) is not None
+                ],
             )
-        self._export(connection, user, token, events, full)
-        connection.sync_token = next_token
-        connection.last_synced_at = datetime.now(UTC)
-        self.session.commit()
 
     def _export(
         self,

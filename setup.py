@@ -25,5 +25,10 @@ setup(
             ["native/workflow.cpp"],
             cxx_std=17,
         ),
+        Pybind11Extension(
+            "app.domain._calendar_import",
+            ["native/calendar_import.cpp"],
+            cxx_std=17,
+        ),
     ],
 )
