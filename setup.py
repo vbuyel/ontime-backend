@@ -35,5 +35,10 @@ setup(
             ["native/calendar_timeline.cpp"],
             cxx_std=17,
         ),
+        Pybind11Extension(
+            "app.domain._assignments",
+            ["native/location_assignments.cpp"],
+            cxx_std=17,
+        ),
     ],
 )

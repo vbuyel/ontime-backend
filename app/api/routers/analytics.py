@@ -134,14 +134,9 @@ def locations(
     for location_id, user_id, first_name, last_name in access.session.execute(managers_query):
         managers.setdefault(location_id, []).append(ManagerName(user_id=user_id, full_name=f"{first_name} {last_name}"))
 
-    summary = analytics.summary(org, period, ids, dates)
     assignments = analytics.active_assignments(org.id)
-    minutes_by_location: dict[int, dict[int, int]] = {}
-    for staff in summary.staff:
-        assigned = assignments.get(staff.staff_id, set())
-        if len(assigned) == 1 and staff.working_min:
-            location_id = next(iter(assigned))
-            minutes_by_location.setdefault(location_id, {})[staff.staff_id] = staff.working_min
+    summary = analytics.summary(org, period, ids, dates, assignments=assignments)
+    minutes_by_location = assignments.minutes_by_location({m.staff_id: m.working_min for m in summary.staff})
 
     names = {location.id: location.name for location in locations}
     results = data.locations(ids, previous, minutes_by_location, sort_by)

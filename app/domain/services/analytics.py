@@ -15,6 +15,8 @@ from app.domain.errors import CalendarUnavailable, InvalidCredential, Unprocessa
 from app.domain.scheduling import working_minutes
 from app.domain.services.calendar_sync import CalendarSyncService
 
+from .._assignments import LocationIndex
+
 log = logging.getLogger(__name__)
 
 Period = Literal["day", "week", "month"]
@@ -118,7 +120,13 @@ class AnalyticsService:
         return self.session.scalar(query) or Decimal(0)
 
     def summary(
-        self, org: Organization, period: Period, location_ids: list[int] | None = None, dates: DateRange | None = None
+        self,
+        org: Organization,
+        period: Period,
+        location_ids: list[int] | None = None,
+        dates: DateRange | None = None,
+        *,
+        assignments: LocationIndex | None = None,
     ) -> Summary:
         dates = dates or report_range(period, self.now())
         start, end = dates.start, dates.end
@@ -144,9 +152,9 @@ class AnalyticsService:
         )
         available = None
         if location_ids is not None:
-            assignments = self.active_assignments(org.id)
-            scoped = {id_ for id_, ids in assignments.items() if ids.intersection(location_ids)}
-            available = {id_ for id_, ids in assignments.items() if ids.issubset(location_ids)}
+            if assignments is None:
+                assignments = self.active_assignments(org.id)
+            scoped, available = assignments.staff_scope(set(location_ids))
             staff_query = staff_query.where(Staff.id.in_(scoped.union(booked)))
             clients = clients.where(
                 select(Record.id).where(Record.client_id == Client.id, Record.location_id.in_(location_ids)).exists()
@@ -166,17 +174,14 @@ class AnalyticsService:
             ],
         )
 
-    def active_assignments(self, org_id: int) -> dict[int, set[int]]:
+    def active_assignments(self, org_id: int) -> LocationIndex:
         query = (
             select(staff_locations.c.staff_id, Location.id)
             .join_from(staff_locations, Location)
             .join_from(staff_locations, Staff)
             .where(Location.organization_id == org_id, Location.is_active, Staff.organization_id == org_id)
         )
-        assignments: dict[int, set[int]] = {}
-        for staff_id, location_id in self.session.execute(query):
-            assignments.setdefault(staff_id, set()).add(location_id)
-        return assignments
+        return LocationIndex(self.session.execute(query).all())
 
     def _hours(self, org: Organization, staff: list[Staff], start: datetime, end: datetime) -> dict[int, int]:
         """Master id → working minutes in the period; empty when Google cannot be read, so the page still opens."""
