@@ -1,4 +1,3 @@
-from collections import defaultdict
 from dataclasses import dataclass
 from functools import cached_property
 from hashlib import sha256
@@ -6,6 +5,7 @@ from hashlib import sha256
 from sqlalchemy import select
 from sqlalchemy.orm import Session, joinedload
 
+from app.domain._schedule_sources import ScheduleSources, personal_scopes
 from app.domain.entities import (
     CalendarShift,
     ExternalBusySlot,
@@ -43,16 +43,19 @@ class GoogleBusy:
     user_id: int | None = None
 
 
-def staff_location_ids(session: Session, org: Organization, staff_ids: list[int]) -> dict[int, set[int]]:
-    locations: dict[int, set[int]] = defaultdict(set)
-    rows = session.execute(
-        select(staff_locations.c.staff_id, staff_locations.c.location_id)
-        .join(Location, Location.id == staff_locations.c.location_id)
-        .where(staff_locations.c.staff_id.in_(staff_ids), Location.organization_id == org.id, Location.is_active)
+def staff_sources(session: Session, org: Organization, staff_ids: list[int]) -> ScheduleSources:
+    has_shifts = select(CalendarShift.id).where(CalendarShift.staff_id == Staff.id, CalendarShift.kind == "shift")
+    sites = staff_locations.c
+    query = (
+        select(Staff.id, Location.id, has_shifts.exists())
+        .select_from(Staff)
+        .outerjoin(staff_locations, sites.staff_id == Staff.id)
+        .outerjoin(
+            Location, (Location.id == sites.location_id) & (Location.organization_id == org.id) & Location.is_active
+        )
+        .where(Staff.organization_id == org.id, Staff.id.in_(staff_ids))
     )
-    for staff_id, location_id in rows:
-        locations[staff_id].add(location_id)
-    return locations
+    return ScheduleSources(session.execute(query).all())
 
 
 @dataclass(frozen=True)
@@ -95,38 +98,29 @@ def load_schedule(
         return Schedule([], [], [], ())
     start, end = span
     ids = [member.id for member in staff]
-    locations = staff_location_ids(session, org, ids)
-    native = set(
-        session.scalars(
-            select(CalendarShift.staff_id)
-            .where(CalendarShift.staff_id.in_(ids), CalendarShift.kind == "shift")
-            .distinct()
-        )
+    sources = staff_sources(session, org, ids)
+    shifts_query = (
+        select(CalendarShift)
+        .where(CalendarShift.staff_id.in_(ids), CalendarShift.starts_at < end, CalendarShift.ends_at > start)
+        .order_by(CalendarShift.starts_at, CalendarShift.id)
     )
-    shifts = list(
-        session.scalars(
-            select(CalendarShift)
-            .where(CalendarShift.staff_id.in_(ids), CalendarShift.starts_at < end, CalendarShift.ends_at > start)
-            .order_by(CalendarShift.starts_at, CalendarShift.id)
-        )
+    shifts = session.scalars(shifts_query).all()
+    records_query = (
+        select(Record)
+        .options(joinedload(Record.client), joinedload(Record.service))
+        .where(Record.staff_id.in_(ids), Record.starts_at < end, Record.ends_at > start)
     )
-    records = list(
-        session.scalars(
-            select(Record)
-            .options(joinedload(Record.client), joinedload(Record.service))
-            .where(Record.staff_id.in_(ids), Record.starts_at < end, Record.ends_at > start)
+    records = list(session.scalars(records_query))
+    selected = sources.working_shifts([(s.staff_id, s.location_id, s.kind == "shift") for s in shifts])
+    work = []
+    for index in selected:
+        shift = shifts[index]
+        work.append(
+            WorkingSpan(shift.staff_id, shift.location_id, (shift.starts_at, shift.ends_at), shift.id, shift.title)
         )
-    )
-    work = [
-        WorkingSpan(shift.staff_id, shift.location_id, (shift.starts_at, shift.ends_at), shift.id, shift.title)
-        for shift in shifts
-        if shift.kind == "shift" and shift.location_id in locations[shift.staff_id]
-    ]
-    hours, master_busy = calendars.schedule(org.id, staff, start, end, native)
-    for staff_id, spans in hours.items():
-        assigned = locations.get(staff_id, set())
-        location_id = next(iter(assigned)) if len(assigned) == 1 else None
-        work.extend(WorkingSpan(staff_id, location_id, hours_span) for hours_span in spans)
+    hours, master_busy = calendars.schedule(org.id, staff, start, end, sources.native_staff)
+    for staff_id, location_id in sources.google_locations(list(hours)):
+        work.extend(WorkingSpan(staff_id, location_id, hours_span) for hours_span in hours[staff_id])
     google = [
         GoogleBusy(
             f"google:staff:{staff_id}:{event_id}",
@@ -144,7 +138,7 @@ def load_schedule(
 def personal_busy(session: Session, org: Organization, staff_ids: list[int], span: Span) -> list[GoogleBusy]:
     start, end = span
     rows = session.execute(
-        select(ExternalBusySlot, UserGoogleCredential.calendar_id, User.role)
+        select(ExternalBusySlot, UserGoogleCredential.calendar_id)
         .join(UserGoogleCredential, ExternalBusySlot.user_id == UserGoogleCredential.user_id)
         .join(User, User.id == ExternalBusySlot.user_id)
         .where(
@@ -157,29 +151,27 @@ def personal_busy(session: Session, org: Organization, staff_ids: list[int], spa
     ).all()
     if not rows:
         return []
-    users = {slot.user_id for slot, _, _ in rows}
-    linked = dict(
-        session.execute(
-            select(Staff.user_id, Staff.id).where(Staff.organization_id == org.id, Staff.user_id.in_(users))
-        ).all()
+    users = {slot.user_id for slot, _ in rows}
+    links = manager_locations.c
+    accounts = (
+        select(User.id, Staff.id, User.role == "manager", links.location_id)
+        .select_from(User)
+        .outerjoin(Staff, (Staff.user_id == User.id) & (Staff.organization_id == org.id))
+        .outerjoin(manager_locations, (links.manager_id == User.id) & Staff.id.is_(None))
+        .where(User.id.in_(users))
     )
-    locations: dict[int, set[int]] = defaultdict(set)
-    for user_id, location_id in session.execute(
-        select(manager_locations.c.manager_id, manager_locations.c.location_id).where(
-            manager_locations.c.manager_id.in_(users)
-        )
-    ):
-        locations[user_id].add(location_id)
+    scopes = personal_scopes(set(staff_ids), session.execute(accounts).all())
+    locations = {user: frozenset(sites) for user, (_, sites) in scopes.items() if sites is not None}
     return [
         GoogleBusy(
             f"google:{slot.id}",
             (slot.starts_at, slot.ends_at),
-            linked.get(slot.user_id),
-            frozenset(locations[slot.user_id]) if role == "manager" and slot.user_id not in linked else None,
+            scopes[slot.user_id][0],
+            locations.get(slot.user_id),
             slot.id,
             calendar_id,
             slot.user_id,
         )
-        for slot, calendar_id, role in rows
-        if slot.user_id not in linked or linked[slot.user_id] in staff_ids
+        for slot, calendar_id in rows
+        if slot.user_id in scopes
     ]

@@ -50,5 +50,10 @@ setup(
             ["native/profile_gallery.cpp"],
             cxx_std=17,
         ),
+        Pybind11Extension(
+            "app.domain._schedule_sources",
+            ["native/schedule_sources.cpp"],
+            cxx_std=17,
+        ),
     ],
 )
