@@ -40,5 +40,10 @@ setup(
             ["native/location_assignments.cpp"],
             cxx_std=17,
         ),
+        Pybind11Extension(
+            "app.domain._freebusy",
+            ["native/freebusy.cpp"],
+            cxx_std=17,
+        ),
     ],
 )

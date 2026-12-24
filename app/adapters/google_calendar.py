@@ -156,13 +156,20 @@ class GoogleCalendar(CalendarSync, PersonalCalendar):
         if not calendar_ids:
             return {}
         query = {"timeMin": start.isoformat(), "timeMax": end.isoformat(), "items": [{"id": i} for i in calendar_ids]}
-        calendars = self._call(token, "POST", "/freeBusy", json=query)["calendars"]
-        if any(calendars[i].get("errors") for i in calendar_ids):
-            raise CalendarUnavailable
-        return {
-            i: [(datetime.fromisoformat(b["start"]), datetime.fromisoformat(b["end"])) for b in calendars[i]["busy"]]
-            for i in calendar_ids
-        }
+        response = self._call(token, "POST", "/freeBusy", json=query)
+        try:
+            calendars = response["calendars"]
+            result = {}
+            for key in calendar_ids:
+                entry = calendars[key]
+                if not isinstance(entry, dict) or entry.get("errors") or not isinstance(entry["busy"], list):
+                    raise CalendarUnavailable
+                result[key] = [
+                    (datetime.fromisoformat(b["start"]), datetime.fromisoformat(b["end"])) for b in entry["busy"]
+                ]
+            return result
+        except (KeyError, TypeError, ValueError) as error:
+            raise CalendarUnavailable from error
 
     def events_between(self, token: str, calendar_id: str, start: datetime, end: datetime) -> dict[str, CalendarEvent]:
         events, _ = self._list(token, calendar_id, {"timeMin": start.isoformat(), "timeMax": end.isoformat()})
