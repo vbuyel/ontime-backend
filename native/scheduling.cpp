@@ -37,6 +37,15 @@ std::vector<LocatedSpan> located_spans(const std::vector<InputLocatedSpan>& inpu
 }  // namespace
 
 PYBIND11_MODULE(_scheduling, module) {
+    pybind11::class_<ConflictBatch>(module, "ConflictBatch")
+        .def(pybind11::init([](const std::vector<Bounds>& events) {
+            return ConflictBatch(spans(events));
+        }))
+        .def("windows", &ConflictBatch::windows)
+        .def("matches", [](const ConflictBatch& batch, const std::vector<Bounds>& bookings) {
+            return batch.matches(spans(bookings));
+        });
+
     module.def(
         "free_slots",
         [](const std::vector<InputWindow>& input, Tick duration, Tick earliest, Tick step, bool per_staff) {

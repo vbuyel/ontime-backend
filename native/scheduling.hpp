@@ -144,6 +144,82 @@ struct WorkWindow {
     std::vector<Span> busy;
 };
 
+// Each batch belongs to one staff member, between two changes to OnTime bookings.
+class ConflictBatch {
+public:
+    using Indices = std::pair<std::size_t, std::size_t>;
+
+    explicit ConflictBatch(const std::vector<Span>& events) {
+        edges_.reserve(2 * events.size());
+        for (std::size_t i = 0; i < events.size(); ++i) {
+            const auto event = events[i];
+            if (event.end <= event.start) {
+                throw std::invalid_argument("Calendar events must have a positive duration");
+            }
+            edges_.push_back({event.start, i, true});
+            edges_.push_back({event.end, i, false});
+        }
+        // Open before closing at a shared boundary so adjacent database windows coalesce.
+        std::sort(edges_.begin(), edges_.end(), [](const Edge& a, const Edge& b) {
+            return a.time != b.time ? a.time < b.time : a.opens > b.opens;
+        });
+    }
+
+    // Return the source indices of the left and right endpoints for each query window.
+    std::vector<Indices> windows() const {
+        std::vector<Indices> result;
+        std::size_t active = 0;
+        std::size_t first = 0;
+        for (const auto& edge : edges_) {
+            if (edge.opens) {
+                if (active++ == 0) {
+                    first = edge.event;
+                }
+            } else if (--active == 0) {
+                result.emplace_back(first, edge.event);
+            }
+        }
+        return result;
+    }
+
+    // One half-open slice per original event. The database excludes overlapping
+    // appointments for the same staff member, so both cursors only advance.
+    std::vector<Indices> matches(const std::vector<Span>& bookings) const {
+        for (std::size_t i = 0; i < bookings.size(); ++i) {
+            const auto& booking = bookings[i];
+            if (booking.start >= booking.end || (i && bookings[i - 1].end > booking.start)) {
+                throw std::invalid_argument("Bookings must be ordered and disjoint");
+            }
+        }
+        std::vector<Indices> slices(edges_.size() / 2);
+        std::size_t first = 0;
+        std::size_t stop = 0;
+        for (const auto& edge : edges_) {
+            if (edge.opens) {
+                while (first < bookings.size() && bookings[first].end <= edge.time) {
+                    ++first;
+                }
+                slices[edge.event].first = first;
+            } else {
+                while (stop < bookings.size() && bookings[stop].start < edge.time) {
+                    ++stop;
+                }
+                slices[edge.event].second = stop;
+            }
+        }
+        return slices;
+    }
+
+private:
+    struct Edge {
+        Tick time;
+        std::size_t event;
+        bool opens;
+    };
+
+    std::vector<Edge> edges_;
+};
+
 struct Search {
     Tick duration;
     Tick earliest;

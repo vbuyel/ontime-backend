@@ -25,6 +25,20 @@ def _bounds(span: Span) -> _Bounds:
     return _ticks(span[0]), _ticks(span[1])
 
 
+class ConflictBatch:
+    """Group calendar reads while retaining a separate result for each Google event."""
+
+    def __init__(self, events: list[Span]) -> None:
+        self._events = events
+        self._batch = _scheduling.ConflictBatch([_bounds(event) for event in events])
+
+    def windows(self) -> list[Span]:
+        return [(self._events[left][0], self._events[right][1]) for left, right in self._batch.windows()]
+
+    def matches(self, bookings: Iterable[Span]) -> list[tuple[int, int]]:
+        return self._batch.matches([_bounds(booking) for booking in bookings])
+
+
 def _window(staff_id: int, work: Span, busy: list[Span]) -> _InputWindow:
     return staff_id, _bounds(work), [_bounds(block) for block in busy]
 
