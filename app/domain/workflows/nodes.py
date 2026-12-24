@@ -1,6 +1,7 @@
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from datetime import UTC, datetime, time
+from functools import lru_cache
 from typing import Any, ClassVar
 
 from babel.dates import format_date
@@ -22,9 +23,28 @@ from app.domain.services.calendar_sync import CalendarSyncService
 from app.domain.services.clients import ClientService
 from app.domain.services.credentials import CredentialService
 from app.domain.services.waitlist import WaitlistService
+from app.domain.workflows._messages import Field, MessagePlan
 
 # a variable that is not passed in (or blocked by the sandbox) fails the step instead of rendering as ""
 templates = SandboxedEnvironment(undefined=StrictUndefined, autoescape=False)
+
+
+# Bound both the number and the size of cached plans for owner-supplied text.
+MAX_CACHED_LENGTH = 4096
+
+
+@lru_cache(maxsize=128)
+def _message(source: str) -> MessagePlan | None:
+    return MessagePlan.compile(templates.parse(source))
+
+
+@lru_cache(maxsize=256)
+def _cached_field(path: str) -> Field:
+    return Field(path)
+
+
+def _field(path: str) -> Field:
+    return _cached_field(path) if len(path) <= MAX_CACHED_LENGTH else Field(path)
 
 
 @dataclass(frozen=True)
@@ -58,14 +78,18 @@ class RunContext:
 
     def render(self, template: str, **extra: Any) -> str:
         """`extra` overrides variables for one recipient, e.g. their own `client`."""
+        if len(template) <= MAX_CACHED_LENGTH and (plan := _message(template)) is not None:
+            result = plan.render(self.variables, extra)
+            if result is not None:
+                return result
         return templates.from_string(template).render(self.variables | extra)
 
     def value(self, path: str) -> Any:
         """`client.email` → the variable, None if any part is missing."""
-        value: Any = self.variables
-        for part in path.split("."):
-            value = value.get(part) if isinstance(value, dict) else None
-        return value
+        return _field(path).read(self.variables)
+
+    def matches(self, path: str, operator: str, expected: str) -> bool:
+        return _field(path).test(self.variables, operator, expected)
 
     def sender(self, kind: str) -> SenderCredential | None:
         """The organization's own bot (`telegram_bot`) or mail server (`smtp`); None = OnTime's shared one."""
