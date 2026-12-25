@@ -376,3 +376,33 @@ def test_a_test_run_sends_the_client_messages_to_the_owner(
     engine.test(workflow.latest)
     assert [recipient.telegram_chat_id for recipient, _ in telegram.sent] == [42]
     assert telegram.senders == [None]  # the shared bot the owner linked
+
+
+def test_nested_delay_and_retry_keep_the_original_step_path(
+    session: Session, org: Organization, engine: WorkflowEngine
+) -> None:
+    flaky = FlakyNotifier()
+    engine.toolbox = replace(engine.toolbox, telegram=flaky)
+    check = {"field": "client.email", "operator": "filled"}
+    branch = [{"key": "delay", "params": {"amount": 1}}, telegram_step("Ветка")]
+    nested = {"key": "if", "params": check, "then": branch}
+    outer = {"key": "if", "params": check, "then": [nested, telegram_step("Внешняя ветка")]}
+    publish(session, org, "record_created", [outer, telegram_step("Основная цепочка")])
+
+    engine.on_event(RecordCreated(org.id, record()))
+    [run] = runs(session)
+    assert (run.status, run.next_step) == ("waiting", 3)
+    session.expire_all()
+    engine.on_event(Tick(datetime.now(UTC) + timedelta(hours=2)))
+    assert (run.status, run.next_step) == ("failed", 3)
+    session.expire_all()
+    engine.retry(run)
+    assert (run.status, run.next_step) == ("success", 6)
+    assert texts(flaky) == ["Ветка"]
+    assert [(step.step_path, step.attempt) for step in run.steps] == [
+        ("0", 1),
+        ("0.then.0", 1),
+        ("0.then.0.then.0", 1),
+        ("0.then.0.then.1", 1),
+        ("0.then.0.then.1", 2),
+    ]

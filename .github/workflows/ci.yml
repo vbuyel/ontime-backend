@@ -79,10 +79,12 @@ jobs:
           pip install -r requirements.txt
           pip install -e .
 
-      - name: Run C++ scheduling tests
+      - name: Run native tests
         run: |
-          c++ -std=c++17 -Wall -Wextra -Werror -pedantic -I native native/tests/scheduling_test.cpp -o /tmp/ontime-scheduling-test
-          /tmp/ontime-scheduling-test
+          for test in native/tests/*.cpp; do
+            c++ -std=c++17 -Wall -Wextra -Werror -pedantic -I native "$test" -o /tmp/ontime-native-test
+            /tmp/ontime-native-test
+          done
 
       - name: Run tests
         run: pytest -v

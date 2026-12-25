@@ -1,18 +1,23 @@
 import logging
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import UTC, date, datetime, time, timedelta
+from datetime import UTC, date, datetime
 from decimal import Decimal
 from typing import Literal
 
 from sqlalchemy import Select, func, or_, select
 from sqlalchemy.orm import Session
 
+from app.domain._analytics import load_percent
 from app.domain.clock import MINSK
+from app.domain.dates import custom_period, report_period
+from app.domain.dates import period_days as calendar_days
 from app.domain.entities import Client, Location, Organization, Record, Service, Staff, staff_locations
 from app.domain.errors import CalendarUnavailable, InvalidCredential, Unprocessable
-from app.domain.ports import Span
+from app.domain.scheduling import working_minutes
 from app.domain.services.calendar_sync import CalendarSyncService
+
+from .._assignments import LocationIndex
 
 log = logging.getLogger(__name__)
 
@@ -21,17 +26,7 @@ Period = Literal["day", "week", "month"]
 
 def period_days(period: Period, today: date) -> tuple[date, date]:
     """The Minsk calendar day, Monday-to-Sunday week or month that holds `today`: first day, day after the last."""
-    if period == "day":
-        return today, today + timedelta(days=1)
-    if period == "week":
-        start = today - timedelta(days=today.weekday())
-        return start, start + timedelta(days=7)
-    start = today.replace(day=1)
-    return start, (start + timedelta(days=32)).replace(day=1)
-
-
-def percent(part: int, whole: int) -> int | None:
-    return round(100 * part / whole) if whole else None
+    return calendar_days(period, today)
 
 
 @dataclass(frozen=True)
@@ -44,20 +39,16 @@ class DateRange:
 def report_range(
     period: Period, now: datetime, starts_at: datetime | None = None, ends_at: datetime | None = None
 ) -> DateRange:
-    if starts_at is not None or ends_at is not None:
+    try:
+        if starts_at is None and ends_at is None:
+            return DateRange(*report_period(period, now.astimezone(MINSK)))
         if starts_at is None or ends_at is None:
             raise Unprocessable("Укажите обе границы периода")
-        try:
-            start, end = starts_at.astimezone(MINSK), ends_at.astimezone(MINSK)
-            duration = end - start
-            if not timedelta(0) < duration <= timedelta(days=366):
-                raise Unprocessable("Период должен быть больше нуля и не превышать 366 дней")
-            return DateRange(start, end, start - duration)
-        except OverflowError as error:
-            raise Unprocessable("Укажите даты в допустимом диапазоне") from error
-    first, after = period_days(period, now.astimezone(MINSK).date())
-    previous, _ = period_days(period, first - timedelta(days=1))
-    return DateRange(*(datetime.combine(day, time(), MINSK) for day in (first, after, previous)))
+        return DateRange(*custom_period(starts_at.astimezone(MINSK), ends_at.astimezone(MINSK)))
+    except ValueError as error:
+        raise Unprocessable("Период должен быть больше нуля и не превышать 366 дней") from error
+    except OverflowError as error:
+        raise Unprocessable("Укажите даты в допустимом диапазоне") from error
 
 
 @dataclass(frozen=True)
@@ -72,7 +63,7 @@ class MasterLoad:
 
     @property
     def load(self) -> int | None:
-        return percent(self.booked_min, self.working_min or 0)
+        return load_percent(self.booked_min, self.working_min or 0)
 
 
 @dataclass(frozen=True)
@@ -88,7 +79,7 @@ class Summary:
     def load(self) -> int | None:
         """Booked time of the masters whose hours are known over their working time."""
         known = [master for master in self.staff if master.working_min is not None]
-        return percent(sum(m.booked_min for m in known), sum(m.working_min or 0 for m in known))
+        return load_percent(sum(m.booked_min for m in known), sum(m.working_min or 0 for m in known))
 
 
 class AnalyticsService:
@@ -121,7 +112,13 @@ class AnalyticsService:
         return self.session.scalar(query) or Decimal(0)
 
     def summary(
-        self, org: Organization, period: Period, location_ids: list[int] | None = None, dates: DateRange | None = None
+        self,
+        org: Organization,
+        period: Period,
+        location_ids: list[int] | None = None,
+        dates: DateRange | None = None,
+        *,
+        assignments: LocationIndex | None = None,
     ) -> Summary:
         dates = dates or report_range(period, self.now())
         start, end = dates.start, dates.end
@@ -147,9 +144,9 @@ class AnalyticsService:
         )
         available = None
         if location_ids is not None:
-            assignments = self.active_assignments(org.id)
-            scoped = {id_ for id_, ids in assignments.items() if ids.intersection(location_ids)}
-            available = {id_ for id_, ids in assignments.items() if ids.issubset(location_ids)}
+            if assignments is None:
+                assignments = self.active_assignments(org.id)
+            scoped, available = assignments.staff_scope(set(location_ids))
             staff_query = staff_query.where(Staff.id.in_(scoped.union(booked)))
             clients = clients.where(
                 select(Record.id).where(Record.client_id == Client.id, Record.location_id.in_(location_ids)).exists()
@@ -169,17 +166,14 @@ class AnalyticsService:
             ],
         )
 
-    def active_assignments(self, org_id: int) -> dict[int, set[int]]:
+    def active_assignments(self, org_id: int) -> LocationIndex:
         query = (
             select(staff_locations.c.staff_id, Location.id)
             .join_from(staff_locations, Location)
             .join_from(staff_locations, Staff)
             .where(Location.organization_id == org_id, Location.is_active, Staff.organization_id == org_id)
         )
-        assignments: dict[int, set[int]] = {}
-        for staff_id, location_id in self.session.execute(query):
-            assignments.setdefault(staff_id, set()).add(location_id)
-        return assignments
+        return LocationIndex(self.session.execute(query).all())
 
     def _hours(self, org: Organization, staff: list[Staff], start: datetime, end: datetime) -> dict[int, int]:
         """Master id → working minutes in the period; empty when Google cannot be read, so the page still opens."""
@@ -190,8 +184,4 @@ class AnalyticsService:
         except (CalendarUnavailable, InvalidCredential) as error:
             log.warning("Analytics of organization %s without working hours: %s", org.id, error)
             return {}
-        return {staff_id: minutes(hours, start, end) for staff_id, (hours, _) in days.items()}
-
-
-def minutes(spans: list[Span], start: datetime, end: datetime) -> int:
-    return sum(max(int((min(e, end) - max(s, start)).total_seconds()), 0) for s, e in spans) // 60
+        return {staff_id: working_minutes(hours, (start, end)) for staff_id, (hours, _) in days.items()}

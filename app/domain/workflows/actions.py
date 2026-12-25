@@ -144,16 +144,19 @@ class NotifyWaitlist(Node):
         starts_at = datetime.fromisoformat(slot["starts_at"])
         local = starts_at.astimezone(MINSK)
         waitlist = WaitlistService(ctx.session, ClientService(ctx.session))
+        entries = waitlist.matches(ctx.org.id, slot["service_id"], slot["staff_id"], starts_at)
+        if not entries:
+            return Skip("Никто не ждёт это время")
+        link = ctx.toolbox.links.booking(
+            ctx.org,
+            service=str(slot["service_id"]),
+            staff=str(slot["staff_id"]),
+            date=local.date().isoformat(),
+            time=local.strftime("%H:%M"),
+        )
         notified = []
-        for entry in waitlist.matches(ctx.org.id, slot["service_id"], slot["staff_id"], starts_at):
+        for entry in entries:
             client = entry.client
-            link = ctx.toolbox.links.booking(
-                ctx.org,
-                service=str(slot["service_id"]),
-                staff=str(slot["staff_id"]),
-                date=local.date().isoformat(),
-                time=local.strftime("%H:%M"),
-            )
             text = ctx.render(params.text, client={"name": client.name, "phone": client.phone}, booking_link=link)
             if client.telegram_chat_id is not None:
                 recipient = Recipient(telegram_chat_id=client.telegram_chat_id)
@@ -188,18 +191,18 @@ class AiReply(Node):
 
 
 OPERATORS = {
-    "filled": ("заполнено", lambda actual, _: actual not in (None, "")),
-    "empty": ("пусто", lambda actual, _: actual in (None, "")),
-    "equals": ("равно", lambda actual, expected: str(actual) == expected),
-    "not_equals": ("не равно", lambda actual, expected: str(actual) != expected),
-    "contains": ("содержит", lambda actual, expected: expected.lower() in str(actual or "").lower()),
+    "filled": "заполнено",
+    "empty": "пусто",
+    "equals": "равно",
+    "not_equals": "не равно",
+    "contains": "содержит",
 }
 
 
 class Check(BaseModel):
     field: str = Field(min_length=1, title="Поле", json_schema_extra={"format": "variable"})
     operator: Literal["filled", "empty", "equals", "not_equals", "contains"] = Field(
-        title="Условие", json_schema_extra={"enumNames": [label for label, _ in OPERATORS.values()]}
+        title="Условие", json_schema_extra={"enumNames": list(OPERATORS.values())}
     )
     value: str = Field("", title="Значение")
 
@@ -213,7 +216,7 @@ class Condition(Node):
     params_schema = Check
 
     def run(self, ctx: RunContext, params: Check) -> dict[str, Any]:
-        return {"passed": OPERATORS[params.operator][1](ctx.value(params.field), params.value)}
+        return {"passed": ctx.matches(params.field, params.operator, params.value)}
 
 
 UNITS = {"minutes": "минут", "hours": "часов", "days": "дней"}

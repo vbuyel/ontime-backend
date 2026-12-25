@@ -197,3 +197,32 @@ def test_personal_import_export_webhook_and_conflict(
     assert client.delete(f"{PATH}/google").status_code == 204
     assert client.get(f"{PATH}/google/status").json()["connected"] is False
     assert session.scalar(select(Record.id)) == created["entity_id"]
+
+
+def test_personal_calendar_restores_missing_future_events_only_on_full_sync(
+    client: TestClient, session: Session, org: Organization, monkeypatch
+) -> None:
+    staff, service, branch, _ = setup(client, session, org)
+    external = DevPersonalCalendar()
+    app.dependency_overrides[get_user_calendar] = lambda: external
+    app.dependency_overrides[get_user_google] = lambda: DevGoogleConnector(f"http://testserver{PATH}/google/callback")
+    created = client.post(f"{PATH}/bookings", json=booking(staff, service, branch))
+    assert created.status_code == 201
+    redirect = urlsplit(client.get(f"{PATH}/google/connect", follow_redirects=False).headers["location"])
+    client.get(f"{redirect.path}?{redirect.query}", follow_redirects=False)
+    connection = session.get_one(UserGoogleCredential, org.owner_id, populate_existing=True)
+    token = vault.open(connection.secret)["refresh_token"]
+    events = external.events[f"{token}:primary"]
+    old_id, original = events.popitem()
+
+    monkeypatch.setattr(external, "personal_changes", lambda *_: ({}, "partial", False))
+    assert client.post(f"{PATH}/google/sync").is_success
+    assert not events
+
+    monkeypatch.setattr(external, "personal_changes", lambda *_: ({}, "full", True))
+    assert client.post(f"{PATH}/google/sync").is_success
+    assert old_id not in events and list(events.values()) == [original]
+    new_id = next(iter(events))
+    monkeypatch.setattr(external, "personal_changes", lambda *_: ({new_id: None}, "deleted", False))
+    assert client.post(f"{PATH}/google/sync").is_success
+    assert new_id not in events and list(events.values()) == [original]

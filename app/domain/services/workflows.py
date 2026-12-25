@@ -5,9 +5,9 @@ from pydantic import ValidationError
 from sqlalchemy import delete, exists, select
 from sqlalchemy.orm import Session
 
+from app.domain._workflow import WorkflowPlan
 from app.domain.entities import Organization, Workflow, WorkflowRun, WorkflowVersion
 from app.domain.errors import DomainError, NotFound
-from app.domain.workflows.engine import flatten
 from app.domain.workflows.nodes import Node
 from app.domain.workflows.registry import REGISTRY, TRIGGERS
 from app.domain.workflows.templates import TEMPLATES
@@ -129,7 +129,7 @@ class WorkflowService:
         if trigger_key not in TRIGGERS:
             raise DomainError("Выберите триггер сценария")
         nodes: list[tuple[type[Node], dict[str, Any]]] = [(TRIGGERS[trigger_key], trigger_params)]
-        for _, step in flatten(steps):
+        for _, step in WorkflowPlan(steps):
             node = REGISTRY.get(step["key"])
             if node is None or node.kind == "trigger":
                 raise DomainError("В сценарии есть неизвестный шаг")

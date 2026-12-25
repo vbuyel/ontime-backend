@@ -13,7 +13,7 @@ from app.domain.clock import MINSK
 from app.domain.entities import Category, City, Organization, OrganizationCategory, Service, Staff
 from app.domain.errors import DomainError
 from app.domain.ports import Span
-from app.domain.services.booking import free_slots
+from app.domain.scheduling import nearest_openings
 from app.domain.services.calendar_sync import CalendarSyncService
 
 log = logging.getLogger(__name__)
@@ -70,7 +70,7 @@ class MarketService:
         self,
         session: Session,
         calendars: CalendarSyncService,
-        occupancy_cache: MutableMapping[tuple[str, date], list[Span]],
+        occupancy_cache: MutableMapping[tuple[int, str, date], list[Span]],
         cache_lock: threading.Lock,
     ) -> None:
         self.session = session
@@ -226,31 +226,14 @@ class MarketService:
             staff_by_org, day, self.occupancy_cache, self.cache_lock
         )
         now = datetime.now(UTC)
-        slots: dict[int, datetime | None] = {}
-        for org in orgs:
-            org_days = days_by_org.get(org.id)
-            slots[org.id] = self._earliest_org_slot(staff_by_org[org.id], org_days, now) if org_days else None
-        return slots, google_unavailable
-
-    @staticmethod
-    def _earliest_org_slot(
-        members: list[Staff],
-        days: dict[int, tuple[list[Span], list[Span]]],
-        earliest: datetime,
-    ) -> datetime | None:
-        best: datetime | None = None
-        for member in members:
-            if member.id not in days:
-                continue
-            active_durations = sorted({s.duration_min for s in member.services if s.is_active})
-            if not active_durations:
-                continue
-            # Shortest active service guarantees finding the earliest possible free slot for this master.
-            duration = timedelta(minutes=active_durations[0])
-            slots = free_slots([(member.id, *days[member.id])], duration, earliest)
-            if slots and (best is None or slots[0].starts_at < best):
-                best = slots[0].starts_at
-        return best
+        days = [
+            (org_id, [s.duration_min for s in member.services if s.is_active], calendars[member.id])
+            for org_id, calendars in days_by_org.items()
+            for member in staff_by_org[org_id]
+            if member.id in calendars
+        ]
+        openings = nearest_openings(days, now)
+        return {org.id: openings.get(org.id) for org in orgs}, google_unavailable
 
     @staticmethod
     def _to_item(org: Organization, min_price: Decimal | None, nearest_slot: datetime | None) -> MarketBusinessItem:

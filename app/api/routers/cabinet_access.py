@@ -1,7 +1,5 @@
-from operator import attrgetter
-
 from fastapi import APIRouter, status
-from sqlalchemy import delete, insert, select
+from sqlalchemy import Column, any_, delete, insert, select
 from sqlalchemy.exc import IntegrityError
 
 from app.api.cabinet_schemas import (
@@ -18,12 +16,13 @@ from app.api.cabinet_schemas import (
     ManagerStatistics,
 )
 from app.api.deps import Access, AnalyticsDep, Director
+from app.domain import _assignments
 from app.domain.entities import Location, Staff, User, manager_locations, staff_locations
 from app.domain.errors import Conflict, Forbidden, NotFound
 from app.domain.services.analytics import report_range
 from app.domain.services.auth import EMAIL_TAKEN, AuthService
 from app.domain.services.cabinet_access import CabinetAccess, visible_locations
-from app.domain.services.cabinet_analytics import groups, report_rows, totals
+from app.domain.services.cabinet_analytics import report
 
 router = APIRouter()
 
@@ -46,8 +45,9 @@ def own_manager(manager_id: int, access: CabinetAccess) -> User:
     return manager
 
 
-def manager_out(manager: User, access: CabinetAccess) -> ManagerOut:
-    location_ids = [location.id for location in access.session.scalars(visible_locations(manager, access.organization))]
+def manager_out(manager: User, access: CabinetAccess, location_ids: list[int] | None = None) -> ManagerOut:
+    if location_ids is None:
+        location_ids = [row.id for row in access.session.scalars(visible_locations(manager, access.organization))]
     return ManagerOut(
         id=manager.id,
         email=manager.email,
@@ -68,17 +68,28 @@ def save_manager(access: CabinetAccess) -> None:
         raise Conflict(EMAIL_TAKEN) from error
 
 
-def replace_manager_locations(manager: User, location_ids: set[int], access: CabinetAccess) -> None:
-    access.session.execute(delete(manager_locations).where(manager_locations.c.manager_id == manager.id))
-    if location_ids:
-        access.session.execute(
-            insert(manager_locations), [{"manager_id": manager.id, "location_id": id_} for id_ in sorted(location_ids)]
+def assignment_plan(
+    access: CabinetAccess, key: Column[int], member_id: int | None, requested: set[int]
+) -> _assignments.Change:
+    current = set()
+    if member_id is not None:
+        current = set(access.session.scalars(select(key.table.c.location_id).where(key == member_id)))
+    try:
+        return _assignments.plan_change(
+            current, requested, set(access.location_ids()), restricted=access.user.role == "manager"
         )
+    except _assignments.LocationDenied as error:
+        raise Forbidden("Нет доступа к этой точке") from error
+    except _assignments.StaffDenied as error:
+        raise Forbidden("Нет доступа к этому мастеру") from error
 
 
-def check_locations(location_ids: set[int], access: CabinetAccess) -> None:
-    if not location_ids.issubset(access.location_ids()):
-        raise Forbidden("Нет доступа к этой точке")
+def apply_assignments(access: CabinetAccess, key: Column[int], member_id: int, plan: _assignments.Change) -> None:
+    table = key.table
+    if removed := plan.remove:
+        access.session.execute(delete(table).where(key == member_id, table.c.location_id == any_(removed)))
+    if added := plan.add:
+        access.session.execute(insert(table), [{key.name: member_id, "location_id": site} for site in added])
 
 
 @router.get("/locations", response_model=list[LocationOut])
@@ -115,13 +126,27 @@ def archive_location(location_id: Id, access: Director) -> None:
 @router.get("/managers")
 def list_managers(access: Director, analytics: AnalyticsDep) -> list[ManagerListOut]:
     query = select(User).where(User.member_organization_id == access.organization.id, User.role == "manager")
-    managers = [manager_out(manager, access) for manager in access.session.scalars(query.order_by(User.id))]
-    ids = sorted({id_ for manager in managers for id_ in manager.location_ids})
+    links = (
+        select(manager_locations.c.manager_id, Location.id)
+        .join_from(manager_locations, Location)
+        .where(
+            manager_locations.c.manager_id.in_(query.with_only_columns(User.id)),
+            Location.organization_id == access.organization.id,
+            Location.is_active,
+        )
+    )
+    index = _assignments.LocationIndex(access.session.execute(links).all())
+    managers = [
+        manager_out(manager, access, index.locations_for(manager.id))
+        for manager in access.session.scalars(query.order_by(User.id))
+    ]
+    ids = index.locations()
     dates = report_range("month", analytics.now())
-    by_location = groups(report_rows(analytics, access.organization, dates, ids), attrgetter("location_id"))
+    data = report(analytics, access.organization, dates, ids)
+    by_manager = dict(data.managers({manager.id: set(manager.location_ids) for manager in managers}))
     result = []
     for manager in managers:
-        stats = totals(row for id_ in manager.location_ids for row in by_location.get(id_, ()))
+        stats = by_manager[manager.id]
         result.append(
             ManagerListOut(
                 **manager.model_dump(),
@@ -133,7 +158,8 @@ def list_managers(access: Director, analytics: AnalyticsDep) -> list[ManagerList
 
 @router.post("/managers", status_code=status.HTTP_201_CREATED)
 def create_manager(body: ManagerIn, access: Director) -> ManagerOut:
-    check_locations(body.location_ids, access)
+    key = manager_locations.c.manager_id
+    plan = assignment_plan(access, key, None, body.location_ids)
     manager = User(
         email=body.email,
         first_name=body.first_name,
@@ -144,7 +170,7 @@ def create_manager(body: ManagerIn, access: Director) -> ManagerOut:
     )
     access.session.add(manager)
     save_manager(access)
-    replace_manager_locations(manager, body.location_ids, access)
+    apply_assignments(access, key, manager.id, plan)
     access.session.commit()
     return manager_out(manager, access)
 
@@ -167,8 +193,9 @@ def update_manager(manager_id: Id, body: ManagerPatch, access: Director) -> Mana
 @router.put("/managers/{manager_id}/locations")
 def assign_manager(manager_id: Id, body: ManagerLocationsIn, access: Director) -> ManagerOut:
     manager = own_manager(manager_id, access)
-    check_locations(body.location_ids, access)
-    replace_manager_locations(manager, body.location_ids, access)
+    key = manager_locations.c.manager_id
+    plan = assignment_plan(access, key, manager.id, body.location_ids)
+    apply_assignments(access, key, manager.id, plan)
     access.session.commit()
     return manager_out(manager, access)
 
@@ -191,28 +218,8 @@ def assign_staff(staff_id: Id, body: LocationsIn, access: Access) -> LocationsIn
     )
     if staff is None:
         raise NotFound("Мастер не найден")
-    visible_ids = set(access.location_ids())
-    if not body.location_ids.issubset(visible_ids):
-        raise Forbidden("Нет доступа к этой точке")
-    current_ids = set(
-        access.session.scalars(select(staff_locations.c.location_id).where(staff_locations.c.staff_id == staff_id))
-    )
-    if access.user.role == "manager" and not current_ids.intersection(visible_ids):
-        raise Forbidden("Нет доступа к этому мастеру")
-
-    remove_ids = current_ids - body.location_ids
-    if access.user.role == "manager":
-        remove_ids &= visible_ids
-    if remove_ids:
-        access.session.execute(
-            delete(staff_locations).where(
-                staff_locations.c.staff_id == staff_id, staff_locations.c.location_id.in_(remove_ids)
-            )
-        )
-    add_ids = body.location_ids - current_ids
-    if add_ids:
-        access.session.execute(
-            insert(staff_locations), [{"staff_id": staff_id, "location_id": id_} for id_ in sorted(add_ids)]
-        )
+    key = staff_locations.c.staff_id
+    plan = assignment_plan(access, key, staff_id, body.location_ids)
+    apply_assignments(access, key, staff_id, plan)
     access.session.commit()
-    return LocationsIn(location_ids=((current_ids - remove_ids) | add_ids) & visible_ids)
+    return body

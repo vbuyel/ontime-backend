@@ -1,10 +1,11 @@
 from collections.abc import Callable
-from datetime import UTC, datetime, time, timedelta
+from datetime import UTC, datetime
 
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.domain.clock import MINSK
+from app.domain.dates import day_window
 from app.domain.entities import AiSession, Organization
 from app.domain.errors import QuotaExhausted
 
@@ -18,12 +19,12 @@ class UsageService:
 
     def remaining_seconds(self, org: Organization) -> int:
         """What is left of today's (Minsk) free voice minutes."""
-        today = datetime.combine(self.now().astimezone(MINSK).date(), time(), MINSK)
+        today, tomorrow = day_window(self.now().astimezone(MINSK).date(), MINSK)
         used = self.session.scalar(
             select(func.sum(AiSession.seconds)).where(
                 AiSession.organization_id == org.id,
                 AiSession.started_at >= today,
-                AiSession.started_at < today + timedelta(days=1),
+                AiSession.started_at < tomorrow,
             )
         )
         return max(DAILY_VOICE_SECONDS - (used or 0), 0)

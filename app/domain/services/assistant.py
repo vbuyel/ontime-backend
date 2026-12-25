@@ -3,11 +3,10 @@ from collections.abc import Callable
 from datetime import UTC, date, datetime, time
 from typing import Annotated, Any
 
-from babel.dates import format_datetime
-from babel.numbers import format_decimal
 from pydantic import AwareDatetime, BaseModel, Field, ValidationError
 from sqlalchemy.orm import Session
 
+from app.domain.appointment_text import appointments
 from app.domain.booking import ClientData
 from app.domain.clock import MINSK
 from app.domain.entities import CallbackRequest, Organization, Service
@@ -18,7 +17,6 @@ from app.domain.services.booking import BookingService
 from app.domain.services.waitlist import WaitlistService
 
 MAX_STEPS = 6
-SPOKEN = "EEEE, d MMMM y 'года', HH:mm"
 GAVE_UP = "Не получилось разобраться с запросом. Оставьте имя и телефон — администратор вам перезвонит."
 
 Phone = Annotated[str, Field(pattern=r"^\+[0-9]{11,15}$")]
@@ -113,9 +111,7 @@ KNOWN_CLIENT = "\nКлиент: {name}, телефон {phone}. Не спраш�
 
 
 def describe(service: Service) -> str:
-    return (
-        f"{service.id}: {service.title} — {service.duration_min} мин, {format_decimal(service.price, locale='ru')} BYN"
-    )
+    return appointments.describe(service)
 
 
 class AssistantTools:
@@ -143,23 +139,14 @@ class AssistantTools:
 
     def find_slots(self, org: Organization, args: FindSlots) -> dict[str, Any]:
         slots = self.bookings.slots(org, args.service_id, args.staff_id, args.date)
-        return {
-            "slots": [
-                {
-                    "staff_id": s.staff_id,
-                    "starts_at": s.starts_at.astimezone(MINSK).isoformat(),
-                    "when": format_datetime(s.starts_at, SPOKEN, tzinfo=MINSK, locale="ru"),
-                }
-                for s in slots
-            ]
-        }
+        return {"slots": appointments.slots(slots)}
 
     def book(self, org: Organization, args: Book) -> dict[str, Any]:
         token = self.bookings.book(
             org, args.service_id, args.staff_id, args.starts_at, ClientData(args.name, args.phone)
         )
         record = self.bookings.get(token).record
-        confirm_by = format_datetime(record.confirm_by, SPOKEN, tzinfo=MINSK, locale="ru")
+        confirm_by = appointments.spoken(record.confirm_by)
         return {"status": "awaiting_confirmation", "confirm_by": confirm_by, "link": self.links.record_page(token)}
 
     def join_waitlist(self, org: Organization, args: JoinWaitlist) -> dict[str, Any]:
@@ -208,8 +195,8 @@ class AssistantAgent:
         services = self.tools.bookings.services(org)
         return PROMPT.format(
             name=org.name,
-            now=format_datetime(self.now(), "EEEE, d MMMM y 'года' (yyyy-MM-dd), HH:mm", tzinfo=MINSK, locale="ru"),
-            services="\n".join(map(describe, services)) or "Онлайн-запись не подключена",
+            now=appointments.spoken(self.now(), include_iso=True),
+            services=appointments.catalog(services) or "Онлайн-запись не подключена",
             knowledge=org.knowledge or "—",
             client=KNOWN_CLIENT.format(name=client.name, phone=client.phone) if client else "",
         )

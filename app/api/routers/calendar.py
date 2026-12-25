@@ -1,4 +1,3 @@
-from collections import defaultdict
 from datetime import UTC, date, datetime, time, timedelta
 from typing import Annotated
 from zoneinfo import ZoneInfo
@@ -24,13 +23,14 @@ from app.api.calendar_schemas import (
     ShiftPatch,
 )
 from app.api.deps import PlatformCalendarDep
-from app.domain.availability import Schedule, WorkingSpan
+from app.domain.availability import GoogleBusy, Schedule, WorkingSpan
 from app.domain.booking import ClientData
+from app.domain.calendar_timeline import CalendarView, work_key
 from app.domain.entities import CalendarEventEntry, CalendarShift, Record
 from app.domain.errors import NotFound
+from app.domain.location_slots import LocationSlots
 from app.domain.ports import Span
-from app.domain.scheduling import STEP, free_slots
-from app.domain.services.booking import BookingService
+from app.domain.scheduling import calendar_workload
 from app.domain.services.platform_calendar import conflict_key
 
 router = APIRouter(prefix="/calendar")
@@ -62,10 +62,25 @@ def record_out(record: Record, can_edit: bool, has_conflict: bool = False) -> Ev
     )
 
 
-def work_out(work: WorkingSpan, can_edit: bool, kind: CalendarType = "shift") -> EventOut:
-    key = f"{kind}:{work.shift_id}" if work.shift_id else f"shift:google:{work.staff_id}:{work.span[0].timestamp()}"
+def busy_out(busy: GoogleBusy, user_id: int) -> EventOut:
     return EventOut(
-        id=key,
+        id=busy.key,
+        entity_id=busy.entity_id,
+        type="google_busy",
+        source="google",
+        color=COLORS["google_busy"],
+        title="Занято (Google Календарь)",
+        starts_at=busy.span[0],
+        ends_at=busy.span[1],
+        staff_id=busy.staff_id,
+        status="busy",
+        meta={"google_calendar_id": busy.calendar_id} if busy.user_id in (None, user_id) else {},
+    )
+
+
+def work_out(work: WorkingSpan, can_edit: bool, kind: CalendarType = "shift") -> EventOut:
+    return EventOut(
+        id=work_key(work, kind),
         entity_id=work.shift_id,
         type=kind,
         color=COLORS[kind],
@@ -105,35 +120,15 @@ def event_out(event: CalendarEventEntry, can_edit: bool) -> EventOut:
     )
 
 
-def clipped_work(shift: WorkingSpan, span: Span) -> WorkingSpan:
-    left, right = shift.span
-    steps = -((left - span[0]) // STEP)
-    return WorkingSpan(
-        shift.staff_id, shift.location_id, (left + max(steps, 0) * STEP, min(right, span[1])), shift.shift_id
-    )
-
-
-def minutes(span: Span, bounds: Span) -> float:
-    return max(0, (min(span[1], bounds[1]) - max(span[0], bounds[0])).total_seconds() / 60)
-
-
 def summarize(
     schedule: Schedule, work: list[WorkingSpan], records: list[Record], span: Span, conflicts: int
 ) -> CalendarSummary:
     now = max(datetime.now(UTC), span[0])
-    staff_work: dict[int, list[WorkingSpan]] = defaultdict(list)
-    for shift in work:
-        staff_work[shift.staff_id].append(shift)
-    available = sum(
-        len(free_slots(BookingService.slot_spans(schedule, [clipped_work(s, span) for s in shifts]), STEP, now))
-        for shifts in staff_work.values()
-    )
-    capacity = sum(minutes(shift.span, span) for shift in work)
-    occupied = sum(
-        minutes((record.starts_at, record.ends_at), (max(shift.span[0], span[0]), min(shift.span[1], span[1])))
-        for record in records
-        for shift in staff_work[record.staff_id]
-        if record.location_id == shift.location_id or record.location_id is None
+    available = schedule.availability(work).count(now, span[1])
+    capacity, occupied = calendar_workload(
+        ((shift.staff_id, shift.location_id, shift.span) for shift in work),
+        ((record.staff_id, record.location_id, (record.starts_at, record.ends_at)) for record in records),
+        span,
     )
     return CalendarSummary(
         bookings_count=len(records),
@@ -154,58 +149,41 @@ def calendar(
 ) -> CalendarOut:
     span = starts_at, ends_at
     schedule, locations = platform.snapshot(span, location_id, staff_id)
-    all_locations = platform.user.role == "director" and location_id is None
-    work = [
-        shift
-        for shift in schedule.work
-        if shift.location_id in locations or (shift.location_id is None and all_locations)
-    ]
-    records = [
-        record
-        for record in schedule.records
-        if record.location_id in locations or (record.location_id is None and all_locations)
-    ]
-    blocks = [block for block in schedule.blocks if block.location_id in locations]
-    events: list[EventOut] = []
-    conflicts = 0
-    for record in records:
-        key = conflict_key(record, schedule.google)
-        active = key is not None and key != record.conflict_ack
-        events.append(record_out(record, platform.can_manage, active))
-        conflicts += int(active)
-    events.extend(work_out(item, platform.can_manage) for item in work)
-    events.extend(shift_out(block, platform.can_manage) for block in blocks)
-    staff_user = platform.members(location_id, staff_id)[0].user_id if staff_id is not None else None
-    events.extend(
-        event_out(event, platform.user.role == "director" or platform.user.id == event.author_id)
-        for event in platform.events(span, locations, location_id)
-        if staff_id is None or staff_user in {event.author_id, *(user.id for user in event.participants)}
+    view = CalendarView(
+        locations,
+        include_unassigned=platform.user.role == "director" and location_id is None,
+        types=None if types is None else set(types),
     )
-    if platform.can_manage:
-        for busy in schedule.google:
-            if busy.location_ids is not None and not locations.intersection(busy.location_ids):
-                continue
-            events.append(
-                EventOut(
-                    id=busy.key,
-                    entity_id=busy.entity_id,
-                    type="google_busy",
-                    source="google",
-                    color=COLORS["google_busy"],
-                    title="Занято (Google Календарь)",
-                    starts_at=busy.span[0],
-                    ends_at=busy.span[1],
-                    staff_id=busy.staff_id,
-                    status="busy",
-                    meta={"google_calendar_id": busy.calendar_id} if busy.user_id in (None, platform.user.id) else {},
-                )
-            )
+    meetings = []
+    staff_user = None
+    if platform.can_manage and view.includes("org_event"):
+        if staff_id is not None:
+            staff_user = platform.members(location_id, staff_id)[0].user_id
+        if staff_id is None or staff_user is not None:
+            meetings = platform.events(span, locations, location_id)
+    plan = view.select(schedule, meetings, staff_user, platform.can_manage)
+    work = [schedule.work[i] for i in plan.work]
+    records = [schedule.records[i] for i in plan.records]
+    conflicts = set()
+    for record in records:
+        key = conflict_key(record, schedule)
+        active = key is not None and key != record.conflict_ack
+        if active:
+            conflicts.add(record.id)
+
+    render = {
+        "booking": lambda i: record_out(schedule.records[i], platform.can_manage, schedule.records[i].id in conflicts),
+        "shift": lambda i: work_out(schedule.work[i], platform.can_manage),
+        "block": lambda i: shift_out(schedule.blocks[i], platform.can_manage),
+        "org_event": lambda i: event_out(
+            meetings[i], platform.user.role == "director" or platform.user.id == meetings[i].author_id
+        ),
+        "google_busy": lambda i: busy_out(schedule.google[i], platform.user.id),
+    }
     return CalendarOut(
         range=DateRange(starts_at=starts_at, ends_at=ends_at),
-        summary=summarize(schedule, work, records, span, conflicts),
-        events=sorted(
-            (event for event in events if types is None or event.type in types), key=lambda e: (e.starts_at, e.id)
-        ),
+        summary=summarize(schedule, work, records, span, len(conflicts)),
+        events=[render[kind](i) for kind, i in plan.order],
     )
 
 
@@ -217,23 +195,26 @@ def slots(
     members = [
         member for member in platform.members(location_id, staff_id) if member.is_active and service in member.services
     ]
-    locations = [platform.location(location_id)] if location_id else platform.access.locations()
     now, duration = datetime.now(UTC), timedelta(minutes=service.duration_min)
-    result: list[CalendarSlot] = []
-    for location in locations:
+    if location_id is not None:
+        result: list[CalendarSlot] = []
+        location = platform.location(location_id)
         start = datetime.combine(day, time(), ZoneInfo(location.timezone))
         end = start + timedelta(days=1)
         schedule = platform.booking.schedule(platform.org, members, (start, end + duration))
-        work = [
-            clipped_work(shift, (start, end + duration)) for shift in schedule.work if shift.location_id == location.id
-        ]
-        available = free_slots(BookingService.slot_spans(schedule, work), duration, max(start, now), per_staff=True)
+        work = [shift for shift in schedule.work if shift.location_id == location.id]
+        available = schedule.availability(work).slots(duration, max(start, now), end, per_staff=True)
         result.extend(
             CalendarSlot(staff_id=slot.staff_id, starts_at=slot.starts_at, location_id=location.id)
             for slot in available
-            if slot.starts_at < end
         )
-    return sorted(result, key=lambda slot: (slot.starts_at, slot.staff_id, slot.location_id))
+        return result
+
+    search = LocationSlots(platform.access.locations(), day, now, duration)
+    if not members or (bounds := search.bounds) is None:
+        return []
+    schedule = platform.booking.schedule(platform.org, members, bounds)
+    return [CalendarSlot(staff_id=staff, location_id=site, starts_at=at) for staff, site, at in search.slots(schedule)]
 
 
 @router.post("/bookings", status_code=status.HTTP_201_CREATED)

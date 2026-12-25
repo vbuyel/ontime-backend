@@ -66,14 +66,14 @@ def profile_out(profiles: Profiles, user: User, location_ids: list[int], locatio
     )
 
 
-def post_out(post: ProfilePost) -> PostOut:
+def post_out(post: ProfilePost, files: list[MediaFile] | None = None) -> PostOut:
     return PostOut(
         id=post.id,
         user_id=post.user_id,
         location_id=post.location_id,
         caption=post.caption,
         created_at=post.created_at,
-        media=[media_out(media) for media in post.media],
+        media=[media_out(media) for media in (post.media if files is None else files)],
     )
 
 
@@ -123,16 +123,8 @@ def list_posts(
     cursor: Id | None = None,
     limit: Annotated[int, Query(ge=1, le=50)] = 12,
 ) -> PostsPage:
-    ids = profiles.access.scoped_location_ids(location_id)
-    profiles.member(user_id, ids)
-    query = profiles.posts(user_id, ids, location_id)
-    if cursor is not None:
-        query = query.where(ProfilePost.id < cursor)
-    posts = list(profiles.session.scalars(query.order_by(ProfilePost.id.desc()).limit(limit + 1)))
-    return PostsPage(
-        items=[post_out(post) for post in posts[:limit]],
-        next_cursor=posts[limit - 1].id if len(posts) > limit else None,
-    )
+    posts, next_cursor = profiles.page(user_id, location_id, cursor, limit)
+    return PostsPage(items=[post_out(*post) for post in posts], next_cursor=next_cursor)
 
 
 @router.post("/posts", status_code=status.HTTP_201_CREATED)
@@ -144,7 +136,8 @@ def create_post(body: PostIn, profiles: ProfilesDep) -> PostOut:
 def update_post(post_id: Id, body: PostPatch, profiles: ProfilesDep) -> PostOut:
     post = profiles.owned_item(ProfilePost, post_id)
     changes = body.model_dump(exclude_unset=True)
-    profiles.check_post_location(profiles.user, changes.get("location_id", post.location_id))
+    if (location := changes.get("location_id", post.location_id)) is not None:
+        profiles.access.scoped_location_ids(location)
     for field, value in changes.items():
         setattr(post, field, value)
     profiles.session.commit()
@@ -166,8 +159,7 @@ def list_highlights(user_id: Id, profiles: ProfilesDep) -> list[HighlightOut]:
 
 @router.post("/highlights", status_code=status.HTTP_201_CREATED)
 def create_highlight(body: HighlightIn, profiles: ProfilesDep) -> HighlightOut:
-    highlight = profiles.add_highlight(body.title, body.cover_media_id, body.post_ids)
-    return highlight_out(highlight, list(dict.fromkeys(body.post_ids)))
+    return highlight_out(*profiles.add_highlight(body.title, body.cover_media_id, body.post_ids))
 
 
 @router.delete("/highlights/{highlight_id}", status_code=status.HTTP_204_NO_CONTENT)

@@ -1,10 +1,12 @@
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
+from app.domain._analytics import Report, Totals
 from sqlalchemy.orm import Session
 
 from app.domain.entities import Client, Organization, Record, Staff
 from app.domain.services.analytics import AnalyticsService
+from app.domain.services.cabinet_analytics import cents
 from tests.conftest import Salon
 
 NOON = datetime(2030, 1, 15, 9, tzinfo=UTC)  # Tuesday, 12:00 in Minsk
@@ -44,3 +46,32 @@ def test_records_revenue_new_clients_and_load_per_period(session: Session, salon
 
     month = analytics.summary(org, "month")
     assert (month.records, month.revenue, month.new_clients, month.load) == (3, Decimal(135), 1, 19)
+
+
+def test_native_reports_keep_cents_statuses_and_missing_days() -> None:
+    assert cents(Decimal("99999999.99")) == 9_999_999_999
+    assert Totals(2, 201).average_check == Decimal("1.00")
+    assert Totals(2, 203).average_check == Decimal("1.02")
+    assert Totals(0, 0).average_check is None
+    assert Totals(3, 100).change(0) is None
+    assert Totals(3, 100).change(300) == -66.7
+
+    report = Report()
+    assert report.statuses() == []
+    report.add(1, 1, (10, "Анна"), (2, "Стрижка"), 2, 1, 3005, 0)
+    report.add(3, None, (11, "Даша"), (3, "Маникюр"), 1, 1, 1550, 0)
+    assert report.total.revenue == Decimal("45.55")
+    assert report.statuses() == [("pending", 1, 33.3), ("confirmed", 2, 66.7)]
+    assert [str(row.revenue) for row in report.daily(1, 3)] == ["30.05", "0.00", "15.50"]
+    assert report.locations([1], Report(), {}, "records").rows[0].total.records == 2
+    assert report.managers({7: {1}})[0][1].records == 2
+
+
+def test_native_rankings_use_id_to_resolve_ties_and_limit_to_ten() -> None:
+    report = Report()
+    for key in range(12, 0, -1):
+        report.add(1, key, (key, "Мастер"), (key, "Услуга"), 1, 1, 100, 0)
+    report.add(1, 12, (12, "Мастер"), (12, "Услуга"), 1, 1, 100, 0)
+    for ranking in (report.top_staff(), report.top_services()):
+        assert [label[0] for label, _ in ranking] == [12, *range(1, 10)]
+    assert [id_ for id_, _ in report.managers({1: {1}, 2: {12}, 3: {1}, 4: set()})] == [2, 1, 3, 4]

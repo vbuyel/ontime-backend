@@ -259,7 +259,7 @@ class ProfilePost(Entity):
     created_at: Mapped[datetime] = created_at()
 
     media: Mapped[list[MediaFile]] = relationship(
-        secondary="profile_post_media", order_by="profile_post_media.c.position", lazy="selectin", viewonly=True
+        secondary="profile_post_media", order_by="profile_post_media.c.position", viewonly=True
     )
 
 
@@ -446,6 +446,10 @@ class StaffCalendar(Base):
 CONFIRM_SHARE = 0.9  # of the wait from booking to the visit the owner has to confirm a record
 
 
+def confirmation_deadline(created_at: datetime, starts_at: datetime) -> datetime:
+    return created_at + (starts_at - created_at) * CONFIRM_SHARE
+
+
 class Record(Entity):
     """Shown as an event in the master's Google calendar; the exclusion constraint keeps one client per time. A new
     record holds its time until the owner confirms it (`confirmed_at`) or declines it, by `confirm_by` at the latest."""
@@ -478,7 +482,7 @@ class Record(Entity):
 
     @hybrid_property
     def confirm_by(self) -> datetime:
-        return self.created_at + (self.starts_at - self.created_at) * CONFIRM_SHARE
+        return confirmation_deadline(self.created_at, self.starts_at)
 
     @confirm_by.inplace.expression
     @classmethod

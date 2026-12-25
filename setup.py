@@ -1,12 +1,93 @@
 from pybind11.setup_helpers import Pybind11Extension
 from setuptools import setup
 
+adapters = [
+    Pybind11Extension(
+        "app.adapters._calendar_feed",
+        ["native/calendar_feed.cpp"],
+        cxx_std=17,
+    ),
+]
+
 setup(
-    ext_modules=[
+    ext_modules=adapters
+    + [
+        Pybind11Extension(
+            "app.domain._analytics",
+            ["native/analytics.cpp"],
+            depends=["native/analytics.hpp"],
+            cxx_std=17,
+        ),
+        Pybind11Extension(
+            "app.domain.workflows._messages",
+            ["native/workflow_messages.cpp"],
+            cxx_std=17,
+        ),
+        Pybind11Extension(
+            "app.domain._appointment_text",
+            ["native/appointment_text.cpp"],
+            cxx_std=17,
+        ),
         Pybind11Extension(
             "app.domain._scheduling",
             ["native/scheduling.cpp"],
+            depends=[
+                "native/scheduling.hpp",
+                "native/availability.hpp",
+                "native/calendar_export.hpp",
+                "native/market.hpp",
+            ],
+            cxx_std=17,
+        ),
+        Pybind11Extension(
+            "app.domain._workflow",
+            ["native/workflow.cpp"],
+            cxx_std=17,
+        ),
+        Pybind11Extension(
+            "app.domain._calendar_import",
+            ["native/calendar_import.cpp"],
+            cxx_std=17,
+        ),
+        Pybind11Extension(
+            "app.domain._timeline",
+            ["native/calendar_timeline.cpp"],
+            cxx_std=17,
+        ),
+        Pybind11Extension(
+            "app.domain._assignments",
+            ["native/location_assignments.cpp"],
+            cxx_std=17,
+        ),
+        Pybind11Extension(
+            "app.domain._freebusy",
+            ["native/freebusy.cpp"],
+            cxx_std=17,
+        ),
+        Pybind11Extension(
+            "app.domain._profile_gallery",
+            ["native/profile_gallery.cpp"],
+            cxx_std=17,
+        ),
+        Pybind11Extension(
+            "app.domain._schedule_sources",
+            ["native/schedule_sources.cpp"],
+            cxx_std=17,
+        ),
+        Pybind11Extension(
+            "app.domain._location_slots",
+            ["native/location_slots.cpp"],
             depends=["native/scheduling.hpp"],
+            cxx_std=17,
+        ),  # Slot search uses integer UTC microseconds.
+        Pybind11Extension(
+            "app.domain.dates",
+            ["native/calendar_time.cpp"],
+            cxx_std=17,
+        ),
+        Pybind11Extension(
+            "app.domain._client_history",
+            ["native/client_history.cpp"],
             cxx_std=17,
         ),
     ],
